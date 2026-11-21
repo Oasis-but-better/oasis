@@ -1,0 +1,383 @@
+import SwiftUI
+
+// MARK: - Profile
+
+struct ProfileView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.push) private var push
+    @State private var editing = false
+    @State private var confirmSignOut = false
+
+    var body: some View {
+        Page {
+            VStack(spacing: 10) {
+                Avatar(name: store.name, size: 76)
+                Text(store.name).font(.serif(30)).foregroundStyle(T.ink)
+                HStack(spacing: 6) {
+                    Icon("github", size: 15)
+                    Text("@\(store.github)").font(.mono(13)).foregroundStyle(T.ink2)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 8)
+
+            // Capacity first: it decides whether new work can start.
+            SectionLabel(text: "Plan limits")
+            PlanLimitsCard()
+
+            SectionLabel(text: "This week")
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                StatTile(value: "\(store.mergedThisWeek)", label: "PRs merged")
+                StatTile(value: "\(store.tasks.count + 9)", label: "Tasks run")
+                StatTile(value: "11.5 h", label: "Worker time")
+                StatTile(value: "78%", label: "Checks passed first try")
+            }
+
+            // Everything Oasis signs in to, in one place; each row opens the page that manages it.
+            SectionLabel(text: "Connections")
+            Card {
+                ForEach(Array(Connection.all.enumerated()), id: \.element) { i, c in
+                    if i > 0 { Hairline() }
+                    ConnectionRow(connection: c)
+                }
+            }
+
+            SectionLabel(text: "Devices")
+            MachinesCard()
+
+            Card {
+                Button { push(.settingsHome) } label: {
+                    Row(icon: "settings", title: "Settings", detail: "Appearance, agents, review, alerts") { Chevron() }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 8)
+
+            DangerRow(icon: "log-out", title: "Sign out") { confirmSignOut = true }
+        }
+        .floatingHeader {
+            MenuButton()
+        } center: {
+            HeaderTitle(title: "Profile")
+        } trailing: {
+            CircleButton(icon: "edit-pencil", label: "Edit profile") { editing = true }
+        }
+        .confirmSheet("Sign out of Oasis?", isPresented: $confirmSignOut, message: "This iPhone forgets every paired machine. Workers keep running on the Macs.", confirm: "Sign out") { store.signOut() }
+        .sheet(isPresented: $editing) { EditProfileSheet() }
+    }
+
+    private func link<Label: View>(_ page: SettingsPage, @ViewBuilder _ label: () -> Label) -> some View {
+        Button { push(.settings(page)) } label: { label().contentShape(Rectangle()) }.buttonStyle(.plain)
+    }
+}
+
+struct EditProfileSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+
+    var body: some View {
+        NavigationStack {
+            Page {
+                Avatar(name: name.isEmpty ? "?" : name, size: 64).frame(maxWidth: .infinity)
+                SectionLabel(text: "Name")
+                TextField("Your name", text: $name)
+                    .font(.sans(17))
+                    .padding(16)
+                    .background(T.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
+                Text("Agents use this name when they talk to you.").font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4)
+            }
+            .floatingHeader(inSheet: true) {
+                CircleButton(icon: "xmark", label: "Cancel") { dismiss() }
+            } center: {
+                HeaderTitle(title: "Edit profile")
+            } trailing: {
+                CircleButton(icon: "check", label: "Save") { store.name = name; dismiss() }
+            }
+        }
+        .onAppear { name = store.name }
+        .presentationDetents([.medium])
+    }
+}
+
+// MARK: - Settings
+
+struct SettingsView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.push) private var push
+    /// True when opened from Profile; the header then goes back instead of opening the sidebar.
+    var pushed = false
+
+    var body: some View {
+        @Bindable var store = store
+        Page {
+            SectionLabel(text: "Appearance")
+            Segmented(options: Appearance.allCases.map { ($0, $0.rawValue) }, selection: $store.appearance)
+            Card {
+                Row(icon: "flash", title: "Haptics", detail: "Taps and alerts") {
+                    Toggle("", isOn: $store.haptics).labelsHidden().tint(T.toggle)
+                }
+            }
+
+            SectionLabel(text: "Agents")
+            Card {
+                link("chat-bubble", "Agent", store.pushback.rawValue, .lead)
+                Hairline()
+                link("cpu", "Workers", "\(store.maxWorkers) at once", .workers)
+                Hairline()
+                link("sf.macmini", "Mac", store.macOffline ? store.link.short.capitalized : "mac-mini", .mac)
+            }
+
+            SectionLabel(text: "Review")
+            Card {
+                link("github", "GitHub", store.mergeMethod.rawValue, .github)
+                Hairline()
+                link("bell", "Notifications", store.notifyOnPR ? "On" : "Off", .notifications)
+            }
+
+            SectionLabel(text: "Developer")
+            Card {
+                link("warning-triangle", "Simulate errors", activeSims, .simulate)
+                Hairline()
+                Button { store.reset(); store.flash("Demo reset") } label: { Row(icon: "refresh-double", title: "Reset the demo") }
+                    .buttonStyle(.plain)
+                Hairline()
+                Button { store.signOut() } label: { Row(icon: "play", title: "Replay onboarding") }
+                    .buttonStyle(.plain)
+            }
+            Card {
+                link("help-circle", "About", "0.1 stub", .about)
+            }
+        }
+        .floatingHeader {
+            if pushed { BackButton() } else { MenuButton() }
+        } center: {
+            HeaderTitle(title: "Settings")
+        } trailing: {
+            HeaderSpacer()
+        }
+    }
+
+    private var activeSims: String {
+        let n = [store.macOffline, store.claudeSignedOut, store.nearLimit, store.mergeConflict].filter { $0 }.count
+        return n == 0 ? "Off" : "\(n) on"
+    }
+
+    private func link(_ icon: String, _ title: String, _ value: String, _ page: SettingsPage) -> some View {
+        Button { push(.settings(page)) } label: {
+            Row(icon: icon, title: title) { ValueChevron(value: value) }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct SettingsPageView: View {
+    @Environment(AppStore.self) private var store
+    let page: SettingsPage
+
+    var body: some View {
+        Page { content }
+            .floatingHeader { BackButton() } center: { HeaderTitle(title: title) } trailing: { HeaderSpacer() }
+    }
+
+    private var title: String {
+        switch page {
+        case .lead: return "Agent"
+        case .workers: return "Workers"
+        case .github: return "GitHub"
+        case .notifications: return "Notifications"
+        case .mac: return "Mac"
+        case .simulate: return "Simulate errors"
+        case .about: return "About"
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        @Bindable var store = store
+        switch page {
+        case .lead:
+            Card {
+                Row(icon: store.leadProvider.icon, title: "Agent", detail: "Runs the agent in every new workspace") {
+                    ProviderPicker(selection: $store.leadProvider)
+                }
+            }
+            SectionLabel(text: "How hard the agent pushes back")
+            Segmented(options: Pushback.allCases.map { ($0, $0.rawValue) }, selection: $store.pushback)
+            Text(pushbackNote).font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4).padding(.top, -14)
+            Card {
+                toggle("Ask before planning", "The agent asks what is unclear before it splits work", $store.askFirst)
+                Hairline(inset: 16)
+                Menu {
+                    ForEach([70, 80, 90], id: \.self) { n in Button("\(n)% of context") { store.compactAt = n } }
+                } label: { Row(icon: nil, title: "Compact the agent at") { ValueChevron(value: "\(store.compactAt)%") } }
+                .buttonStyle(.plain)
+            }
+            SectionLabel(text: "Skills the agent loads")
+            Card {
+                skill("oasis-lead", "Plans, delegates and reports")
+                Hairline(inset: 16)
+                skill("pr-writer", "Writes PR summaries")
+                Hairline(inset: 16)
+                skill("test-first", "Asks for a failing check before a fix")
+            }
+
+        case .workers:
+            Card {
+                Row(icon: store.workerProvider.icon, title: "Agent", detail: "Builds each task in its own branch") {
+                    ProviderPicker(selection: $store.workerProvider)
+                }
+                Hairline()
+                Row(icon: "cpu", title: "At most at once") {
+                    Stepper("", value: $store.maxWorkers, in: 1...6).labelsHidden().fixedSize()
+                    Text("\(store.maxWorkers)").font(.mono(15)).frame(width: 18)
+                }
+                Hairline()
+                Row(icon: "refresh-double", title: "Retries before stopping") {
+                    Stepper("", value: $store.retryLimit, in: 1...5).labelsHidden().fixedSize()
+                    Text("\(store.retryLimit)").font(.mono(15)).frame(width: 18)
+                }
+                Hairline()
+                Menu {
+                    ForEach([5, 10, 20, 40], id: \.self) { n in Button("\(n) min") { store.checkTimeout = n } }
+                } label: { Row(icon: "timer", title: "Check timeout") { ValueChevron(value: "\(store.checkTimeout) min") } }
+                .buttonStyle(.plain)
+            }
+            Text("More workers finish sooner but use your plan faster. A worker that fails its check \(store.retryLimit) times stops and asks you.")
+                .font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4).padding(.top, -14)
+            Card {
+                toggle("Open a PR when checks pass", "Otherwise the worker waits for you", $store.autoOpenPR)
+                Hairline(inset: 16)
+                Row(icon: nil, title: "Run checks on the Mac", detail: "Oasis runs them itself, never the worker") { Icon("lock", size: 16, color: T.ink3) }
+            }
+
+        case .github:
+            Card {
+                Row(icon: "github", title: "@\(store.github)", detail: "Signed in with gh on mac-mini") { Tag(text: "Connected", color: T.success) }
+                Hairline()
+                Row(icon: "open-new-window", title: "Open links in") { ValueChevron(value: "Oasis") }
+            }
+            SectionLabel(text: "Merge with")
+            Segmented(options: MergeMethod.allCases.map { ($0, $0 == .merge ? "Merge" : $0.rawValue) }, selection: $store.mergeMethod)
+            Card {
+                toggle("Delete the branch after merge", "Also removes the worker's worktree", $store.deleteBranch)
+                Hairline(inset: 16)
+                toggle("Rebase open PRs after a merge", "Their workers rebase on the new main and re-run the check", $store.autoRebase)
+                Hairline(inset: 16)
+                toggle("Wait for GitHub Actions", "Merge stays off until Actions pass", $store.requireActions)
+                Hairline(inset: 16)
+                Row(icon: nil, title: "Open PRs as", detail: "Ready for review, never draft") { Icon("lock", size: 16, color: T.ink3) }
+            }
+
+        case .notifications:
+            Card {
+                toggle("An agent asks a question", nil, $store.notifyQuestions)
+                Hairline(inset: 16)
+                toggle("A PR is ready", nil, $store.notifyOnPR)
+                Hairline(inset: 16)
+                toggle("A worker is stuck", nil, $store.notifyStuck)
+                Hairline(inset: 16)
+                toggle("A PR is merged", nil, $store.notifyMerged)
+            }
+            Card {
+                toggle("Quiet hours", "22:00 to 08:00 · only stuck workers break through", $store.quietHours)
+            }
+
+        case .mac:
+            MacSettings()
+
+        case .simulate:
+            Card {
+                Row(icon: nil, title: "Link to mac-mini", detail: "Cached snapshot, queued messages") { EmptyView() }
+                Segmented(options: LinkState.allCases.map { ($0, $0.title) }, selection: $store.link)
+                    .padding(.horizontal, 12).padding(.bottom, 12)
+                Hairline(inset: 16)
+                toggle("Claude Code signed out", "Agent replies fail with a fix", $store.claudeSignedOut)
+                Hairline(inset: 16)
+                toggle("Plan limit near full", "Workers queue, plan warns", $store.nearLimit)
+                Hairline(inset: 16)
+                toggle("Next merge conflicts", "Merge is blocked with a fix", $store.mergeConflict)
+            }
+            Text("Turn these on, then walk the app to see each error state.").font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4).padding(.top, -14)
+
+        case .about:
+            VStack(spacing: 8) {
+                Text("Oasis").font(.serif(34)).foregroundStyle(T.ink)
+                Text("0.1 · throwaway stub").font(.mono(13)).foregroundStyle(T.ink2)
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 12)
+            Card {
+                Row(icon: "page", title: "Plus Jakarta Sans, DM Mono", detail: "SIL Open Font License")
+                Hairline()
+                Row(icon: "box-iso", title: "Iconoir", detail: "MIT License")
+            }
+        }
+    }
+
+    private var pushbackNote: String {
+        switch store.pushback {
+        case .gentle: return "Flags conflicts, then does what you ask."
+        case .balanced: return "Stops and asks when a request undoes an earlier choice or risks the plan."
+        case .firm: return "Questions scope, asks for a check first, and argues for the simpler plan."
+        }
+    }
+
+    private func toggle(_ title: String, _ detail: String?, _ on: Binding<Bool>) -> some View {
+        Row(icon: nil, title: title, detail: detail) {
+            Toggle("", isOn: on).labelsHidden().tint(T.toggle)
+        }
+    }
+
+    private func skill(_ name: String, _ detail: String) -> some View {
+        Row(icon: nil, title: name, detail: detail) { Icon("check", size: 16, color: T.success) }
+    }
+}
+
+/// The Mac's connection, agents and tools.
+struct MacSettings: View {
+    @Environment(AppStore.self) private var store
+    @State private var confirmDisconnect = false
+
+    var body: some View {
+        Card {
+            Row(icon: "sf.macmini", title: "mac-mini", detail: store.macDetail) {
+                StatusDot(color: store.link.color)
+            }
+            Hairline()
+            Row(icon: "tailscale", title: "Tailscale") { Text("100.84.12.7").font(.mono(13)).foregroundStyle(T.ink2) }
+            Hairline()
+            Row(icon: "cpu", title: "Workers busy") { Text("\(store.busyWorkers) of \(store.maxWorkers)").font(.mono(13)).foregroundStyle(T.ink2) }
+        }
+        SectionLabel(text: "Agents")
+        Card {
+            ForEach(Array(Provider.allCases.enumerated()), id: \.element) { i, p in
+                if i > 0 { Hairline() }
+                Row(icon: p.icon, title: p.title, detail: store.isConnected(p) ? "\(p.version) · \(p.plan)" : (p == .claude ? "Run claude login on the Mac" : "\(p.version) · not signed in")) {
+                    Tag(text: store.isConnected(p) ? "Active" : (p == .claude ? "Signed out" : "Off"), color: store.isConnected(p) ? T.success : (p == .claude ? T.danger : T.ink2))
+                }
+            }
+        }
+        SectionLabel(text: "Tools")
+        Card {
+            tool("github", "gh", "Signed in as @\(store.github)")
+            Hairline()
+            tool("git-branch", "git", "2.47")
+            Hairline()
+            tool("code", "xcodebuild", "Xcode 27 · 3 simulators")
+        }
+        DangerRow(icon: "wifi-off", title: "Disconnect this iPhone") { confirmDisconnect = true }
+            .confirmSheet("Disconnect from mac-mini?", isPresented: $confirmDisconnect, message: "Workers keep running on the Mac. Pair again to see them.", confirm: "Disconnect") { store.signOut() }
+    }
+
+    private func tool(_ icon: String, _ name: String, _ detail: String) -> some View {
+        HStack(spacing: 14) {
+            Icon(icon, size: 20).frame(width: 22)
+            Text(name).font(.mono(15)).foregroundStyle(T.ink)
+            Spacer()
+            Text(detail).font(.sans(13)).foregroundStyle(T.ink2)
+            Icon("check-circle", size: 16, color: T.success)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 13)
+    }
+}

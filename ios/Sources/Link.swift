@@ -1,0 +1,304 @@
+import SwiftUI
+
+// MARK: - Link to the Mac
+
+/// How this iPhone reaches mac-mini over Tailscale. Every state other than `live` shows the
+/// last synced snapshot from the on-device cache and queues messages until the link is back.
+enum LinkState: String, CaseIterable {
+    /// Connected; events stream in.
+    case live
+    /// The socket dropped a moment ago; the app retries with backoff and keeps the snapshot on screen.
+    case reconnecting
+    /// The iPhone has a network but mac-mini does not answer: asleep, off, or off the tailnet.
+    case unavailable
+    /// The iPhone itself has no network.
+    case offline
+
+    /// The label in the Simulate picker.
+    var title: String {
+        switch self {
+        case .live: "Live"
+        case .reconnecting: "Retrying"
+        case .unavailable: "Mac away"
+        case .offline: "No network"
+        }
+    }
+
+    /// The word after "mac-mini" in status lines.
+    var short: String {
+        switch self {
+        case .live: "online"
+        case .reconnecting: "reconnecting"
+        case .unavailable: "unavailable"
+        case .offline: "iPhone offline"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .live: T.success
+        case .reconnecting: T.warning
+        case .unavailable: T.danger
+        case .offline: T.ink3
+        }
+    }
+}
+
+extension AppStore {
+    /// "Synced 2:41 PM", for screens that show the cached snapshot.
+    var syncedLabel: String { syncedLabel(of: Self.home) }
+
+    /// "Synced 8:40 AM" for one machine's cached snapshot.
+    func syncedLabel(of machine: String) -> String {
+        let d = machine == Self.home ? lastSynced : Self.today(8, 40)
+        return "Synced \(d.formatted(date: .omitted, time: .shortened))"
+    }
+
+    /// The detail line under mac-mini in Profile and Mac settings.
+    var macDetail: String {
+        switch link {
+        case .live: "Online · up 6 days"
+        case .reconnecting: "Reconnecting · synced \(lastSynced.formatted(date: .omitted, time: .shortened))"
+        case .unavailable: "Not answering · last seen \(lastSynced.formatted(date: .omitted, time: .shortened))"
+        case .offline: "This iPhone is offline"
+        }
+    }
+}
+
+/// A strip above the composer while the link is down. The chat under it is the cached snapshot.
+struct LinkBanner: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.machine) private var machine
+
+    var body: some View {
+        switch store.link(of: machine) {
+        case .live:
+            EmptyView()
+        case .reconnecting:
+            strip(title: "Reconnecting to \(machine)", detail: synced, color: T.ink2) {
+                ProgressView().controlSize(.small).tint(T.ink2)
+            }
+        case .unavailable:
+            strip(title: "\(machine) is not answering", detail: "Asleep or off Tailscale · \(synced.lowercasedFirst) · messages wait here", color: T.danger) {
+                Icon("wifi-off", size: 18, color: T.danger)
+            }
+        case .offline:
+            strip(title: "This iPhone is offline", detail: "\(synced) · messages wait here", color: T.ink2) {
+                Icon("wifi-off", size: 18, color: T.ink2)
+            }
+        }
+    }
+
+    private var synced: String { store.syncedLabel(of: machine) }
+
+    private func strip<I: View>(title: String, detail: String, color: Color, @ViewBuilder icon: () -> I) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            icon().frame(width: 20)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                Text(detail).font(.sans(14)).foregroundStyle(T.ink2)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .glassEffect(.regular.tint(color.opacity(0.08)), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+}
+
+// MARK: - Plan limits
+
+/// One rolling quota a CLI plan reports, such as the 5-hour session or the week.
+struct LimitWindow: Identifiable {
+    var id: String { label }
+    /// The CLI's own name for the window.
+    let label: String
+    /// Share used, 0...1, as the CLI reports it.
+    let used: Double
+    let resets: Date
+}
+
+/// The quotas one provider's plan reports, read by the daemon from the CLI on mac-mini.
+struct PlanLimits: Identifiable {
+    var id: Provider { provider }
+    let provider: Provider
+    let plan: String
+    let windows: [LimitWindow]
+    /// When the daemon last read the numbers.
+    let updated: Date
+}
+
+extension AppStore {
+    /// Plans of signed-in providers that report quotas. Antigravity reports none we can read yet.
+    var planLimits: [PlanLimits] {
+        let now = Date.now
+        var out: [PlanLimits] = []
+        if isConnected(.claude) {
+            out.append(PlanLimits(provider: .claude, plan: "Max", windows: [
+                LimitWindow(label: "Current session", used: nearLimit ? 0.64 : 0.31, resets: now.addingTimeInterval(2 * 3600 + 10 * 60)),
+                LimitWindow(label: "Current week", used: weeklyUsage, resets: Self.next(weekday: 2, hour: 9, minute: 0, after: now)),
+            ], updated: now.addingTimeInterval(-120)))
+        }
+        if isConnected(.codex) {
+            out.append(PlanLimits(provider: .codex, plan: "Pro", windows: [
+                LimitWindow(label: "5h limit", used: 0.08, resets: now.addingTimeInterval(3 * 3600 + 40 * 60)),
+                LimitWindow(label: "Weekly limit", used: 0.12, resets: Self.next(weekday: 5, hour: 14, minute: 20, after: now)),
+            ], updated: now.addingTimeInterval(-25 * 60)))
+        }
+        return out
+    }
+
+    /// The next date after `now` on `weekday` (1 is Sunday) at the given time.
+    static func next(weekday: Int, hour: Int, minute: Int, after now: Date) -> Date {
+        Calendar.current.nextDate(after: now, matching: DateComponents(hour: hour, minute: minute, weekday: weekday),
+                                  matchingPolicy: .nextTime) ?? now
+    }
+}
+
+extension String {
+    /// "Synced 8:40 AM" → "synced 8:40 AM", for the middle of a sentence.
+    var lowercasedFirst: String { prefix(1).lowercased() + dropFirst() }
+}
+
+enum LimitText {
+    /// "Resets 4:12 PM · in 2 h 10 min" within five hours, then "Resets Monday 9:00 AM", then the date.
+    static func resets(_ d: Date, now: Date = .now) -> String {
+        let cal = Calendar.current
+        let minutes = max(0, Int((d.timeIntervalSince(now) / 60).rounded(.up)))
+        let time = d.formatted(date: .omitted, time: .shortened)
+        if minutes < 5 * 60 {
+            let day = cal.isDateInToday(d) ? "" : "tomorrow "
+            return "Resets \(day)\(time) · in \(duration(minutes))"
+        }
+        if cal.isDateInTomorrow(d) { return "Resets tomorrow \(time)" }
+        if minutes < 6 * 24 * 60 { return "Resets \(d.formatted(.dateTime.weekday(.wide))) \(time)" }
+        return "Resets \(d.formatted(.dateTime.day().month(.abbreviated))) \(time)"
+    }
+
+    static func duration(_ minutes: Int) -> String {
+        if minutes < 60 { return "\(minutes) min" }
+        return minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
+    }
+
+    static func ago(_ d: Date, now: Date = .now) -> String {
+        let minutes = Int(now.timeIntervalSince(d) / 60)
+        return minutes < 1 ? "just now" : "\(duration(minutes)) ago"
+    }
+}
+
+/// One provider's quotas: each window's share used, a meter, and when it resets.
+struct PlanLimitsBlock: View {
+    @Environment(AppStore.self) private var store
+    let limits: PlanLimits
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            AdaptiveStack {
+                HStack(spacing: 10) {
+                    Icon(limits.provider.icon, size: 22)
+                    Text("\(limits.provider.title) · \(limits.plan)").font(.sans(16, .semibold)).foregroundStyle(T.ink)
+                }
+                Spacer(minLength: 0)
+                Text(store.link == .live ? "Updated \(LimitText.ago(limits.updated))" : store.syncedLabel)
+                    .font(.sans(13)).foregroundStyle(T.ink3)
+            }
+            ForEach(limits.windows) { w in
+                VStack(alignment: .leading, spacing: 6) {
+                    AdaptiveStack(alignment: .firstTextBaseline) {
+                        Text(w.label).font(.sans(15, .medium)).foregroundStyle(T.ink)
+                        Spacer(minLength: 0)
+                        Text("\(Int((w.used * 100).rounded()))% used").font(.sans(15)).monospacedDigit()
+                            .foregroundStyle(w.used >= 0.7 ? usageTint(w.used) : T.ink2)
+                    }
+                    Meter(value: w.used, color: usageTint(w.used))
+                    Text(LimitText.resets(w.resets)).font(.sans(14)).foregroundStyle(T.ink2)
+                }
+            }
+        }
+    }
+}
+
+/// Every connected plan's quotas in one card, with a note for providers that report none.
+struct PlanLimitsCard: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        Card(padding: 16) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(store.planLimits.enumerated()), id: \.element.id) { i, l in
+                    if i > 0 { Hairline(inset: 0).padding(.vertical, 16) }
+                    PlanLimitsBlock(limits: l)
+                }
+                if store.machines.count > 1 && !store.planLimits.isEmpty {
+                    Text("Limits belong to your accounts, so every machine signed in to them draws from the same windows.")
+                        .font(.sans(14)).foregroundStyle(T.ink2).padding(.top, 16)
+                }
+                if store.planLimits.isEmpty {
+                    Text("No signed-in plan reports its limits.").font(.sans(15)).foregroundStyle(T.ink2)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Actions that need the Mac
+
+extension LinkState {
+    /// Why an action cannot run now, as the end of "Merge needs mac-mini, which …".
+    var blockedReason: String {
+        switch self {
+        case .live: ""
+        case .reconnecting: "Oasis is reconnecting to it"
+        case .unavailable: "is not answering"
+        case .offline: "this iPhone is offline"
+        }
+    }
+}
+
+/// Dims a control that changes state on mac-mini while the link is down. A tap says why instead
+/// of acting, because the cached snapshot may be behind what the Mac would act on.
+private struct NeedsMac: ViewModifier {
+    @Environment(AppStore.self) private var store
+    @Environment(\.machine) private var machine
+    let action: String
+
+    func body(content: Content) -> some View {
+        let blocked = store.link(of: machine) != .live
+        // An overlay, not a ZStack, so the tap layer takes the control's size instead of all free width.
+        content
+            .opacity(blocked ? 0.4 : 1)
+            .allowsHitTesting(!blocked)
+            .overlay {
+                if blocked {
+                    Rectangle().fill(Color.white.opacity(0.001))
+                        .highPriorityGesture(TapGesture().onEnded { store.flash(message) })
+                        .accessibilityElement()
+                        .accessibilityLabel("\(action), unavailable")
+                        .accessibilityHint("Needs \(machine)")
+                        .accessibilityAddTraits(.isButton)
+                }
+            }
+    }
+
+    private var message: String { store.blockedMessage(action, on: machine) }
+}
+
+extension AppStore {
+    /// "Merge needs mac-mini, which is not answering".
+    func blockedMessage(_ action: String, on machine: String) -> String {
+        let l = link(of: machine)
+        return l == .unavailable ? "\(action) needs \(machine), which \(l.blockedReason)" : "\(action) needs \(machine): \(l.blockedReason)"
+    }
+
+    /// True when `machine` is live; otherwise says why `action` cannot run. For menu items, where `needsMac` cannot dim the control.
+    func reachable(_ action: String, on machine: String) -> Bool {
+        if link(of: machine) == .live { return true }
+        flash(blockedMessage(action, on: machine))
+        return false
+    }
+}
+
+extension View {
+    /// Marks a control whose action runs on mac-mini; it is dimmed and explains itself while the link is down.
+    func needsMac(_ action: String) -> some View { modifier(NeedsMac(action: action)) }
+}

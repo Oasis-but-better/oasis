@@ -1,0 +1,255 @@
+import SwiftUI
+
+struct HomeView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(Nav.self) private var nav
+    @State private var draft = ""
+    @State private var target: String?
+    @State private var searching = false
+
+    var body: some View {
+        Page {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(greeting).font(.serif(34)).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(T.ink)
+                Text(summary).font(.sans(15)).foregroundStyle(T.ink2)
+            }
+            .padding(.top, 8)
+
+            OutageBanner()
+
+            if !store.inbox.isEmpty {
+                SectionLabel(text: "Needs you", actionTitle: "See all") { nav.show(.inbox) }
+                Card {
+                    ForEach(Array(store.inbox.prefix(3).enumerated()), id: \.element.id) { i, item in
+                        if i > 0 { Hairline(inset: 64) }
+                        InboxLink(item: item) { InboxRow(item: item) }
+                    }
+                }
+            }
+
+            SectionLabel(text: "Workspaces", actionTitle: "New") { store.openNewWorkspace = true }
+            VStack(spacing: 10) {
+                ForEach(store.activeWorkspaces) { ws in
+                    Button { nav.show(.workspace(ws.id)) } label: { WorkspaceCard(ws: ws) }
+                        .buttonStyle(.plain)
+                }
+            }
+
+            SectionLabel(text: "This week")
+            HStack(spacing: 10) {
+                StatTile(value: "\(store.mergedThisWeek)", label: "PRs merged")
+                StatTile(value: "\(store.busyWorkers)", label: "Working now")
+                StatTile(value: "\(Int(store.weeklyUsage * 100))%", label: "Plan used", warn: store.nearLimit)
+            }
+        }
+        .floatingHeader {
+            MenuButton()
+        } center: {
+            Button { nav.show(.settings) } label: {
+                HeaderCapsule {
+                    let up = store.machines.filter { store.link(of: $0.id) == .live }.count
+                    StatusDot(color: up == store.machines.count ? T.success : (up == 0 ? store.link.color : T.warning))
+                    Text(store.machines.count > 1 ? "\(up) of \(store.machines.count) Macs" : AppStore.home).font(.sans(14, .semibold)).foregroundStyle(T.ink)
+                    Text(store.macOffline ? store.link.short : "\(store.busyWorkers) working").font(.sans(13)).foregroundStyle(T.ink2)
+                }
+            }
+            .buttonStyle(.plain)
+        } trailing: {
+            CircleButton(icon: "search", label: "Search") { searching = true }
+        }
+        .sheet(isPresented: $searching) { SearchSheet() }
+        .safeAreaInset(edge: .bottom) {
+            Composer(placeholder: "Ask any agent", text: $draft, isMention: isMention, onSend: { _ in send() }) {
+                EmptyView()
+            } caption: {
+                caption
+            }
+        }
+    }
+
+    /// The workspace the message goes to: an @ mention, else the pick from the caption menu,
+    /// else the workspace that most needs you.
+    private var resolved: Workspace? {
+        if let m = mentioned { return m }
+        if let target, let ws = store.workspace(target) { return ws }
+        return store.activeWorkspaces.first { store.status(of: $0).0 == "Asks you" } ?? store.activeWorkspaces.first
+    }
+
+    /// A workspace named by a whole `@word` anywhere in the draft.
+    private var mentioned: Workspace? {
+        for word in draft.split(separator: " ") where word.hasPrefix("@") && word.count > 1 {
+            let key = word.dropFirst().lowercased()
+            if let ws = store.activeWorkspaces.first(where: { slug($0) == key }) { return ws }
+        }
+        return nil
+    }
+
+    /// The `@partial` being typed at the end of the draft, if any.
+    private var partial: String? {
+        guard let last = draft.split(separator: " ", omittingEmptySubsequences: false).last, last.hasPrefix("@") else { return nil }
+        return String(last.dropFirst()).lowercased()
+    }
+
+    private func isMention(_ word: Substring) -> Bool {
+        word.hasPrefix("@") && store.activeWorkspaces.contains { "@" + slug($0) == word.lowercased() }
+    }
+
+    private func slug(_ ws: Workspace) -> String { ws.name.lowercased().replacingOccurrences(of: " ", with: "-") }
+
+    @ViewBuilder private var caption: some View {
+        if let partial, mentioned == nil {
+            let hits = store.activeWorkspaces.filter { partial.isEmpty || slug($0).hasPrefix(partial) }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(hits) { ws in
+                        Button { complete(ws) } label: {
+                            Text("@" + slug(ws)).font(.mono(12.5)).foregroundStyle(T.ink)
+                                .padding(.horizontal, 10).frame(height: 28)
+                                .background(T.well, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if hits.isEmpty { Text("No workspace matches").font(.sans(13)).foregroundStyle(T.ink3) }
+                }
+            }
+        } else {
+            Menu {
+                Picker("Send to", selection: Binding(get: { resolved?.id ?? "" }, set: { target = $0; stripMention() })) {
+                    ForEach(store.activeWorkspaces) { ws in Text(ws.name).tag(ws.id) }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                HStack(spacing: 4) {
+                    Text("To").foregroundStyle(T.ink3)
+                    Text("\(resolved?.name ?? "") agent").foregroundStyle(T.ink2)
+                    Text(mentioned == nil ? "· type @ to switch" : "").foregroundStyle(T.ink3)
+                }
+                .font(.sans(13, .semibold))
+                .lineLimit(1)
+            }
+            .accessibilityLabel("Sending to the \(resolved?.name ?? "") agent. Change")
+        }
+    }
+
+    private func complete(_ ws: Workspace) {
+        var words = draft.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        words.removeLast()
+        words.append("@" + slug(ws) + " ")
+        draft = words.joined(separator: " ")
+    }
+
+    private func stripMention() {
+        draft = draft.split(separator: " ").filter { !$0.hasPrefix("@") }.joined(separator: " ")
+    }
+
+    private func send() {
+        guard let ws = resolved else { return }
+        let body = draft.split(separator: " ").filter { w in !(w.hasPrefix("@") && store.activeWorkspaces.contains { "@" + slug($0) == w.lowercased() }) }.joined(separator: " ")
+        store.send(body, to: ws.id)
+        draft = ""
+        target = nil
+        nav.show(.workspace(ws.id))
+    }
+
+    /// `-hour N` at launch previews another hour band.
+    private var greeting: String {
+        var date = Date.now
+        if UserDefaults.standard.object(forKey: "hour") != nil { let h = UserDefaults.standard.integer(forKey: "hour")
+            date = Calendar.current.date(bySettingHour: h, minute: 0, second: 0, of: date) ?? date
+        }
+        let ready = store.tasks.filter { if case .prReady = $0.status { true } else { false } }.count
+        return Greeting.line(.init(name: store.name, date: date, needsYou: store.inbox.count, running: store.busyWorkers, prsReady: ready))
+    }
+
+    private var summary: String {
+        let n = store.inbox.count
+        let w = store.busyWorkers
+        if n == 0 && w == 0 { return "Nothing needs you. Ask an agent for something." }
+        return [n > 0 ? "\(n) \(n == 1 ? "thing needs" : "things need") you" : nil,
+                w > 0 ? "\(w) \(w == 1 ? "worker" : "workers") running" : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+struct WorkspaceCard: View {
+    @Environment(AppStore.self) private var store
+    let ws: Workspace
+
+    var body: some View {
+        let status = store.status(of: ws)
+        Card(padding: 16) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(ws.name).font(.sans(17, .semibold)).foregroundStyle(T.ink)
+                Spacer()
+                Tag(text: status.0, color: status.1)
+            }
+            Text(store.line(of: ws)).font(.sans(14)).foregroundStyle(T.ink2).lineLimit(2).padding(.top, 4)
+            HStack(spacing: 6) {
+                Icon("git-branch", size: 14, color: T.ink3)
+                Text("\(ws.repo) · main").font(.mono(12)).foregroundStyle(T.ink3)
+                Spacer()
+                let running = store.tasks(in: ws.id).filter { if case .running = $0.status { return true }; if case .retrying = $0.status { return true }; return false }
+                ForEach(running.prefix(3)) { t in PhaseBar(status: t.status).frame(width: 36) }
+            }
+            .padding(.top, 10)
+        }
+    }
+}
+
+struct StatTile: View {
+    let value: String
+    let label: String
+    var warn = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(value).font(.mono(22, .medium)).foregroundStyle(warn ? T.warning : T.ink)
+            Text(label).font(.sans(12)).foregroundStyle(T.ink2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(T.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
+    }
+}
+
+// MARK: - Inbox rows shared by Home and Inbox
+
+/// Opens an inbox item: workspaces swap the root screen, everything else pushes.
+struct InboxLink<Label: View>: View {
+    @Environment(Nav.self) private var nav
+    @Environment(\.push) private var push
+    let item: InboxItem
+    @ViewBuilder var label: Label
+
+    var body: some View {
+        switch item.route {
+        case .workspace(let id):
+            Button { nav.show(.workspace(id)) } label: { label }.buttonStyle(.plain)
+        case .some(let route):
+            Button { push(route) } label: { label }.buttonStyle(.plain)
+        case .none:
+            label
+        }
+    }
+}
+
+struct InboxRow: View {
+    let item: InboxItem
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            Icon(item.icon, size: 20, color: T.ink2)
+                .frame(width: 36, height: 36)
+                .background(T.well, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(item.workspace).font(.sans(12, .medium)).foregroundStyle(T.ink2).lineLimit(1)
+                    Spacer()
+                    Text(item.age).font(.mono(11)).foregroundStyle(T.ink3)
+                }
+                Text(item.title).font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                Text(item.detail).font(.sans(13)).foregroundStyle(T.ink2).lineLimit(2)
+            }
+        }
+        .padding(14)
+        .contentShape(Rectangle())
+    }
+}

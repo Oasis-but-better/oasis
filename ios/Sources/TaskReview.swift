@@ -1,0 +1,469 @@
+import SwiftUI
+
+// MARK: - Task detail
+
+struct TaskDetailView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.push) private var push
+    let id: Int
+    @State private var showMessage = false
+    @State private var confirmStop = false
+    @State private var note = ""
+    @State private var open: Set<UUID> = []
+
+    var body: some View {
+        if let t = store.task(id) {
+            Page(spacing: 24) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(t.title).font(.sans(24, .bold, relativeTo: .title)).foregroundStyle(T.ink)
+                    Text("\(t.branch) · turn \(t.turn)").font(.mono(12)).foregroundStyle(T.ink2)
+                }
+                VStack(spacing: 8) {
+                    PhaseBar(status: t.status)
+                    HStack(spacing: 4) {
+                        ForEach(Phase.allCases, id: \.self) { p in
+                            Text(p.title).font(.sans(12, p == t.status.phase ? .semibold : .regular))
+                                .foregroundStyle(p == t.status.phase ? T.ink : T.ink3)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+
+                if case .stuck(let reason) = t.status {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .top, spacing: 10) {
+                            Icon("warning-triangle", size: 18, color: T.danger)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Worker stopped").font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                                Text(reason).font(.sans(14)).foregroundStyle(T.ink2)
+                            }
+                        }
+                        HStack(spacing: 8) {
+                            Button("Retry with hint") { store.retry(id, note: "Start the timer from the set-logged signal") }.buttonStyle(.oasis(.primary, compact: true)).needsMac("Retry")
+                            Button("My own note") { showMessage = true }.buttonStyle(.oasis(.secondary, compact: true))
+                        }
+                        Text("Workers stop after \(store.retryLimit) failed checks so they do not burn your plan.").font(.sans(12)).foregroundStyle(T.ink3)
+                    }
+                    .padding(16)
+                    .background(T.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(T.danger.opacity(0.25), lineWidth: 0.5))
+                }
+                if case .waiting = t.status, let ap = store.workspace(t.workspace)?.pendingAsk?.approval, ap.task == id {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .top, spacing: 10) {
+                            Icon("shield-question", size: 18, color: T.warning)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Waiting for you").font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                                Text("Auto mode blocked \(ap.action) \(ap.attempts) times. \(ap.reason)").font(.sans(14)).foregroundStyle(T.ink2)
+                            }
+                        }
+                        HStack(spacing: 8) {
+                            Button("Allow once") { store.allowOnce(t.workspace) }.buttonStyle(.oasis(.primary, compact: true))
+                            Button("Answer in chat") { push(.workspace(t.workspace)) }.buttonStyle(.oasis(.secondary, compact: true))
+                        }
+                    }
+                    .padding(16)
+                    .background(T.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(T.warning.opacity(0.25), lineWidth: 0.5))
+                }
+                if case .prReady(let n) = t.status {
+                    Button { push(.pr(n)) } label: {
+                        Row(icon: "git-pull-request", title: "Review PR #\(n)", detail: "Checks passed") { Chevron() }
+                    }
+                    .buttonStyle(.plain)
+                    .background(T.success.opacity(0.08), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+
+                if !t.criteria.isEmpty {
+                    SectionLabel(text: "Done when")
+                    Card {
+                        ForEach(Array(t.criteria.enumerated()), id: \.element.id) { i, c in
+                            if i > 0 { Hairline() }
+                            HStack(spacing: 14) {
+                                Icon(c.done ? "check-circle" : "circle", size: 20, color: c.done ? T.success : T.ink3).frame(width: 22)
+                                Text(c.text).font(.sans(15)).foregroundStyle(c.done ? T.ink : T.ink2)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 16).padding(.vertical, 13)
+                        }
+                    }
+                }
+
+                SectionLabel(text: "Check")
+                CodeBlock(text: "$ \(t.checkCommand)")
+
+                SectionLabel(text: "What the worker did", actionTitle: "Transcript") { push(.transcript(id)) }
+                Card {
+                    if t.activity.isEmpty { Text("Starting up").font(.sans(15)).foregroundStyle(T.ink2).padding(16) }
+                    ForEach(Array(t.activity.enumerated()), id: \.element.id) { i, a in
+                        if i > 0 { Hairline() }
+                        VStack(alignment: .leading, spacing: 10) {
+                            Button {
+                                guard a.output != nil else { return }
+                                withAnimation(.snappy) { if open.contains(a.id) { open.remove(a.id) } else { open.insert(a.id) } }
+                            } label: {
+                                HStack(spacing: 14) {
+                                    Icon(a.icon, size: 18, color: a.isError ? T.danger : T.ink2).frame(width: 22)
+                                    Text(a.title).font(.sans(15)).foregroundStyle(a.isError ? T.danger : T.ink).multilineTextAlignment(.leading)
+                                    Spacer()
+                                    Text(a.phase.title).font(.mono(11)).foregroundStyle(T.ink3)
+                                    if a.output != nil { Icon("nav-arrow-down", size: 14, color: T.ink3).rotationEffect(.degrees(open.contains(a.id) ? 180 : 0)) }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            if let out = a.output, open.contains(a.id) { CodeBlock(text: out, isError: a.isError) }
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, 13)
+                    }
+                    switch t.status {
+                    case .running, .retrying, .changesRequested:
+                        Hairline()
+                        HStack(spacing: 12) { ProgressView().controlSize(.small).frame(width: 22); Text(store.statusText(t)).font(.sans(14)).foregroundStyle(T.accent) }
+                            .padding(.horizontal, 16).padding(.vertical, 13)
+                    default: EmptyView()
+                    }
+                }
+            }
+            .animation(.snappy, value: t.activity.count)
+            .floatingHeader { BackButton() } center: { HeaderTitle(title: "Task \(id)", subtitle: [store.workspace(t.workspace)?.name, store.repoName(t)].compactMap { $0 }.joined(separator: " · ")) } trailing: {
+                CircleMenu(icon: "more-horiz", label: "Task actions", items: [
+                    MenuItem(title: "Copy branch", icon: "copy") { UIPasteboard.general.string = t.branch; store.flash("Branch copied") },
+                ] + (isActive(t.status) ? [MenuItem(title: "Stop worker", icon: "xmark-circle", destructive: true) { confirmStop = true }] : []))
+            }
+            .safeAreaInset(edge: .bottom) {
+                if isActive(t.status) {
+                    HStack(spacing: 10) {
+                        Button { showMessage = true } label: {
+                            HStack(spacing: 8) { Icon("message-text", size: 18, color: T.ink2); Text("Message the worker").font(.sans(15)).foregroundStyle(T.ink2); Spacer() }
+                                .padding(.horizontal, 16).frame(height: 50)
+                                .glass(25)
+                        }
+                        .buttonStyle(.plain)
+                        Button { confirmStop = true } label: { CircleFace(icon: "pause") }.buttonStyle(.glass).buttonBorderShape(.circle).accessibilityLabel("Stop").needsMac("Stop")
+                    }
+                    .padding(.horizontal, 12).padding(.bottom, 4)
+                }
+            }
+            .confirmSheet("Stop this worker?", isPresented: $confirmStop, message: "The worktree stays so you or another worker can pick it up.", confirm: "Stop and keep the branch") { store.stop(id) }
+            .sheet(isPresented: $showMessage) {
+                NoteSheet(title: "Message the worker", placeholder: "Tell the worker what to try", text: $note) {
+                    store.retry(id, note: note.isEmpty ? "your note" : note)
+                    note = ""
+                }
+            }
+        } else {
+            EmptyState(icon: "cpu", title: "Not found", detail: "This task was removed.")
+                .floatingHeader { BackButton() } center: { EmptyView() } trailing: { HeaderSpacer() }
+        }
+    }
+
+    private func isActive(_ s: TaskStatus) -> Bool {
+        switch s { case .running, .retrying, .queued: return true; default: return false }
+    }
+}
+
+struct NoteSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    let placeholder: String
+    @Binding var text: String
+    var footnote = "The same worker gets this note, fixes its branch and pushes again."
+    /// Code the note is about, shown above the field.
+    var quote: String? = nil
+    var onSend: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            Page {
+                if let quote {
+                    Text(quote).font(.mono(14)).foregroundStyle(T.ink)
+                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(T.well.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                TextField(placeholder, text: $text, axis: .vertical)
+                    .focused($focused)
+                    .onAppear { focused = true }
+                    .font(.sans(16))
+                    .lineLimit(4...8)
+                    .padding(16)
+                    .background(T.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
+                Text(footnote).font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4)
+            }
+            .floatingHeader(inSheet: true) {
+                CircleButton(icon: "xmark", label: "Cancel") { dismiss() }
+            } center: {
+                HeaderTitle(title: title)
+            } trailing: {
+                CircleButton(icon: "arrow-up", label: "Send") { onSend(); dismiss() }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+// MARK: - PR review
+
+struct ReviewView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.push) private var push
+    @Environment(\.dismiss) private var dismiss
+    let number: Int
+    @State private var confirmMerge = false
+    @State private var showChanges = false
+    @State private var conflict = false
+    @State private var merging = false
+    @State private var open: Set<String> = []
+    @State private var note = ""
+    @State private var agent: Provider?
+    @State private var comments: [LineComment] = []
+    /// The diff line being commented on, and the draft.
+    @State private var commenting: LineComment?
+    @State private var commentDraft = ""
+    @State private var confirmClose = false
+
+    var body: some View {
+        if let pr = store.pr(number) {
+            Page(spacing: 24) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Tag(text: pr.state.title, color: pr.state.color)
+                        Text("task \(pr.taskID)").font(.mono(12)).foregroundStyle(T.ink3)
+                    }
+                    Text(pr.title).font(.sans(24, .bold, relativeTo: .title)).foregroundStyle(T.ink)
+                    HStack(spacing: 6) {
+                        Icon("git-branch", size: 14, color: T.ink3)
+                        Text("\(pr.branch) → main").font(.mono(12)).foregroundStyle(T.ink2)
+                    }
+                }
+
+                SectionLabel(text: "Summary from the agent")
+                Card(padding: 16) {
+                    Text(pr.summary).font(.sans(15)).foregroundStyle(T.ink).lineSpacing(3)
+                }
+
+                builtBy(pr)
+
+                EvidenceSection(pr: pr)
+
+                SectionLabel(text: "Checks")
+                Card {
+                    Row(icon: "shield-check", title: "Oasis check", detail: "Run on mac-mini, not by the worker") {
+                        Text(pr.oasisCheck).font(.mono(13, .medium)).foregroundStyle(T.success)
+                    }
+                    Hairline()
+                    Row(icon: "cloud-sync", title: "GitHub Actions") {
+                        Text(pr.actions).font(.mono(13, .medium)).foregroundStyle(T.success)
+                    }
+                    if store.mergeConflict && pr.state == .open {
+                        Hairline()
+                        Row(icon: "warning-triangle", title: "Conflicts with main", detail: "sets/models.py", iconColor: T.warning)
+                    }
+                }
+
+                SectionLabel(text: "\(pr.files.count) files · +\(pr.files.map(\.added).reduce(0, +)) −\(pr.files.map(\.removed).reduce(0, +))")
+                Card {
+                    if pr.files.isEmpty { Text("No file list for this PR").font(.sans(15)).foregroundStyle(T.ink2).padding(16) }
+                    ForEach(Array(pr.files.enumerated()), id: \.element.id) { i, f in
+                        if i > 0 { Hairline(inset: 16) }
+                        VStack(alignment: .leading, spacing: 10) {
+                            Button { withAnimation(.snappy) { if open.contains(f.path) { open.remove(f.path) } else { open.insert(f.path) } } } label: {
+                                HStack(spacing: 8) {
+                                    Icon("page", size: 16).frame(width: 18)
+                                    Text(f.path).font(.mono(13)).foregroundStyle(T.ink).lineLimit(1).truncationMode(.middle)
+                                    Spacer()
+                                    Text("+\(f.added)").font(.mono(12)).foregroundStyle(T.success)
+                                    Text("−\(f.removed)").font(.mono(12)).foregroundStyle(T.danger)
+                                    Icon("nav-arrow-down", size: 14, color: T.ink3).rotationEffect(.degrees(open.contains(f.path) ? 180 : 0))
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            if open.contains(f.path) {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    ForEach(Array(f.diff.enumerated()), id: \.offset) { li, line in
+                                        let add = line.hasPrefix("+"), del = line.hasPrefix("-")
+                                        Text(line)
+                                            .font(.mono(11.5))
+                                            .foregroundStyle(add ? T.success : (del ? T.danger : T.ink))
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.horizontal, 10).padding(.vertical, 3)
+                                            .background(add ? T.success.opacity(0.1) : (del ? T.danger.opacity(0.1) : .clear))
+                                            .contentShape(Rectangle())
+                                            .onTapGesture {
+                                                guard pr.state == .open else { return }
+                                                let existing = comments.first { $0.path == f.path && $0.line == li }
+                                                commentDraft = existing?.text ?? ""
+                                                commenting = existing ?? LineComment(path: f.path, line: li, code: line, text: "")
+                                            }
+                                            .accessibilityAddTraits(pr.state == .open ? .isButton : [])
+                                            .accessibilityHint(pr.state == .open ? "Comment on this line" : "")
+                                        ForEach(comments.filter { $0.path == f.path && $0.line == li }) { c in
+                                            commentBubble(c)
+                                        }
+                                    }
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                        }
+                        .padding(16)
+                    }
+                }
+                .onAppear { if let first = pr.files.first { open.insert(first.path) } }
+            }
+            .floatingHeader { BackButton() } center: { HeaderTitle(title: "PR #\(number)", subtitle: [store.workspace(pr.workspace)?.name, store.task(pr.taskID).flatMap(store.repoName)].compactMap { $0 }.joined(separator: " · ")) } trailing: {
+                CircleMenu(icon: "more-horiz", label: "PR actions", items: [
+                    MenuItem(title: "Open on GitHub", icon: "open-new-window") { UIApplication.shared.open(URL(string: "https://github.com")!) },
+                ] + (pr.state == .open ? [MenuItem(title: "Close PR", icon: "xmark-circle", destructive: true) { if store.reachable("Close PR", on: store.machine(of: pr.workspace)) { confirmClose = true } }] : []))
+            }
+            .safeAreaInset(edge: .bottom) {
+                if pr.state == .open && showChanges {
+                    Composer(placeholder: comments.isEmpty ? "What should change?" : "Anything else? (optional)", text: $note, autoFocus: true,
+                             onDismiss: { withAnimation(.snappy) { showChanges = false } },
+                             sendsEmpty: !comments.isEmpty,
+                             onSend: { _ in
+                                 store.requestChanges(number, note: changeRequest, agent: agent)
+                                 note = ""
+                                 agent = nil
+                                 comments = []
+                                 withAnimation(.snappy) { showChanges = false }
+                             }) {
+                        workerPicker(pr)
+                    } caption: {
+                        if !comments.isEmpty {
+                            Text("\(comments.count) line comment\(comments.count == 1 ? "" : "s") go with this request").font(.sans(13)).foregroundStyle(T.ink2)
+                        }
+                    }
+                    .transition(.blurReplace)
+                } else if pr.state == .open {
+                    HStack(spacing: 10) {
+                        Button(comments.isEmpty ? "Request changes" : "Send \(comments.count) comment\(comments.count == 1 ? "" : "s")") { withAnimation(.snappy) { showChanges = true } }.buttonStyle(.secondary)
+                        Button { confirmMerge = true } label: {
+                            if merging { ProgressView().tint(T.onAccent) } else { Text("Merge") }
+                        }
+                        .buttonStyle(.primary)
+                        .needsMac("Merge")
+                    }
+                    .environment(\.fullWidthButtons, true)
+                    .padding(10)
+                    .glass(32)
+                    .padding(.horizontal, 12).padding(.bottom, 4)
+                    .transition(.blurReplace)
+                }
+            }
+            .confirmationDialog("Merge PR #\(number) into main?", isPresented: $confirmMerge, titleVisibility: .visible) {
+                // The setting's method comes first; the others override it for this PR only.
+                ForEach([store.mergeMethod] + MergeMethod.allCases.filter { $0 != store.mergeMethod }, id: \.self) { m in
+                    Button(m.action) { merge(m) }
+                }
+            } message: { Text(mergeMessage(pr)) }
+            .confirmationDialog("Close PR #\(number) without merging?", isPresented: $confirmClose, titleVisibility: .visible) {
+                Button("Close and delete branch", role: .destructive) { store.close(number, deleteBranch: true) }
+                Button("Close, keep branch") { store.close(number, deleteBranch: false) }
+            } message: { Text("Deleting the branch also removes the worker's worktree on mac-mini.") }
+            .sheet(item: $commenting) { c in
+                NoteSheet(title: "\(c.path.split(separator: "/").last.map(String.init) ?? c.path) · line \(c.line + 1)", placeholder: "Comment on this line", text: $commentDraft,
+                          footnote: "Line comments collect on the PR. Request changes sends them to the worker together.", quote: c.code) {
+                    saveComment(c)
+                }
+            }
+            .alert("Merge blocked", isPresented: $conflict) {
+                Button("Ask the worker to rebase") { store.requestChanges(number, note: "Rebase on main and fix the conflict") }
+                Button("Cancel", role: .cancel) { }
+            } message: { Text("This branch conflicts with main in sets/models.py.") }
+        } else {
+            EmptyState(icon: "git-pull-request", title: "Not found", detail: "This pull request was removed.")
+                .floatingHeader { BackButton() } center: { EmptyView() } trailing: { HeaderSpacer() }
+        }
+    }
+
+    /// The worker behind this PR: its task page and its session transcript.
+    @ViewBuilder private func builtBy(_ pr: PullRequest) -> some View {
+        if let t = store.task(pr.taskID) {
+            SectionLabel(text: "Built by")
+            Card {
+                Button { push(.task(t.id)) } label: {
+                    Row(icon: t.provider.icon, title: "Task \(t.id) worker", detail: "\(t.provider.title) · turn \(t.turn)") { Chevron() }
+                }
+                .buttonStyle(.plain)
+                Hairline()
+                Button { push(.transcript(t.id)) } label: {
+                    Row(icon: "message-text", title: "Transcript", detail: "\(t.activity.count) steps") { Chevron() }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    /// Picks which agent takes the review note. The current one is the default; a connected
+    /// other agent can take over the branch when the current plan is used up.
+    private func workerPicker(_ pr: PullRequest) -> some View {
+        let current = store.task(pr.taskID)?.provider ?? .claude
+        let chosen = agent ?? current
+        return Menu {
+            Picker("Send to", selection: Binding(get: { chosen }, set: { agent = $0 })) {
+                ForEach(Provider.allCases.filter { $0 == current || store.isConnected($0) }, id: \.self) { p in
+                    Text(p.title).tag(p)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 4) {
+                Icon(chosen.icon, size: 14, color: T.ink2)
+                Text(chosen.title).font(.sans(13, .semibold)).foregroundStyle(T.ink)
+                Icon("nav-arrow-down", size: 12, color: T.ink2)
+            }
+            .padding(.horizontal, 10).frame(height: 30)
+            .background(T.well, in: Capsule())
+        }
+    }
+
+    private func merge(_ method: MergeMethod) {
+        if store.mergeConflict { conflict = true; return }
+        merging = true
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            merging = false
+            store.merge(number, method: method)
+            dismiss()
+        }
+    }
+
+    private func mergeMessage(_ pr: PullRequest) -> String {
+        var parts = ["\(store.mergeMethod.action) is your default.", store.deleteBranch ? "Oasis removes the worktree and branch after." : "The branch stays after merging."]
+        let stale = store.openPRs(after: pr).count
+        if store.autoRebase && stale > 0 { parts.append("\(stale) other open PR\(stale == 1 ? "" : "s") will rebase on the new main.") }
+        return parts.joined(separator: " ")
+    }
+
+    /// Line comments, then your note, as the one message the worker receives.
+    private var changeRequest: String {
+        let lines = comments.map { "\($0.path) line \($0.line + 1): \($0.text)" }
+        let extra = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (lines + (extra.isEmpty ? [] : [extra])).joined(separator: "\n")
+    }
+
+    private func saveComment(_ c: LineComment) {
+        let text = commentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        comments.removeAll { $0.id == c.id }
+        if !text.isEmpty {
+            var saved = c; saved.text = text
+            withAnimation(.snappy) { comments.append(saved) }
+        }
+        commentDraft = ""
+    }
+
+    private func commentBubble(_ c: LineComment) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Icon("message-text", size: 15, color: T.accent)
+            Text(c.text).font(.sans(15)).foregroundStyle(T.ink).frame(maxWidth: .infinity, alignment: .leading)
+            Button { withAnimation(.snappy) { comments.removeAll { $0.id == c.id } } } label: { Icon("xmark", size: 13, color: T.ink3) }
+                .buttonStyle(.plain).accessibilityLabel("Remove comment")
+        }
+        .padding(10)
+        .background(T.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 6).padding(.vertical, 4)
+    }
+}

@@ -1,0 +1,151 @@
+import SwiftUI
+
+extension Connection {
+    static let all: [Connection] = Provider.allCases.map { .agent($0) } + [.github, .tailscale]
+
+    var title: String {
+        switch self {
+        case .agent(let p): p.title
+        case .github: "GitHub"
+        case .tailscale: "Tailscale"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .agent(let p): p.icon
+        case .github: "github"
+        case .tailscale: "tailscale"
+        }
+    }
+
+    /// What the row says under the title: the account when connected, the vendor otherwise.
+    @MainActor func detail(_ store: AppStore) -> String {
+        switch self {
+        case .agent(let p): store.isConnected(p) ? "\(p.vendor) · \(p.plan)" : p.vendor
+        case .github: store.githubConnected ? "@\(store.github) · 14 repos" : "Pull requests and checks"
+        case .tailscale: store.tailscaleConnected ? "you.ts.net" : "Reach the Mac from anywhere"
+        }
+    }
+}
+
+/// One connection row. Every connection reads the same way: a status dot and word, then a
+/// chevron into its page, where connecting and disconnecting happen.
+struct ConnectionRow: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.push) private var push
+    let connection: Connection
+
+    var body: some View {
+        let on = store.isConnected(connection)
+        Button { push(.connection(connection)) } label: {
+            Row(icon: connection.icon, title: connection.title, detail: connection.detail(store)) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 6) {
+                        StatusDot(color: on ? T.success : T.ink3)
+                        Text(on ? "Connected" : "Not connected").font(.sans(13)).foregroundStyle(on ? T.ink2 : T.ink3)
+                    }
+                    Chevron()
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// The page behind a connection row: status, what it is used for, and the one action that changes it.
+struct ConnectionView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.push) private var push
+    let connection: Connection
+    @State private var confirmDisconnect = false
+
+    var body: some View {
+        let on = store.isConnected(connection)
+        Page {
+            VStack(spacing: 10) {
+                Icon(connection.icon, size: 34, color: T.ink)
+                    .frame(width: 72, height: 72)
+                    .background(T.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
+                Text(connection.title).font(.serif(28)).foregroundStyle(T.ink)
+                HStack(spacing: 6) {
+                    StatusDot(color: on ? T.success : T.ink3)
+                    Text(on ? "Connected on mac-mini" : "Not connected").font(.sans(14)).foregroundStyle(T.ink2)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 8)
+
+            Card { details(on) }
+
+            if on {
+                DangerRow(icon: "xmark-circle", title: "Disconnect") { confirmDisconnect = true }.needsMac("Disconnect")
+            } else {
+                VStack(spacing: 10) {
+                    Button("Connect") { connect() }.buttonStyle(.primary).needsMac("Connect")
+                    Text(hint).font(.sans(13)).foregroundStyle(T.ink2).multilineTextAlignment(.center)
+                }
+            }
+        }
+        .floatingHeader { BackButton() } center: { HeaderTitle(title: connection.title) } trailing: { HeaderSpacer() }
+        .confirmSheet("Disconnect \(connection.title)?", isPresented: $confirmDisconnect, message: consequence, confirm: "Disconnect") {
+            withAnimation { store.setConnected(connection, false) }
+            store.flash("\(connection.title) disconnected")
+        }
+    }
+
+    @ViewBuilder private func details(_ on: Bool) -> some View {
+        switch connection {
+        case .agent(let p):
+            Row(icon: nil, title: "Plan") { value(on ? p.plan : "—") }
+            Hairline(inset: 16)
+            Row(icon: nil, title: "Version") { value(p.version) }
+            Hairline(inset: 16)
+            Row(icon: nil, title: "Used by") { value(usedBy(p)) }
+        case .github:
+            Row(icon: nil, title: "Account") { value(on ? "@\(store.github)" : "—") }
+            Hairline(inset: 16)
+            Row(icon: nil, title: "Repos Oasis can use") { value(on ? "14" : "—") }
+            Hairline(inset: 16)
+            Button { push(.settings(.github)) } label: { Row(icon: nil, title: "Review and merge settings") { Chevron() } }
+                .buttonStyle(.plain)
+        case .tailscale:
+            Row(icon: nil, title: "Tailnet") { value(on ? "you.ts.net" : "—") }
+            Hairline(inset: 16)
+            Row(icon: nil, title: "mac-mini") { value(on ? "100.84.12.7" : "—") }
+        }
+    }
+
+    private func value(_ text: String) -> some View {
+        Text(text).font(.mono(13)).foregroundStyle(T.ink2)
+    }
+
+    private func usedBy(_ p: Provider) -> String {
+        let roles = [store.leadProvider == p ? "Agent" : nil, store.workerProvider == p ? "Workers" : nil].compactMap { $0 }
+        return roles.isEmpty ? "Nothing yet" : roles.joined(separator: ", ")
+    }
+
+    private var hint: String {
+        switch connection {
+        case .agent(.claude): "Runs claude login on mac-mini. Finish signing in on the Mac."
+        case .agent(let p): "Signs \(p.title) in on mac-mini with your \(p.vendor) account."
+        case .github: "Opens GitHub to approve the Oasis app for your repos."
+        case .tailscale: "Opens Tailscale to add this iPhone to your tailnet."
+        }
+    }
+
+    private var consequence: String {
+        switch connection {
+        case .agent(let p): "Workspaces that use \(p.title) stop until you pick another agent."
+        case .github: "Workers keep their branches, but Oasis cannot open or merge pull requests."
+        case .tailscale: "This iPhone reaches mac-mini only on the same Wi-Fi."
+        }
+    }
+
+    private func connect() {
+        if case .agent(.claude) = connection { store.claudeSignedOut = false }
+        withAnimation { store.setConnected(connection, true) }
+        store.flash("\(connection.title) connected")
+    }
+}

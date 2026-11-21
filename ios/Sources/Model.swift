@@ -1,0 +1,953 @@
+import SwiftUI
+import Observation
+
+// MARK: - Types
+
+enum Route: Hashable {
+    case settingsHome
+    case workspace(String)
+    case task(Int)
+    case pr(Int)
+    case settings(SettingsPage)
+    case connection(Connection)
+    case transcript(Int)
+    case workspaceSettings(String)
+}
+
+/// Everything Oasis signs in to, shown with one row style and one detail page.
+enum Connection: Hashable {
+    case agent(Provider)
+    case github, tailscale
+}
+
+enum SettingsPage: String, Hashable {
+    case lead, workers, github, notifications, mac, simulate, about
+}
+
+enum Appearance: String, CaseIterable { case system = "System", light = "Light", dark = "Dark" }
+
+/// Agent CLIs the daemon can drive on the Mac. Only Claude Code runs in the stub; the others are stubs.
+enum Provider: String, CaseIterable, Identifiable {
+    case claude, codex, antigravity
+    var id: Self { self }
+    var title: String {
+        switch self { case .claude: "Claude Code"; case .codex: "Codex"; case .antigravity: "Antigravity" }
+    }
+    var icon: String { rawValue }
+    var vendor: String {
+        switch self { case .claude: "Anthropic"; case .codex: "OpenAI"; case .antigravity: "Google" }
+    }
+    var plan: String {
+        switch self { case .claude: "Max plan"; case .codex: "ChatGPT Pro"; case .antigravity: "Not signed in" }
+    }
+    var version: String {
+        switch self { case .claude: "2.4.1"; case .codex: "0.61.0"; case .antigravity: "1.2.0" }
+    }
+}
+enum Pushback: String, CaseIterable { case gentle = "Gentle", balanced = "Balanced", firm = "Firm" }
+enum MergeMethod: String, CaseIterable {
+    case squash = "Squash", merge = "Merge commit", rebase = "Rebase"
+    /// The button in the merge confirmation.
+    var action: String { switch self { case .squash: "Squash and merge"; case .merge: "Create a merge commit"; case .rebase: "Rebase and merge" } }
+}
+enum InboxKind: String, CaseIterable { case question = "Questions", review = "Reviews", stuck = "Stuck", system = "Mac" }
+
+enum Phase: Int, CaseIterable {
+    case plan, build, check, pr
+    var title: String { ["Plan", "Build", "Check", "PR"][rawValue] }
+}
+
+enum TaskStatus: Equatable {
+    case queued
+    case running(Phase)
+    case retrying(attempt: Int)
+    case stuck(String)
+    /// Auto mode blocked the same action several times; the worker waits for you to allow or deny it.
+    case waiting(String)
+    case prReady(Int)
+    case changesRequested(Int)
+    case merged(Int)
+    case stopped
+
+    var phase: Phase {
+        switch self {
+        case .queued: return .plan
+        case .running(let p): return p
+        case .retrying: return .build
+        case .stuck: return .check
+        case .waiting: return .build
+        case .prReady, .changesRequested, .merged: return .pr
+        case .stopped: return .build
+        }
+    }
+}
+
+struct Criterion: Identifiable {
+    let id = UUID()
+    var text: String
+    var done: Bool
+}
+
+struct Activity: Identifiable {
+    let id = UUID()
+    var phase: Phase
+    var icon: String
+    var title: String
+    var output: String? = nil
+    var isError = false
+}
+
+struct WorkerTask: Identifiable {
+    let id: Int
+    var workspace: String
+    var title: String
+    var branch: String
+    var checkCommand: String
+    var status: TaskStatus
+    var turn: Int
+    var criteria: [Criterion]
+    var activity: [Activity]
+    /// The agent that runs the worker now. A request for changes can hand the branch to another one.
+    var provider: Provider = .claude
+    /// The repo the worker's branch lives in. A worker runs in exactly one repo; nil means the workspace's first.
+    var repo: String? = nil
+}
+
+struct FileChange: Identifiable {
+    let id = UUID()
+    var path: String
+    var added: Int
+    var removed: Int
+    var diff: [String]
+}
+
+enum PRState {
+    case open, merged, closed
+    var title: String { switch self { case .open: "Open"; case .merged: "Merged"; case .closed: "Closed" } }
+    var color: Color { switch self { case .open: T.success; case .merged: T.merged; case .closed: T.ink3 } }
+    var icon: String { switch self { case .open: "git-pull-request"; case .merged: "git-merge"; case .closed: "xmark-circle" } }
+}
+
+/// A review comment on one diff line. Comments collect until you send them as one change request.
+struct LineComment: Identifiable, Hashable {
+    let id = UUID()
+    let path: String
+    /// Index into the file's `diff` lines.
+    let line: Int
+    let code: String
+    var text: String
+}
+
+/// A rendered stand-in for a captured app screen: list rows plus one row the evidence points at.
+struct MockScreen: Hashable {
+    var title: String
+    var rows: [String]
+    var mark: Int? = nil
+    var good = true
+}
+
+/// Proof the worker attached to a PR, so review can start from behaviour instead of the diff.
+struct Evidence: Identifiable {
+    enum Kind {
+        case screenshot(MockScreen)
+        case recording(MockScreen, seconds: Int)
+        case log(command: String, output: String, passed: Bool)
+    }
+    let id = UUID()
+    var kind: Kind
+    var title: String
+    var caption: String
+}
+
+/// Links one done-when criterion to the evidence that shows it holds.
+struct CriterionProof: Identifiable {
+    let id = UUID()
+    var criterion: String
+    var proof: String
+    var met = true
+}
+
+struct PullRequest: Identifiable {
+    let id: Int
+    var workspace: String
+    var taskID: Int
+    var title: String
+    var branch: String
+    var summary: String
+    var oasisCheck: String
+    var actions: String
+    var files: [FileChange]
+    var state: PRState
+    var touchesUI = false
+    var evidence: [Evidence] = []
+    var proofs: [CriterionProof] = []
+    /// The repo the PR is open in; nil means the workspace's first.
+    var repo: String? = nil
+}
+
+enum ChatKind {
+    case user(String)
+    case lead(String)
+    case status(String)
+    case answers([QA])
+    case taskReady(task: Int, pr: Int)
+    case taskStuck(Int)
+    case error(String)
+    /// A divider where a new day of conversation starts, labelled from its first message's time.
+    case day(Date)
+    /// The agent's context was compacted here, after `idleMinutes` without a message and
+    /// while the prompt cache was still warm. Older turns survive only as `summary` (Markdown).
+    case compacted(turns: Int, idleMinutes: Int, summary: String)
+    /// Tool calls the agent itself made while answering, collapsed to one line.
+    case tools([String])
+    /// A live card for one worker; it reads the task, so it updates in place.
+    case worker(Int)
+    /// A state-changing tool call the agent made: merging a PR, messaging a worker, a handoff.
+    /// One row per call; `detail` is the call and its result, shown when the row is opened.
+    case action(icon: String, title: String, detail: String?)
+    /// A plan the agent proposed; its versions live in `AppStore.plans`.
+    case planned(id: String)
+}
+
+struct ChatItem: Identifiable {
+    let id = UUID()
+    var kind: ChatKind
+    /// Clock time, hidden off the trailing edge until you drag the chat sideways.
+    var time: String? = nil
+    /// Sent while mac-mini was out of reach; it waits on this iPhone until the link is back.
+    var queued = false
+    var attachments: [Attachment] = []
+}
+
+struct Workspace: Identifiable {
+    let id: String
+    var name: String
+    var repo: String
+    var isNew = false
+    var chat: [ChatItem]
+    var leadBusy = false
+    /// Every repo cloned under the workspace folder; the agent runs at the folder, a worker in one repo.
+    var repos: [String] = []
+    var agentProvider: Provider = .claude
+    var workerProvider: Provider = .claude
+    /// A question the agent is waiting on. It takes the composer's place until you answer;
+    /// only your answer stays in the chat.
+    var pendingAsk: PendingAsk?
+    /// Hidden from the sidebar and inbox; its folder and session stay on the Mac.
+    var archived = false
+    /// The machine whose daemon owns the folder, workers and session.
+    var machine = AppStore.home
+    /// The command Oasis runs to check a worker's branch, per repo; a repo without one uses the task's.
+    var checks: [String: String] = [:]
+    /// Notes the agent reads at the start of every session in this workspace.
+    var memory: [String] = []
+
+    /// Every repo in the workspace, in folder order. A single-repo workspace lists just `repo`.
+    var allRepos: [String] { repos.isEmpty ? [repo] : repos }
+    var isMultiRepo: Bool { allRepos.count > 1 }
+    /// The folder on mac-mini that holds the repos; the agent runs here.
+    var folder: String { "~/Oasis/\(id)" }
+}
+
+extension String {
+    /// `you/btw-erp` → `btw-erp`.
+    var repoName: String { split(separator: "/").last.map(String.init) ?? self }
+}
+
+/// One question in an `oasis.ask_user` call.
+struct AskQuestion: Hashable {
+    var text: String
+    var options: [String]
+}
+
+/// An `oasis.ask_user` call the agent is waiting on: one to three questions, paged in the
+/// composer's place and sent together after the last.
+struct PendingAsk {
+    let id: String
+    var questions: [AskQuestion]
+    /// Set when a worker escalates an action auto mode kept blocking; the card asks Allow once or Deny.
+    var approval: Approval?
+
+    init(id: String, questions: [AskQuestion], approval: Approval? = nil) {
+        precondition((1...3).contains(questions.count), "oasis.ask_user takes one to three questions")
+        self.id = id
+        self.questions = questions
+        self.approval = approval
+    }
+
+    init(id: String, question: String, options: [String]) {
+        self.init(id: id, questions: [AskQuestion(text: question, options: options)])
+    }
+
+    /// The `picks` key for question `i`. The first question uses the ask id itself.
+    func key(_ i: Int) -> String { i == 0 ? id : "\(id).\(i)" }
+}
+
+/// An action a worker's auto mode blocked. The worker retried safer ways first; only after
+/// `attempts` blocks does it reach you. Allow once runs exactly this command; Deny sends your note.
+struct Approval {
+    let task: Int
+    /// The command or tool call the worker wants to run.
+    let action: String
+    /// Why the classifier blocked it.
+    let reason: String
+    /// What the worker tried before asking, newest last.
+    let tried: [String]
+    var attempts: Int { tried.count }
+}
+
+struct InboxItem: Identifiable {
+    let id: String
+    var kind: InboxKind
+    var age: String
+    var workspace: String
+    var title: String
+    var detail: String
+    var icon: String
+    var tint: Color
+    var route: Route?
+}
+
+/// One answered lead question, echoed back into the chat as a pair.
+struct QA: Hashable {
+    var question: String
+    var answer: String
+}
+
+// MARK: - Store
+
+@MainActor
+@Observable
+final class AppStore {
+    var onboarded = false
+    var openNewWorkspace = false
+
+    // Profile.
+    var name = "Hiten"
+    var github = "you"
+
+    // Settings.
+    var appearance: Appearance = .system
+    var haptics = true
+    var pushback: Pushback = .balanced
+    var askFirst = true
+    var compactAt = 80
+    var retryLimit = 3
+    var checkTimeout = 10
+    var autoOpenPR = true
+    var mergeMethod: MergeMethod = .squash
+    var deleteBranch = true
+    /// After a merge, workers rebase the workspace's other open PRs in that repo on the new main and re-run their checks.
+    var autoRebase = true
+    var requireActions = true
+    var notifyQuestions = true
+    var notifyStuck = true
+    var notifyMerged = false
+    var quietHours = true
+    var workspaces: [Workspace] = []
+    var tasks: [WorkerTask] = []
+    var prs: [PullRequest] = []
+    var toast: String?
+    var dismissedInbox: Set<String> = []
+
+    // Simulated conditions, switched from the Mac tab.
+    var link: LinkState = .live {
+        didSet {
+            if oldValue == .live, link != .live { lastSynced = .now.addingTimeInterval(-3 * 60) }
+            if link == .live, oldValue != .live { lastSynced = .now; sendQueued() }
+        }
+    }
+    /// Answers, approvals, notes and change requests written while their machine was out of reach.
+    var waitingActions: [(machine: String, run: (AppStore) -> Void)] = []
+    /// When the cached snapshot was last brought up to date.
+    var lastSynced: Date = .now
+    /// True while mac-mini cannot be reached, for any reason.
+    var macOffline: Bool { link != .live }
+    var claudeSignedOut = false
+    /// Paired machines, mac-mini first.
+    var machines: [Machine] = []
+    /// Links to machines other than mac-mini, whose link is `link`.
+    var otherLinks: [String: LinkState] = [:] {
+        didSet { if otherLinks.contains(where: { $0.value == .live && oldValue[$0.key] != .live }) { sendQueued() } }
+    }
+    var leadProvider: Provider = .claude
+    /// The folder on the Mac that holds every workspace folder.
+    var oasisRoot = "~/Oasis"
+    var workerProvider: Provider = .claude
+    var githubConnected = true
+    var tailscaleConnected = true
+    var connectedProviders: Set<Provider> = [.claude, .codex]
+
+    func isConnected(_ c: Connection) -> Bool {
+        switch c {
+        case .agent(let p): return isConnected(p)
+        case .github: return githubConnected
+        case .tailscale: return tailscaleConnected
+        }
+    }
+
+    func setConnected(_ c: Connection, _ on: Bool) {
+        switch c {
+        case .agent(let p): if on { connectedProviders.insert(p) } else { connectedProviders.remove(p) }
+        case .github: githubConnected = on
+        case .tailscale: tailscaleConnected = on
+        }
+    }
+
+    func isConnected(_ p: Provider) -> Bool { connectedProviders.contains(p) && !(p == .claude && claudeSignedOut) }
+    var nearLimit = false
+    var mergeConflict = false
+    var maxWorkers = 3
+    var notifyOnPR = true
+
+    let leadContext = (used: 36_400, window: 200_000, messages: 21_800, tools: 9_100, system: 5_500)
+    /// Picks for pending asks, by ask id.
+    var picks: [String: Int] = [:]
+    /// True once the agent has pushed back on dropping Fulcrum's 90 s fallback.
+    var fulcrumPushedBack = false
+    /// Plans by id, with every version.
+    var plans: [String: Plan] = [:]
+    var startedPlans: Set<String> = []
+    /// True while the Cadence run-through plays, so it cannot start twice.
+    var demoPlaying = false
+
+    private var toastTask: Task<Void, Never>?
+    private var nextPR = 53
+
+    init() {
+        reset()
+        // Screenshot jumps: `-start home|inbox|settings|profile|workspace:<id>` skips onboarding.
+        if let start = UserDefaults.standard.string(forKey: "start"), !OnboardingView.Step.names.contains(start) {
+            onboarded = true
+        }
+        // `-link reconnecting|unavailable|offline` opens with the Mac out of reach.
+        if let raw = UserDefaults.standard.string(forKey: "link"), let state = LinkState(rawValue: raw) { link = state }
+        // `-linkBackAfter N` brings the link back after N seconds, to watch queued messages send.
+        let back = UserDefaults.standard.double(forKey: "linkBackAfter")
+        if back > 0 { Task { try? await Task.sleep(for: .seconds(back)); link = .live } }
+    }
+
+    func reset() {
+        waitingActions = []
+        demoPlaying = false
+        dismissedInbox = []; nextPR = 53; fulcrumPushedBack = false
+        workspaces = [
+            Workspace(id: "fulcrum", name: "Fulcrum", repo: "you/fulcrum", chat: [
+                ChatItem(kind: .user("The active set screen needs a rest timer. Start it when I log a set, and buzz when it ends.")),
+                ChatItem(kind: .lead("Two things before I plan this."))
+            ], pendingAsk: Self.fulcrumAsk),
+            Workspace(id: "pebble", name: "Pebble", repo: "you/pebble", chat: [
+                ChatItem(kind: .user("The second onboarding screen says \"recieve\". Fix the copy everywhere.")),
+                ChatItem(kind: .lead("Small and clear, so no questions. I started one worker on it.")),
+                ChatItem(kind: .worker(31)),
+                ChatItem(kind: .lead("Task 31 needs a command that auto mode keeps blocking, so it is asking you."))
+            ], pendingAsk: Self.pebbleApproval),
+            Workspace(id: "btw", name: "BTW ERP", repo: "you/btw-erp", chat: [
+                ChatItem(kind: .user("Invoice totals are off by a rupee when GST is 18%. Fix the rounding.")),
+                ChatItem(kind: .lead("This touches two repos: the rounding lives in `btw-erp`, and the invoice PDF in `btw-design-system` prints the total with its own formatter. I started one worker in each.")),
+                ChatItem(kind: .worker(8)),
+                ChatItem(kind: .taskStuck(7))
+            ], repos: ["you/btw-erp", "you/btw-design-system", "you/btw-parsing-engine"])
+        ]
+        tasks = [
+            WorkerTask(id: 12, workspace: "fulcrum", title: "Keep set order after edits", branch: "task/12-set-order",
+                       checkCommand: "pytest -q", status: .prReady(52), turn: 14,
+                       criteria: [Criterion(text: "Editing a set keeps its place", done: true),
+                                  Criterion(text: "Old sessions load in the same order", done: true)],
+                       activity: [Activity(phase: .plan, icon: "page", title: "Read 5 files"),
+                                  Activity(phase: .build, icon: "edit-pencil", title: "Edited sets/models.py +18 −4"),
+                                  Activity(phase: .check, icon: "check-circle", title: "pytest -q · 31 passed", output: "31 passed in 4.21s")]),
+            WorkerTask(id: 31, workspace: "pebble", title: "Onboarding copy fix", branch: "task/31-onboarding-copy",
+                       checkCommand: "xcodebuild test", status: .waiting("brew install swiftgen"), turn: 9,
+                       criteria: [Criterion(text: "No \"recieve\" left in the app", done: true),
+                                  Criterion(text: "Snapshot tests updated", done: false)],
+                       activity: [Activity(phase: .plan, icon: "search", title: "Searched 3 matches"),
+                                  Activity(phase: .build, icon: "edit-pencil", title: "Edited Onboarding.strings"),
+                                  Activity(phase: .build, icon: "shield-xmark", title: "Auto mode blocked brew install swiftgen", isError: true),
+                                  Activity(phase: .build, icon: "shield-xmark", title: "Auto mode blocked mint install SwiftGen/SwiftGen", isError: true),
+                                  Activity(phase: .build, icon: "shield-question", title: "Asked you to allow brew install swiftgen")]),
+            WorkerTask(id: 8, workspace: "btw", title: "Invoice PDF prints the stored total", branch: "task/8-pdf-total",
+                       checkCommand: "npm test -- invoice", status: .running(.build), turn: 6,
+                       criteria: [Criterion(text: "PDF total equals the invoice's stored total", done: false)],
+                       activity: [Activity(phase: .plan, icon: "search", title: "Read invoice-pdf.html and 2 more"),
+                                  Activity(phase: .build, icon: "edit-pencil", title: "Editing components/invoice-total.js")],
+                       repo: "you/btw-design-system"),
+            WorkerTask(id: 7, workspace: "btw", title: "GST rounding on invoices", branch: "task/7-gst-rounding",
+                       checkCommand: "pytest tests/test_invoice_totals.py", status: .stuck("The check failed 3 times. test_invoice_totals expects 1180.00 and gets 1179.99."), turn: 22,
+                       criteria: [Criterion(text: "Totals match Tally to the paisa", done: false)],
+                       activity: [Activity(phase: .build, icon: "edit-pencil", title: "Edited billing/totals.py +9 −3"),
+                                  Activity(phase: .check, icon: "xmark-circle", title: "Check failed (3 of 3)",
+                                           output: "FAILED tests/test_invoice_totals.py::test_18_percent\nassert Decimal('1179.99') == Decimal('1180.00')", isError: true)]),
+            WorkerTask(id: 11, workspace: "fulcrum", title: "Plate math for kg and lb", branch: "task/11-plate-math",
+                       checkCommand: "pytest -q", status: .merged(51), turn: 9,
+                       criteria: [Criterion(text: "Plates add up to the target in kg and lb", done: true),
+                                  Criterion(text: "Odd targets round down to the nearest plate", done: true)],
+                       activity: [Activity(phase: .plan, icon: "page", title: "Read 4 files"),
+                                  Activity(phase: .build, icon: "edit-pencil", title: "Edited plates/math.py +41 −6"),
+                                  Activity(phase: .check, icon: "check-circle", title: "pytest -q · 28 passed", output: "28 passed in 3.02s"),
+                                  Activity(phase: .pr, icon: "git-pull-request", title: "Opened PR #51")]),
+            WorkerTask(id: 10, workspace: "fulcrum", title: "Weekly review crash on an empty week", branch: "task/10-empty-week",
+                       checkCommand: "pytest -q", status: .merged(50), turn: 7,
+                       criteria: [Criterion(text: "An empty week shows zero volume, not a crash", done: true)],
+                       activity: [Activity(phase: .plan, icon: "search", title: "Searched 2 matches for weekly_volume"),
+                                  Activity(phase: .build, icon: "edit-pencil", title: "Edited review/weekly.py +7 −2"),
+                                  Activity(phase: .check, icon: "xmark-circle", title: "pytest -q · 1 failed", output: "FAILED tests/test_weekly.py::test_empty_week\nZeroDivisionError: division by zero", isError: true),
+                                  Activity(phase: .build, icon: "edit-pencil", title: "Edited review/weekly.py +2 −1"),
+                                  Activity(phase: .check, icon: "check-circle", title: "pytest -q · 25 passed", output: "25 passed in 2.71s"),
+                                  Activity(phase: .pr, icon: "git-pull-request", title: "Opened PR #50")])
+        ]
+        prs = [
+            PullRequest(id: 52, workspace: "fulcrum", taskID: 12, title: "Keep set order after edits", branch: "task/12-set-order",
+                        summary: "Editing a set's weight no longer moves it to the end. Sets now sort by a stored position, and old sessions get positions from their timestamps on first load.",
+                        oasisCheck: "31/31 passed", actions: "2/2 green",
+                        files: [FileChange(path: "sets/models.py", added: 18, removed: 4,
+                                           diff: ["-    ordering = [\"logged_at\"]", "+    ordering = [\"position\", \"logged_at\"]", "+    position = models.PositiveIntegerField(default=0)"]),
+                                FileChange(path: "sets/migrations/0014_position.py", added: 22, removed: 0,
+                                           diff: ["+def backfill(apps, schema_editor):", "+    for i, s in enumerate(Set.objects.order_by(\"logged_at\")):", "+        s.position = i"]),
+                                FileChange(path: "tests/test_set_order.py", added: 6, removed: 8,
+                                           diff: ["-    assert sets[-1].id == edited.id", "+    assert sets[1].id == edited.id"])],
+                        state: .open, touchesUI: true,
+                        evidence: [
+                            Evidence(kind: .screenshot(MockScreen(title: "Push day", rows: ["Bench press · 80 kg × 5", "Bench press · 82.5 kg × 5", "Incline DB · 30 kg × 8", "Bench press · 85 kg × 3"], mark: 3, good: false)), title: "Before", caption: "Set 2 jumps to the end after its weight changes"),
+                            Evidence(kind: .screenshot(MockScreen(title: "Push day", rows: ["Bench press · 80 kg × 5", "Bench press · 85 kg × 3", "Bench press · 82.5 kg × 5", "Incline DB · 30 kg × 8"], mark: 1)), title: "After", caption: "Set 2 keeps its place after the edit"),
+                            Evidence(kind: .recording(MockScreen(title: "Push day", rows: ["Bench press · 80 kg × 5", "Bench press · 85 kg × 3", "Bench press · 82.5 kg × 5", "Incline DB · 30 kg × 8"], mark: 1), seconds: 14), title: "Edit a set, order holds", caption: "Logs 3 sets, edits set 2 to 85 kg, reopens the session"),
+                            Evidence(kind: .log(command: "pytest tests/test_set_order.py -q", output: "test_edit_keeps_position PASSED\ntest_backfill_from_logged_at PASSED\ntest_new_set_goes_last PASSED\n3 passed in 0.42s", passed: true),
+                                     title: "Focused tests", caption: "Run by Oasis on mac-mini"),
+                        ],
+                        proofs: [CriterionProof(criterion: "Editing a set keeps its place", proof: "Recording · After screenshot"),
+                                 CriterionProof(criterion: "Old sessions load in the same order", proof: "test_backfill_from_logged_at")]),
+            PullRequest(id: 51, workspace: "fulcrum", taskID: 11, title: "Plate math for kg and lb", branch: "task/11-plate-math",
+                        summary: "Plate breakdown now works in both units.", oasisCheck: "28/28 passed", actions: "2/2 green",
+                        files: [], state: .merged, touchesUI: true)
+        ]
+        tasks.append(WorkerTask(id: 6, workspace: "btw", title: "Parse IndiaMART lead quantities", branch: "task/6-lead-qty", checkCommand: "pytest tests/test_extract.py",
+                                status: .merged(48), turn: 11, criteria: [Criterion(text: "Quantities with units parse to numbers", done: true)],
+                                activity: [Activity(phase: .pr, icon: "git-pull-request", title: "Opened PR #48")], repo: "you/btw-parsing-engine"))
+        prs.append(PullRequest(id: 48, workspace: "btw", taskID: 6, title: "Parse IndiaMART lead quantities", branch: "task/6-lead-qty", summary: "",
+                               oasisCheck: "64/64 passed", actions: "1/1 green", files: [], state: .merged, repo: "you/btw-parsing-engine"))
+        picks = [:]; startedPlans = []; plans = [:]
+        seedCadence()
+        machines = [Machine(id: Self.home, model: "Mac mini", icon: "sf.macmini", address: "100.84.12.7", paired: "Paired Nov 21", version: "0.1.0"),
+                    Machine(id: "macbook-pro", model: "MacBook Pro", icon: "sf.laptopcomputer", address: "100.77.30.5", paired: "Paired Nov 21", version: "0.1.0")]
+        otherLinks = ["macbook-pro": .unavailable]
+        var handbook = Workspace(id: "handbook", name: "Handbook", repo: "you/handbook", chat: [
+            ChatItem(kind: .user("Add a search box to the sidebar that filters pages by title.")),
+            ChatItem(kind: .lead("Done in PR #9, merged this morning. The filter matches titles and headings.")),
+        ])
+        handbook.machine = "macbook-pro"
+        workspaces.append(handbook)
+        updateWorkspace("fulcrum") { $0.memory = ["Weights are stored in kg; convert to lb only in the UI.", "Run pytest -q before opening a PR."] }
+        updateWorkspace("btw") { $0.memory = ["Totals must match Tally to the paisa.", "GST rates come from settings, never hardcoded."] }
+    }
+
+    // MARK: Lookups
+
+    func workspace(_ id: String) -> Workspace? { workspaces.first { $0.id == id } }
+    func task(_ id: Int) -> WorkerTask? { tasks.first { $0.id == id } }
+    func pr(_ n: Int) -> PullRequest? { prs.first { $0.id == n } }
+    func tasks(in ws: String) -> [WorkerTask] { tasks.filter { $0.workspace == ws } }
+    func prs(in ws: String) -> [PullRequest] { prs.filter { $0.workspace == ws } }
+    var busyWorkers: Int {
+        tasks.filter { if case .running = $0.status { return true }; if case .retrying = $0.status { return true }; return false }.count
+    }
+
+    func status(of ws: Workspace) -> (String, Color) {
+        if ws.isNew { return ("Agent ready", T.accent) }
+        let t = tasks(in: ws.id)
+        if ws.pendingAsk != nil { return ("Asks you", T.warning) }
+        if t.contains(where: { if case .stuck = $0.status { return true }; return false }) { return ("Stuck", T.danger) }
+        if t.contains(where: { if case .prReady = $0.status { return true }; return false }) { return ("PR ready", T.success) }
+        if busyCount(t) > 0 { return ("\(busyCount(t)) running", T.accent) }
+        return ("Idle", T.ink3)
+    }
+
+    func line(of ws: Workspace) -> String {
+        if ws.isNew { return "Repo read · waiting for your first task" }
+        if let a = ws.pendingAsk { return "“\(a.questions[0].text)”" }
+        if let last = tasks(in: ws.id).first(where: { if case .merged = $0.status { return false }; return true }) {
+            return "\(last.title) · \(statusText(last))"
+        }
+        return "No open work"
+    }
+
+    private func busyCount(_ t: [WorkerTask]) -> Int {
+        t.filter { if case .running = $0.status { return true }; if case .retrying = $0.status { return true }; return false }.count
+    }
+
+    func statusText(_ t: WorkerTask) -> String {
+        switch t.status {
+        case .queued: return nearLimit ? "Waiting for plan limit" : "Queued"
+        case .running(let p): return "\(p.title) · turn \(t.turn)"
+        case .retrying(let a): return "Fixing a failed check · attempt \(a)"
+        case .stuck: return "Stuck after 3 failed checks"
+        case .waiting: return "Waiting for you"
+        case .prReady(let n): return "PR #\(n) ready"
+        case .changesRequested: return "Applying your changes"
+        case .merged(let n): return "Merged #\(n)"
+        case .stopped: return "Stopped · branch kept"
+        }
+    }
+
+    var inbox: [InboxItem] {
+        var items: [InboxItem] = []
+        for ws in activeWorkspaces {
+            guard let a = ws.pendingAsk else { continue }
+            let n = a.questions.count
+            if let ap = a.approval {
+                items.append(InboxItem(id: "q-\(ws.id)-\(a.id)", kind: .question, age: "6 min", workspace: "\(ws.name) · Task \(ap.task)",
+                                       title: "Needs your approval", detail: ap.action, icon: "shield-question", tint: T.warning, route: .workspace(ws.id)))
+                continue
+            }
+            items.append(InboxItem(id: "q-\(ws.id)-\(a.id)", kind: .question, age: ws.id == "fulcrum" ? "4 min" : "now", workspace: "\(ws.name) · Agent",
+                                   title: n == 1 ? "Asks a question" : "Asks \(n) questions",
+                                   detail: a.questions.map(\.text).joined(separator: " · "), icon: "help-circle", tint: T.warning, route: .workspace(ws.id)))
+        }
+        for pr in prs where pr.state == .open && workspace(pr.workspace)?.archived == false {
+            if case .changesRequested = task(pr.taskID)?.status { continue }
+            items.append(InboxItem(id: "pr-\(pr.id)", kind: .review, age: pr.id == 52 ? "1 h" : "now", workspace: "\(workspace(pr.workspace)?.name ?? "") · PR #\(pr.id)", title: "Ready to review",
+                                   detail: "\(pr.title) · checks green", icon: "git-pull-request", tint: T.success, route: .pr(pr.id)))
+        }
+        for t in tasks where workspace(t.workspace)?.archived == false {
+            if case .stuck = t.status {
+                items.append(InboxItem(id: "stuck-\(t.id)", kind: .stuck, age: t.id == 7 ? "2 h" : "now", workspace: "\(workspace(t.workspace)?.name ?? "") · Worker", title: "Stuck after 3 failed checks",
+                                       detail: t.title, icon: "warning-triangle", tint: T.danger, route: .task(t.id)))
+            }
+        }
+        if link == .unavailable {
+            items.append(InboxItem(id: "offline", kind: .system, age: "now", workspace: "mac-mini", title: "mac-mini is not answering",
+                                   detail: "Asleep or off Tailscale · synced \(lastSynced.formatted(date: .omitted, time: .shortened))", icon: "wifi-off", tint: T.danger, route: .settings(.mac)))
+        }
+        if claudeSignedOut {
+            items.append(InboxItem(id: "auth", kind: .system, age: "now", workspace: "mac-mini", title: "Claude Code is signed out",
+                                   detail: "Run claude login on the Mac", icon: "lock", tint: T.danger, route: .settings(.mac)))
+        }
+        return items.filter { !dismissedInbox.contains($0.id) }
+    }
+
+    // MARK: Mutations
+
+    func flash(_ text: String) {
+        withAnimation(.snappy) { toast = text }
+        toastTask?.cancel()
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.4))
+            guard !Task.isCancelled else { return }
+            withAnimation(.snappy) { self?.toast = nil }
+        }
+    }
+
+    func updateTask(_ id: Int, _ change: (inout WorkerTask) -> Void) {
+        if let i = tasks.firstIndex(where: { $0.id == id }) { change(&tasks[i]) }
+    }
+
+    func appendChat(_ ws: String, _ kind: ChatKind, time: String? = nil) {
+        if let i = workspaces.firstIndex(where: { $0.id == ws }) {
+            withAnimation(.snappy) { workspaces[i].chat.append(ChatItem(kind: kind, time: time)) }
+        }
+    }
+
+    /// Replaces the newest chat item's kind, for streamed agent text.
+    func replaceLastChat(_ ws: String, _ kind: ChatKind) {
+        if let i = workspaces.firstIndex(where: { $0.id == ws }), !workspaces[i].chat.isEmpty {
+            workspaces[i].chat[workspaces[i].chat.count - 1].kind = kind
+        }
+    }
+
+    func ask(_ ws: String, _ ask: PendingAsk) {
+        if let i = workspaces.firstIndex(where: { $0.id == ws }) { withAnimation(.snappy) { workspaces[i].pendingAsk = ask } }
+    }
+
+    /// Sends every picked option (or "Skipped") as one answer and gives the composer back.
+    func answerAsk(_ ws: String, time: String? = nil) {
+        guard let i = workspaces.firstIndex(where: { $0.id == ws }), let a = workspaces[i].pendingAsk else { return }
+        let pairs = a.questions.indices.map { q in
+            QA(question: a.questions[q].text, answer: picks[a.key(q)].map { a.questions[q].options[$0] } ?? "Skipped")
+        }
+        withAnimation(.snappy) { workspaces[i].pendingAsk = nil }
+        appendChat(ws, .answers(pairs), time: time ?? Self.clock())
+        // Answers only carry your words, so they wait on this iPhone while the machine is away.
+        if link(of: machine(of: ws)) != .live { waitForMac("Your answer", on: machine(of: ws)) { $0.continueAfter(a.id, pairs) }; return }
+        continueAfter(a.id, pairs)
+    }
+
+    /// The agent's next step after an answer, for the scripted asks.
+    private func continueAfter(_ askID: String, _ pairs: [QA]) {
+        switch askID {
+        case Self.fulcrumAsk.id: proposeFulcrumPlan(pairs)
+        case Self.fulcrumPushback.id: resolvePushback(pairs[0].answer)
+        default: break
+        }
+    }
+
+    /// The current time as the chat shows it.
+    static func clock() -> String { Date.now.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)) }
+
+    /// A date in this calendar, for seeded history.
+    static func at(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int) -> Date {
+        Calendar.current.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min)) ?? .now
+    }
+
+    /// Today at `h:min`, for the scripted live run.
+    static func today(_ h: Int, _ min: Int) -> Date {
+        Calendar.current.date(bySettingHour: h, minute: min, second: 0, of: .now) ?? .now
+    }
+
+    /// The task's repo name, only when its workspace has several repos.
+    func repoName(_ t: WorkerTask) -> String? {
+        guard let ws = workspace(t.workspace), ws.isMultiRepo else { return nil }
+        return (t.repo ?? ws.allRepos[0]).repoName
+    }
+
+    /// `btw-erp ` before a task number in a several-repo workspace; empty otherwise.
+    func repoLabel(_ t: WorkerTask) -> String { repoName(t).map { "\($0) " } ?? "" }
+
+    func setLeadBusy(_ ws: String, _ busy: Bool) {
+        if let i = workspaces.firstIndex(where: { $0.id == ws }) { workspaces[i].leadBusy = busy }
+    }
+
+    var leadContextFraction: Double { Double(leadContext.used) / Double(leadContext.window) }
+
+    func send(_ text: String, attachments: [Attachment] = [], to ws: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return }
+        if let i = workspaces.firstIndex(where: { $0.id == ws }) {
+            withAnimation(.snappy) {
+                workspaces[i].chat.append(ChatItem(kind: .user(trimmed), time: Self.clock(), queued: link(of: workspaces[i].machine) != .live, attachments: attachments))
+            }
+        }
+        if link(of: machine(of: ws)) != .live { return }
+        reply(to: ws, text: trimmed, attachments: !attachments.isEmpty)
+    }
+
+    /// Holds an action that only carries your words (a note, a change request) until the link is back.
+    func waitForMac(_ what: String, on machine: String, _ action: @escaping (AppStore) -> Void) {
+        waitingActions.append((machine, action))
+        flash("\(what) sends when \(machine) is back")
+    }
+
+    /// Sends what waited on this iPhone while mac-mini was out of reach, oldest first.
+    func sendQueued() {
+        let ready = waitingActions.filter { link(of: $0.machine) == .live }
+        waitingActions.removeAll { link(of: $0.machine) == .live }
+        for action in ready { action.run(self) }
+        for i in workspaces.indices {
+            let waiting = workspaces[i].chat.indices.filter { workspaces[i].chat[$0].queued }
+            guard !waiting.isEmpty, link(of: workspaces[i].machine) == .live else { continue }
+            let texts = waiting.compactMap { j -> String? in if case .user(let t) = workspaces[i].chat[j].kind { return t }; return nil }
+            let attached = waiting.contains { !workspaces[i].chat[$0].attachments.isEmpty }
+            withAnimation(.snappy) { for j in waiting { workspaces[i].chat[j].queued = false } }
+            reply(to: workspaces[i].id, text: texts.joined(separator: "\n"), attachments: attached)
+        }
+    }
+
+    private func reply(to ws: String, text: String, attachments: Bool) {
+        if claudeSignedOut { appendChat(ws, .error("Claude Code is signed out on mac-mini. Run `claude login` on the Mac, then resend.")); return }
+        setLeadBusy(ws, true)
+        Task {
+            try? await Task.sleep(for: .seconds(1.4))
+            setLeadBusy(ws, false)
+            if ws == "fulcrum" && isStarted(Self.fulcrumPlanID) && !fulcrumPushedBack && text.range(of: #"\b90\b"#, options: .regularExpression) != nil {
+                pushBack()
+            } else {
+                appendChat(ws, .lead(attachments
+                    ? "I have the attachment. I will put it in the brief of the task it belongs to."
+                    : "Noted. I will turn that into a task once the current ones finish, unless you want it now."), time: Self.clock())
+            }
+        }
+    }
+
+    func runSimulation() {
+        Task {
+            let step: Double = 2.2
+            try? await Task.sleep(for: .seconds(step))
+            updateTask(14) { $0.turn = 3; $0.activity.append(Activity(phase: .plan, icon: "page", title: "Read 7 files")) }
+            updateTask(15) { $0.turn = 2; $0.activity.append(Activity(phase: .plan, icon: "page", title: "Read 4 files")) }
+
+            try? await Task.sleep(for: .seconds(step))
+            updateTask(14) { $0.status = .running(.build); $0.turn = 6; $0.criteria[0].done = true
+                $0.activity.append(Activity(phase: .build, icon: "edit-pencil", title: "Edited rest_timer.py +84", output: "+class RestTimer:\n+    default_seconds = 90")) }
+            updateTask(15) { if $0.status != .queued { $0.status = .running(.build); $0.turn = 4 } }
+
+            try? await Task.sleep(for: .seconds(step))
+            updateTask(14) { $0.status = .running(.check); $0.turn = 8; $0.criteria[1].done = true
+                $0.activity.append(Activity(phase: .check, icon: "xmark-circle", title: "Check: 2 failing",
+                                            output: "FAILED test_rest_timer.py::test_starts_on_log\nFAILED test_rest_timer.py::test_fallback\n2 failed, 10 passed", isError: true)) }
+            updateTask(15) { $0.activity.append(Activity(phase: .build, icon: "edit-pencil", title: "Edited ActiveSetView.swift +61")) }
+
+            try? await Task.sleep(for: .seconds(step))
+            updateTask(14) { $0.status = .retrying(attempt: 2); $0.turn = 9
+                $0.activity.append(Activity(phase: .build, icon: "tools", title: "Fixing the set-logged hook")) }
+            updateTask(15) { if $0.status != .queued { $0.status = .running(.check)
+                $0.activity.append(Activity(phase: .check, icon: "xmark-circle", title: "Check: 1 failing (1 of 3)",
+                                            output: "FAILED test_active_set.py::test_timer_starts", isError: true)) } }
+
+            try? await Task.sleep(for: .seconds(step))
+            updateTask(14) { $0.status = .running(.check); $0.criteria[2].done = true
+                $0.activity.append(Activity(phase: .check, icon: "check-circle", title: "Check: 12 passed", output: "12 passed in 1.9s")) }
+            updateTask(15) { if $0.status != .queued { $0.status = .retrying(attempt: 2) } }
+
+            try? await Task.sleep(for: .seconds(step))
+            let n = nextPR; nextPR += 1
+            prs.append(PullRequest(id: n, workspace: "fulcrum", taskID: 14, title: "Rest timer model and defaults", branch: "task/14-rest-timer",
+                                   summary: "Adds a RestTimer with a per-exercise rest length and a 90 s fallback. Logging a set starts it.",
+                                   oasisCheck: "12/12 passed", actions: "2/2 green",
+                                   files: [FileChange(path: "timer/rest_timer.py", added: 84, removed: 0, diff: ["+class RestTimer:", "+    default_seconds = 90", "+    def start(self, exercise): ..."]),
+                                           FileChange(path: "sets/signals.py", added: 7, removed: 1, diff: ["-    pass", "+    RestTimer.for_set(instance).start()"])],
+                                   state: .open, touchesUI: true,
+                                   evidence: [
+                                       Evidence(kind: .recording(MockScreen(title: "Rest · 1:30", rows: ["Bench press · 80 kg × 5", "Rest timer · 1:30 left", "Next · Bench press set 2"], mark: 1), seconds: 9),
+                                                title: "Log a set, timer starts", caption: "Logs a set and the 90 s rest starts on its own"),
+                                       Evidence(kind: .log(command: "pytest timer -q", output: "12 passed in 0.88s", passed: true), title: "Focused tests", caption: "Run by Oasis on mac-mini"),
+                                   ],
+                                   proofs: [CriterionProof(criterion: "Timer starts when a set is logged", proof: "Recording"),
+                                            CriterionProof(criterion: "Buzz when the timer ends", proof: "No evidence yet", met: false)]))
+            updateTask(14) { $0.status = .prReady(n); $0.activity.append(Activity(phase: .pr, icon: "git-pull-request", title: "Opened PR #\(n)")) }
+            appendChat("fulcrum", .taskReady(task: 14, pr: n))
+            if notifyOnPR { flash("PR #\(n) is ready to review") }
+            updateTask(15) { if $0.status != .queued { $0.status = .running(.check)
+                $0.activity.append(Activity(phase: .check, icon: "xmark-circle", title: "Check: 1 failing (2 of 3)", output: "FAILED test_active_set.py::test_timer_starts", isError: true)) } }
+
+            try? await Task.sleep(for: .seconds(step))
+            updateTask(15) { if $0.status != .queued {
+                $0.status = .stuck("The check failed 3 times. test_timer_starts never sees the countdown begin.")
+                $0.activity.append(Activity(phase: .check, icon: "xmark-circle", title: "Check failed (3 of 3) · worker stopped", output: "FAILED test_active_set.py::test_timer_starts\nAssertionError: timer.state == .idle", isError: true)) } }
+            if case .stuck = task(15)?.status {
+                appendChat("fulcrum", .taskStuck(15))
+                flash("Task 15 is stuck")
+            }
+        }
+    }
+
+    func retry(_ id: Int, note: String? = nil) {
+        // A note to a worker waits on this iPhone like a chat message.
+        guard let t = task(id) else { return }
+        let m = machine(of: t.workspace)
+        if link(of: m) != .live, let note { waitForMac("Your note to task \(id)", on: m) { $0.retry(id, note: note) }; return }
+        updateTask(id) { $0.status = .running(.build)
+            $0.activity.append(Activity(phase: .build, icon: "refresh-double", title: note.map { "Retry with your note: \($0)" } ?? "Retrying")) }
+        flash("Task \(id) is running again")
+        Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            updateTask(id) { $0.status = .running(.check) }
+            try? await Task.sleep(for: .seconds(2.5))
+            let n = nextPR; nextPR += 1
+            prs.append(PullRequest(id: n, workspace: t.workspace, taskID: id, title: t.title, branch: t.branch,
+                                   summary: "Fixes the failing check after your note. All criteria now pass.",
+                                   oasisCheck: "All passed", actions: "2/2 green",
+                                   files: [FileChange(path: "src/fix.py", added: 12, removed: 5, diff: ["-    return round(total, 2)", "+    return total.quantize(Decimal(\"0.01\"), ROUND_HALF_UP)"])],
+                                   state: .open,
+                                   evidence: [Evidence(kind: .log(command: t.checkCommand, output: "test_invoice_totals PASSED\nAll checks passed", passed: true), title: "Check after your note", caption: "Run by Oasis on mac-mini")]))
+            updateTask(id) { $0.status = .prReady(n); for i in $0.criteria.indices { $0.criteria[i].done = true }
+                $0.activity.append(Activity(phase: .pr, icon: "git-pull-request", title: "Opened PR #\(n)")) }
+            appendChat(t.workspace, .taskReady(task: id, pr: n))
+            flash("PR #\(n) is ready to review")
+        }
+    }
+
+    func stop(_ id: Int) {
+        updateTask(id) { $0.status = .stopped }
+        flash("Worker stopped · branch kept")
+    }
+
+    /// Merges with `method`, or the GitHub setting's method when nil.
+    func merge(_ n: Int, method: MergeMethod? = nil) {
+        guard let i = prs.firstIndex(where: { $0.id == n }), prs[i].state == .open else { return }
+        let used = method ?? mergeMethod
+        prs[i].state = .merged
+        updateTask(prs[i].taskID) { $0.status = .merged(n) }
+        if used != mergeMethod { appendChat(prs[i].workspace, .status("You merged PR #\(n) with \(used.rawValue.lowercased())")) }
+        flash(deleteBranch ? "PR #\(n) merged · worktree removed" : "PR #\(n) merged · branch kept")
+        if autoRebase { rebaseOpenPRs(after: prs[i]) }
+    }
+
+    /// The other open PRs in the merged PR's repo, which go stale when main moves.
+    func openPRs(after pr: PullRequest) -> [PullRequest] {
+        let first = workspace(pr.workspace)?.allRepos.first ?? ""
+        return prs.filter { $0.state == .open && $0.id != pr.id && $0.workspace == pr.workspace && ($0.repo ?? first) == (pr.repo ?? first) }
+    }
+
+    /// Each stale PR's worker rebases on the new main and re-runs its check; the PR stays ready.
+    private func rebaseOpenPRs(after merged: PullRequest) {
+        let stale = openPRs(after: merged)
+        guard !stale.isEmpty else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            for pr in stale {
+                updateTask(pr.taskID) { $0.activity.append(Activity(phase: .pr, icon: "git-branch", title: "Rebased on main after PR #\(merged.id) · check passed")) }
+                appendChat(pr.workspace, .status("PR #\(pr.id) rebased on main · check passed"))
+            }
+            flash(stale.count == 1 ? "PR #\(stale[0].id) rebased on main" : "\(stale.count) PRs rebased on main")
+        }
+    }
+
+    /// Closes without merging. Deleting the branch also removes the worker's worktree; keeping it lets a later task reuse it.
+    func close(_ n: Int, deleteBranch delete: Bool) {
+        guard let i = prs.firstIndex(where: { $0.id == n }), prs[i].state == .open else { return }
+        prs[i].state = .closed
+        updateTask(prs[i].taskID) { $0.status = .stopped }
+        appendChat(prs[i].workspace, .status(delete ? "You closed PR #\(n) and deleted its branch" : "You closed PR #\(n) · branch kept"))
+        flash(delete ? "PR #\(n) closed · branch deleted" : "PR #\(n) closed")
+    }
+
+    /// Sends review notes to the task's worker. Passing another agent hands the branch over: the
+    /// new agent starts a fresh session from the brief, the branch diff and a summary of the old transcript.
+    func requestChanges(_ n: Int, note: String, agent: Provider? = nil) {
+        guard let pr = pr(n), let t = task(pr.taskID) else { return }
+        let m = machine(of: pr.workspace)
+        if link(of: m) != .live { waitForMac("Your change request on PR #\(n)", on: m) { $0.requestChanges(n, note: note, agent: agent) }; return }
+        let next = agent ?? t.provider
+        let handoff = next != t.provider
+        updateTask(pr.taskID) {
+            if handoff {
+                $0.activity.append(Activity(phase: .build, icon: "refresh-double",
+                                            title: "Handoff: \(t.provider.title) to \(next.title)",
+                                            output: "Brief: \(t.title)\nBranch: \(t.branch) (git diff main...\(t.branch))\nPrevious session: summary of \(t.activity.count) steps\nReview note: \(note)"))
+                $0.provider = next
+            }
+            $0.status = .changesRequested(n)
+            $0.activity.append(Activity(phase: .build, icon: "message-text", title: "Your note: \(note)"))
+        }
+        appendChat(pr.workspace, .status(handoff ? "\(next.title) picked up task \(pr.taskID) on \(t.branch)" : "You asked task \(pr.taskID) for changes on PR #\(n)"))
+        flash(handoff ? "Handed task \(pr.taskID) to \(next.title)" : "Sent to the worker on task \(pr.taskID)")
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            updateTask(pr.taskID) { $0.status = .prReady(n)
+                $0.activity.append(Activity(phase: .pr, icon: "arrow-up", title: "Pushed changes to PR #\(n)")) }
+            flash("PR #\(n) updated")
+        }
+    }
+
+    /// Handled and older inbox entries, newest first.
+    var history: [InboxItem] {
+        var items: [InboxItem] = []
+        for pr in prs.reversed() where pr.state == .merged && workspace(pr.workspace)?.archived == false {
+            items.append(InboxItem(id: "merged-\(pr.id)", kind: .review, age: pr.id == 51 ? "Yesterday" : "Today",
+                                   workspace: "\(workspace(pr.workspace)?.name ?? "") · PR #\(pr.id)", title: "Merged",
+                                   detail: pr.title, icon: "git-merge", tint: T.merged, route: .pr(pr.id)))
+        }
+        items.append(InboxItem(id: "ws-pebble", kind: .system, age: "2 d", workspace: "Pebble", title: "Workspace created",
+                               detail: "Agent read 41 files · xcodebuild test passes", icon: "folder", tint: T.ink2, route: .workspace("pebble")))
+        return items
+    }
+
+    var mergedThisWeek: Int { prs.filter { $0.state == .merged }.count + 4 }
+    var weeklyUsage: Double { nearLimit ? 0.92 : 0.46 }
+
+    func signOut() {
+        withAnimation(.snappy) { onboarded = false }
+        reset()
+    }
+
+    func createWorkspace(name: String, repos: [String], agent: Provider, workers: Provider, machine: String = AppStore.home) -> String {
+        let id = name.lowercased().replacingOccurrences(of: " ", with: "-")
+        let read = repos.count > 1
+            ? "I read the \(repos.count) repos: \(repos.joined(separator: ", ")). I can work across them, and each worker takes one repo and opens its PR there."
+            : "I read the repo. It is a SwiftUI app with 64 Swift files and a test target, and `xcodebuild test` passes on main."
+        workspaces.insert(Workspace(id: id, name: name, repo: repos.count > 1 ? "\(repos[0]) +\(repos.count - 1)" : (repos.first ?? "local"), isNew: true, chat: [
+            ChatItem(kind: .lead(read)),
+            ChatItem(kind: .lead("What should we work on first?"))
+        ], repos: repos, agentProvider: agent, workerProvider: workers), at: 0)
+        updateWorkspace(id) { $0.machine = machine }
+        return id
+    }
+}

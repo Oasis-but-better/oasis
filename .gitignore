@@ -1,0 +1,13 @@
+# Xcode
+ios/build/
+ios/OasisStub.xcodeproj/xcuserdata/
+ios/OasisStub.xcodeproj/project.xcworkspace/xcuserdata/
+DerivedData/
+*.xcuserstate
+
+# macOS
+.DS_Store
+
+# Secrets
+.env
+.env.*

@@ -1,0 +1,81 @@
+# Oasis iOS stub
+
+Throwaway SwiftUI app that shows every flow of the Oasis meta-harness iOS client on a simulator. It has no backend: `AppStore` in `Sources/Model.swift` scripts the lead, the workers and GitHub.
+
+## Run
+
+```sh
+cd ~/Workspace/oasis-next/ios
+xcodegen generate
+open OasisStub.xcodeproj   # pick an iPhone simulator, press Run
+```
+
+Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
+
+## Walkthrough
+
+No tab bar. The sidebar (top-left button) switches between Home, Inbox, each workspace, Profile and Settings, so the bottom edge stays free for the composer.
+
+1. Onboarding: welcome, how it works, Mac setup, pick your Mac, pairing code `481906`, tool checks (GitHub fails once to show the error), notifications.
+2. Home: greeting, what needs you, workspaces, this week. The composer asks any workspace's lead.
+3. Inbox: filter chips, inline Merge or Retry, swipe to clear or snooze.
+4. Fulcrum: answer the lead's two questions, start the plan. Task 14 retries and opens a PR; task 15 gets stuck. Ask to change the 90 s rest after Start to see pushback.
+5. Pebble: task 31 waits on an approval card for a command auto mode blocked.
+6. PR review: tap a diff line to comment, pick a merge method, or close the PR from the header menu.
+7. Workspace ⋯ menu: workspace settings (repos, check commands, agents, memory, delete) and archive. Archived workspaces are at the bottom of the sidebar.
+8. Sidebar: workspaces grouped by machine; macbook-pro is away. Profile → Devices pairs or revokes a machine.
+9. Settings → Simulate errors: link to mac-mini (live, retrying, Mac away, no network), signed out, near limit, merge conflict. Reset or replay onboarding there.
+
+## Jump to a screen
+
+```sh
+xcrun simctl launch booted dev.oasis.stub -start home        # or inbox, settings, profile, workspace:fulcrum, or an onboarding step: how, mac, find, pair, checks, notify, done
+xcrun simctl launch booted dev.oasis.stub -start workspace:btw -push task:7   # also pr:52, settings:lead, workspaceSettings:btw
+xcrun simctl launch booted dev.oasis.stub -start home -sidebar 1
+xcrun simctl launch booted dev.oasis.stub -start home -hour 23   # preview the Home greeting for another hour
+xcrun simctl launch booted dev.oasis.stub -start workspace:cadence -demo 1 -demoSpeed 1.25   # play the scripted Cadence run (also: ⋯ menu > Play the run-through)
+xcrun simctl launch booted dev.oasis.stub -start workspace:cadence -link unavailable -linkBackAfter 30   # also reconnecting, offline; queued messages send when the link is back
+```
+
+## Design
+
+- Type: Plus Jakarta Sans and DM Mono (converted from `apps/web/public/fonts`), Anthropic Serif Display for greetings and empty states only.
+- Icons: Iconoir (`Sources/Icons.xcassets`, from the repo's `iconoir@7.12.2`), grey by default.
+- Accent: marine in light mode, butter in dark mode. Tokens in `Sources/Theme.swift`.
+- Floating glass header with no navigation bar, adapted from `apps/ios/Sources/FloatingHeader.swift`.
+
+## Files
+
+| File | Holds |
+|---|---|
+| `project.yml` | XcodeGen target (signing off) |
+| `Sources/Theme.swift` | Colour tokens, fonts, `Icon` |
+| `Sources/Components.swift` | Header, cards, rows, buttons, segmented control |
+| `Sources/Model.swift` | Data types and the scripted `AppStore` |
+| `Sources/App.swift` | App entry, sidebar shell, navigation, launch jumps |
+| `Sources/Onboarding.swift` | First-run flow |
+| `Sources/Home.swift` | Home, the any-agent composer with @ mentions, shared inbox rows |
+| `Sources/Greeting.swift` | Rotating Home headline by hour band, weekday and state |
+| `Sources/Inbox.swift` | Inbox |
+| `Sources/ProfileSettings.swift` | Profile and every settings page |
+| `Sources/Workspace.swift` | Lead chat, tasks, repo |
+| `Sources/TaskReview.swift` | Task detail, PR review |
+| `../docs/session-projection.md` | How agent and worker session events become chat rows, worker cards and transcripts, across vendors |
+| `../docs/cadence-agent-session.jsonl` | Mock session log for the live Cadence run (14:02 to 14:35) |
+| `Sources/Demo.swift` | Cadence history seed and the scripted live run: chat, plan, workers, PRs, plan-limit handoff to Codex |
+| `Sources/NewWorkspace.swift` | New workspace sheet (multi-repo, new repo, providers) and the Oasis folder picker |
+| `Sources/Evidence.swift` | PR evidence section and viewer |
+| `Sources/Search.swift` | Search sheet |
+| `Sources/Usage.swift` | Context ring and usage sheet |
+| `Sources/Link.swift` | Link states, the link strip, plan limits |
+| `Sources/Plan.swift` | Plan card, plan sheet with versions and edits |
+| `Sources/Fulcrum.swift` | Fulcrum's scripted ask, plan and pushback |
+| `Sources/Approvals.swift` | Worker approval escalation and the approval card |
+| `Sources/WorkspaceManagement.swift` | Workspace settings, archive and restore, safe delete, add or remove a repo |
+| `Sources/Machines.swift` | Machines, per-machine link, pairing and revoke |
+| `Sources/ChatText.swift` | Markdown rendering and chat date formats |
+| `../docs/connection-and-cache.md` | Tailscale, link states, cache scope, plan limits, dictation, attachments |
+| `Sources/Composer.swift` | Composer, dictation, attachments, add sheet |
+| `Sources/Connections.swift` | Connection rows and connection page |
+| `Sources/Transcript.swift` | Worker session transcript |
+| `screenshots/` | Simulator captures of each screen |
