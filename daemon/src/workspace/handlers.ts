@@ -5,6 +5,7 @@ import type { CommandArgs, CommandName, PullRequest, Repo, Task, Workspace } fro
 import type { CommandContext, CommandHandler } from "../core/index.ts";
 import type { UnpushedWork } from "../github/git.ts";
 import type { Tx } from "../store/index.ts";
+import { sep } from "node:path";
 import { slugify, type WorkspaceManager } from "./manager.ts";
 
 type Ctx = Omit<CommandContext, "tx">;
@@ -29,7 +30,7 @@ function getWs(get: (id: string) => Workspace | undefined, id: string): Workspac
 function saveWs(tx: Tx, ctx: Ctx, ws: Workspace): void {
   tx.upsert("workspaces", ws.id, ws, ws.id);
   for (const r of ws.repos) tx.upsert("repos", repoKey(ws.id, r.id), r, ws.id);
-  ctx.bus.emit("state", { entity: "workspace", id: ws.id, value: ws });
+  tx.afterCommit(() => ctx.bus.emit("state", { entity: "workspace", id: ws.id, value: ws }));
 }
 
 export function createWorkspaceHandlers(deps: { manager: WorkspaceManager; workers?: WorkerControl }): CommandHandler<CommandName, never>[] {
@@ -44,7 +45,10 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager; worke
       if (ctx.store.get("workspaces", id)) throw new Error(`workspace already exists: ${id}`);
       let folder: string;
       let repos: Repo[] = [];
+      let managed = true;
       if (src.kind === "folder") {
+        manager.assertOutsideRoot(src.path);
+        managed = false;
         folder = src.path;
         repos = await manager.inspectFolder(id, src.path);
       } else {
@@ -53,13 +57,13 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager; worke
           if (src.kind === "github") for (const slug of src.repos) repos.push(await manager.cloneRepo(id, folder, slug));
           else repos.push(await manager.createRepo(id, folder, src.repo));
         } catch (e) {
-          manager.removeManaged(folder);
+          manager.removeDir(folder);
           throw e;
         }
       }
       return {
         id, name: args.name, folder, repos, memory: [],
-        agent_provider: args.agent_provider, worker_provider: args.worker_provider, archived: false,
+        agent_provider: args.agent_provider, worker_provider: args.worker_provider, archived: false, managed,
       };
     },
     apply(tx, _args, ws, ctx) {
@@ -118,7 +122,6 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager; worke
     async prepare(args: CommandArgs<"workspace.delete">, ctx) {
       const ws = getWs((i) => ctx.store.get("workspaces", i), args.workspace);
       const blocked = await manager.checkWork(ws.repos);
-      if (blocked.length === 0 || args.force) manager.removeManaged(ws.folder);
       return { blocked: args.force ? [] : blocked };
     },
     apply(tx, args, p, ctx) {
@@ -128,7 +131,9 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager; worke
       for (const t of ctx.store.list<Task>("tasks", ws.id)) tx.remove("tasks", String(t.id));
       for (const pr of ctx.store.list<PullRequest>("prs", ws.id)) tx.remove("prs", String(pr.id));
       tx.remove("workspaces", ws.id);
-      ctx.bus.emit("state", { entity: "workspace", id: ws.id, value: null });
+      // Disk goes only after commit, and only for folders Oasis made. A folder source is never deleted.
+      if (ws.managed === true) tx.afterCommit(() => manager.removeDir(ws.folder));
+      tx.afterCommit(() => ctx.bus.emit("state", { entity: "workspace", id: ws.id, value: null }));
       return { deleted: true };
     },
   };
@@ -159,17 +164,19 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager; worke
       const repo = ws.repos.find((r) => r.id === args.repo);
       if (!repo) throw new Error(`${args.repo} is not in ${ws.id}`);
       // The checkout leaves disk only when nothing would be lost; otherwise it stays, unlinked.
-      const clean = (await manager.checkWork([repo])).length === 0;
-      if (clean && manager.isManaged(repo.path)) manager.removeManaged(repo.path);
-      return { deleteCheckout: clean };
+      return { deleteCheckout: (await manager.checkWork([repo])).length === 0 };
     },
     apply(tx, args, p, ctx) {
       const ws = getWs((i) => tx.get("workspaces", i), args.workspace);
       if (!ws.repos.some((r) => r.id === args.repo)) throw new Error(`${args.repo} is not in ${ws.id}`);
+      const repo = ws.repos.find((r) => r.id === args.repo)!;
       tx.remove("repos", repoKey(ws.id, args.repo));
+      const inside = repo.path.startsWith(ws.folder + sep);
+      const rm = p.deleteCheckout && ws.managed === true && inside;
+      if (rm) tx.afterCommit(() => manager.removeDir(repo.path));
       saveWs(tx, ctx, { ...ws, repos: ws.repos.filter((r) => r.id !== args.repo) });
       tx.appendEvent(`agent:${ws.id}`, { type: "user_action", action: "remove_repo", repo: args.repo, source: "ios" });
-      return { removed: true, checkout_deleted: p.deleteCheckout };
+      return { removed: true, checkout_deleted: rm };
     },
   };
 

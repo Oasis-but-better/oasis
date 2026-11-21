@@ -7,7 +7,10 @@ import type { Repo } from "../contract/index.ts";
 import type { GitHub } from "../github/gh.ts";
 import { checkUnpushedWork, defaultBranch, hasUnpushedWork, isRepo, originSlug, type UnpushedWork } from "../github/git.ts";
 
-export const SLUG_RE = /^(?!\.+\/)(?!.*\/\.+$)[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+/** A segment starts with a letter, digit or underscore: no `.`, `..`, leading `-` or `.`. */
+const SEG = "[A-Za-z0-9_][A-Za-z0-9_.-]*";
+export const SLUG_RE = new RegExp(`^${SEG}/${SEG}$`);
+const NAME_RE = new RegExp(`^${SEG}$`);
 
 export function defaultRoot(): string {
   return join(homedir(), "Oasis");
@@ -33,9 +36,10 @@ export class WorkspaceManager {
     return join(this.root, id);
   }
 
-  /** Folders under the root are Oasis's to delete. An existing folder the user pointed at never is. */
-  isManaged(folder: string): boolean {
-    return resolve(folder).startsWith(this.root + sep);
+  /** A folder source may not sit at or inside the Oasis root: those folders are Oasis's own. */
+  assertOutsideRoot(path: string): void {
+    const p = resolve(path);
+    if (p === this.root || p.startsWith(this.root + sep)) throw new Error(`folder is inside the Oasis root: ${p}`);
   }
 
   /** Create an empty managed folder; fails when it already exists. */
@@ -46,8 +50,9 @@ export class WorkspaceManager {
     return folder;
   }
 
-  removeManaged(folder: string): void {
-    if (this.isManaged(folder)) rmSync(folder, { recursive: true, force: true });
+  /** Idempotent: a missing path is fine. Callers pass only paths of managed workspaces. */
+  removeDir(path: string): void {
+    rmSync(path, { recursive: true, force: true });
   }
 
   private async describe(workspace: string, dir: string, slug?: string): Promise<Repo> {
@@ -76,7 +81,7 @@ export class WorkspaceManager {
   /** `gh repo create`, private by default. `repo` is "name" or "owner/name". */
   async createRepo(workspace: string, folder: string, repo: string): Promise<Repo> {
     const name = repo.split("/").pop() as string;
-    if (!/^[A-Za-z0-9_.-]+$/.test(name) || (repo.includes("/") && !SLUG_RE.test(repo))) throw new Error(`bad repo name: ${repo}`);
+    if (!NAME_RE.test(name) || (repo.includes("/") && !SLUG_RE.test(repo))) throw new Error(`bad repo name: ${repo}`);
     await this.gh.createRepo(repo, folder);
     return this.describe(workspace, join(folder, name), repo.includes("/") ? repo : undefined);
   }

@@ -46,12 +46,21 @@ export interface UnpushedWork {
   /** Commits on local branches that no remote has. */
   unpushed_commits: number;
   uncommitted_changes: boolean;
+  /** Stash entries. */
+  stashes: number;
+  /** Commits reachable only from a detached HEAD (no branch, no remote). */
+  detached_commits: number;
+  /** Gitignored files present on disk (they would be lost). */
+  ignored_files: boolean;
   /** Paths of linked worktrees. */
   open_worktrees: string[];
 }
 
 export function hasUnpushedWork(w: UnpushedWork): boolean {
-  return w.unpushed_commits > 0 || w.uncommitted_changes || w.open_worktrees.length > 0;
+  return (
+    w.unpushed_commits > 0 || w.uncommitted_changes || w.stashes > 0 || w.detached_commits > 0 ||
+    w.ignored_files || w.open_worktrees.length > 0
+  );
 }
 
 export async function listWorktrees(dir: string): Promise<{ path: string; branch: string | null }[]> {
@@ -66,14 +75,27 @@ export async function listWorktrees(dir: string): Promise<{ path: string; branch
 }
 
 export async function checkUnpushedWork(dir: string, repoId: string): Promise<UnpushedWork> {
-  if (!isRepo(dir)) return { repo: repoId, unpushed_commits: 0, uncommitted_changes: false, open_worktrees: [] };
+  if (!isRepo(dir)) {
+    return { repo: repoId, unpushed_commits: 0, uncommitted_changes: false, stashes: 0, detached_commits: 0, ignored_files: false, open_worktrees: [] };
+  }
   const count = await git(dir, "rev-list", "--branches", "--not", "--remotes", "--count");
-  const status = await git(dir, "status", "--porcelain");
+  const status = await git(dir, "status", "--ignored", "--porcelain");
+  const lines = status.split("\n").filter(Boolean);
+  const stashes = (await git(dir, "stash", "list")).split("\n").filter(Boolean).length;
+  let detached = 0;
+  try {
+    await git(dir, "symbolic-ref", "-q", "HEAD");
+  } catch {
+    detached = Number(await git(dir, "rev-list", "HEAD", "--not", "--remotes", "--branches", "--count").catch(() => "0")) || 0;
+  }
   const trees = (await listWorktrees(dir)).slice(1).map((t) => t.path);
   return {
     repo: repoId,
     unpushed_commits: Number(count) || 0,
-    uncommitted_changes: status.length > 0,
+    uncommitted_changes: lines.some((l) => !l.startsWith("!!")),
+    stashes,
+    detached_commits: detached,
+    ignored_files: lines.some((l) => l.startsWith("!!")),
     open_worktrees: trees,
   };
 }

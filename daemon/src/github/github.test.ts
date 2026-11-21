@@ -151,6 +151,33 @@ describe("pr.merge", () => {
   });
 });
 
+describe("pr.merge rebase failure", () => {
+  it("a failed fetch never fails the merge; the error lands in rebased[]", async () => {
+    addTask(1, "one.txt", "1");
+    addTask(2, "two.txt", "2");
+    const gone = join(base, "gone.git");
+    const orig = gh.run;
+    gh.run = async (args, opts) => {
+      const r = await orig(args, opts);
+      if (args[0] === "pr" && args[1] === "merge") sh(repoPath, "remote", "set-url", "origin", gone);
+      return r;
+    };
+    handlers = createPrHandlers({ gh: new GitHub(gh.run) });
+    const res = (await run("pr.merge", { pr: 1 })) as { merged: boolean; rebased: { pr: number; status: string; detail?: string }[] };
+    expect(res.merged).toBe(true);
+    expect(res.rebased).toEqual([expect.objectContaining({ pr: 2, status: "skipped", detail: expect.stringMatching(/rebase failed/) })]);
+    expect(h.store.get<PullRequest>("prs", "1")!.state).toBe("merged");
+  });
+
+  it("state frames go out only after commit", async () => {
+    h.store.runCommand("x", (tx) => {
+      tx.afterCommit(() => h.bus.emit("state", { entity: "pr", id: "z", value: null }));
+      expect(h.states).toHaveLength(0);
+    });
+    expect(h.states).toHaveLength(1);
+  });
+});
+
 describe("pr.close and pr.diff", () => {
   it("close marks the pr closed, stops the task, logs it", async () => {
     addTask(1, "one.txt", "1");

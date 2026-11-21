@@ -37,6 +37,7 @@ export async function autoRebase(repoPath: string, defaultBranch: string, target
       await git(tree.path, "rebase", `origin/${defaultBranch}`);
     } catch (e) {
       await git(tree.path, "rebase", "--abort").catch(() => undefined);
+      // TODO(stream E): a conflict should send this task back to its worker; for now it only shows in the result.
       out.push({ ...t, status: "conflict", detail: e instanceof Error ? e.message : String(e) });
       continue;
     }

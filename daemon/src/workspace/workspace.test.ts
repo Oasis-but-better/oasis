@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Workspace } from "../contract/index.ts";
@@ -88,6 +88,36 @@ describe("workspace.create", () => {
     await run("workspace.delete", { workspace: "mine" });
     expect(existsSync(ext)).toBe(true); // a user's folder is never deleted
     expect(getWs("mine")).toBeUndefined();
+  });
+
+  it("refuses a folder source at or inside the root, and bad repo names", async () => {
+    mkdirSync(join(root, "inside"), { recursive: true });
+    await expect(run("workspace.create", { name: "In", source: { kind: "folder", path: join(root, "inside") }, ...providers })).rejects.toThrow(/inside the Oasis root/);
+    await expect(run("workspace.create", { name: "Root", source: { kind: "folder", path: root }, ...providers })).rejects.toThrow(/inside the Oasis root/);
+    for (const bad of ["./x", "x/.", "a/..", "-a/b", "a/-b", ".a/b", "a/.b"]) {
+      await expect(run("workspace.create", { name: "x", source: { kind: "github", repos: [bad] }, ...providers })).rejects.toThrow(/owner\/name/);
+    }
+    for (const bad of ["..", ".", "-x", ".hidden", "a/.."]) {
+      await expect(run("workspace.create", { name: "y", source: { kind: "new", repo: bad }, ...providers })).rejects.toThrow(/bad repo name/);
+    }
+  });
+
+  it("never deletes a workspace folder not marked managed", async () => {
+    const ext = join(base, "ext2");
+    mkdirSync(ext);
+    h.store.upsert("workspaces", "legacy", { id: "legacy", name: "legacy", folder: ext, repos: [], memory: [], archived: false }, "legacy");
+    await run("workspace.delete", { workspace: "legacy", force: true });
+    expect(existsSync(ext)).toBe(true);
+    expect(getWs("legacy")).toBeUndefined();
+  });
+
+  it("marks cloned workspaces managed and folder sources not", async () => {
+    const ws = (await run("workspace.create", { name: "P", source: { kind: "github", repos: ["you/pebble-api"] }, ...providers })) as Workspace;
+    expect(ws.managed).toBe(true);
+    const ext = join(base, "ext3");
+    mkdirSync(ext);
+    const w2 = (await run("workspace.create", { name: "E", source: { kind: "folder", path: ext }, ...providers })) as Workspace;
+    expect(w2.managed).toBe(false);
   });
 
   it("an empty folder has no repos", async () => {
@@ -201,6 +231,35 @@ describe("workspace.delete", () => {
     expect(res.deleted).toBe(false);
     expect(res.blocked[0]).toMatchObject({ unpushed_commits: 0, uncommitted_changes: true });
     expect(existsSync(folder())).toBe(true);
+  });
+
+  it("a stash blocks", async () => {
+    writeFileSync(join(repoPath(), "README.md"), "changed");
+    sh(repoPath(), "stash");
+    const res = await blockedOf();
+    expect(res.blocked[0]).toMatchObject({ stashes: 1, uncommitted_changes: false });
+    expect(existsSync(folder())).toBe(true);
+  });
+
+  it("commits on a detached HEAD block", async () => {
+    sh(repoPath(), "checkout", "--detach");
+    commitFile(repoPath(), "d.txt", "d");
+    const res = await blockedOf();
+    expect(res.blocked[0]).toMatchObject({ detached_commits: 1 });
+  });
+
+  it("a gitignored file on disk blocks", async () => {
+    writeFileSync(join(repoPath(), ".git", "info", "exclude"), "secret.env\n");
+    writeFileSync(join(repoPath(), "secret.env"), "KEY=1");
+    const res = await blockedOf();
+    expect(res.blocked[0]).toMatchObject({ ignored_files: true, uncommitted_changes: false, unpushed_commits: 0 });
+    expect(existsSync(join(repoPath(), "secret.env"))).toBe(true);
+  });
+
+  it("a missing folder on delete is fine (idempotent)", async () => {
+    rmSync(folder(), { recursive: true });
+    expect(await run("workspace.delete", { workspace: "pebble" })).toEqual({ deleted: true });
+    expect(getWs("pebble")).toBeUndefined();
   });
 
   it("an open worktree blocks, and force deletes anyway", async () => {

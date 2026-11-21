@@ -31,6 +31,8 @@ export interface Workspace {
   agent_provider: string;
   worker_provider: WorkerProvider;
   archived: boolean;
+  /** True when Oasis made the folder (clone or new repo): only then may delete remove it. Never inferred from the path. */
+  managed?: boolean;
   /** Id of the open ask, if the agent is paused on one. */
   pending_ask?: string | null;
 }

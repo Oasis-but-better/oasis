@@ -26,8 +26,9 @@ function lookup(get: <T>(table: "prs" | "workspaces", id: string) => T | undefin
   return { pr, ws, repo };
 }
 
-function emitState(ctx: Ctx, entity: "pr" | "task" | "pr_diff", id: string, value: unknown): void {
-  ctx.bus.emit("state", { entity, id, value });
+/** Frames go out only after the transaction commits. */
+function emitState(tx: Tx, ctx: Ctx, entity: "pr" | "task" | "pr_diff", id: string, value: unknown): void {
+  tx.afterCommit(() => ctx.bus.emit("state", { entity, id, value }));
 }
 
 interface MergePrepared {
@@ -49,11 +50,17 @@ export function createPrHandlers(deps: { gh: GitHub }): CommandHandler<CommandNa
       await gh.mergePr(repo.id, prNumber(pr), method);
       let rebased: RebaseResult[] = [];
       if (settings?.auto_rebase !== false) {
+        // The merge already happened: nothing below may fail the command.
         const targets = ctx.store
           .list<PullRequest>("prs", ws.id)
           .filter((o) => o.id !== pr.id && o.state === "open" && (o.repo ?? ws.repos[0]?.id) === repo.id)
           .map((o) => ({ pr: o.id, task: o.task, branch: o.branch }));
-        rebased = await autoRebase(repo.path, repo.default_branch, targets);
+        try {
+          rebased = await autoRebase(repo.path, repo.default_branch, targets);
+        } catch (e) {
+          const detail = `rebase failed: ${e instanceof Error ? e.message : String(e)}`;
+          rebased = targets.map((t) => ({ ...t, status: "skipped" as const, detail }));
+        }
       }
       return { method, explicit: args.method !== undefined, rebased };
     },
@@ -73,8 +80,8 @@ export function createPrHandlers(deps: { gh: GitHub }): CommandHandler<CommandNa
         ...(p.explicit ? { method: p.method } : {}),
         ...(pr.repo ? { repo: pr.repo } : {}),
       });
-      emitState(ctx, "pr", String(pr.id), merged);
-      if (nextTask) emitState(ctx, "task", String(nextTask.id), nextTask);
+      emitState(tx, ctx, "pr", String(pr.id), merged);
+      if (nextTask) emitState(tx, ctx, "task", String(nextTask.id), nextTask);
       return { merged: true, method: p.method, rebased: p.rebased };
     },
   };
@@ -101,8 +108,8 @@ export function createPrHandlers(deps: { gh: GitHub }): CommandHandler<CommandNa
       tx.appendEvent(`agent:${pr.workspace}`, {
         type: "user_action", action: "close_pr", pr: pr.id, source: "ios", ...(pr.repo ? { repo: pr.repo } : {}),
       });
-      emitState(ctx, "pr", String(pr.id), closed);
-      if (nextTask) emitState(ctx, "task", String(nextTask.id), nextTask);
+      emitState(tx, ctx, "pr", String(pr.id), closed);
+      if (nextTask) emitState(tx, ctx, "task", String(nextTask.id), nextTask);
       return { closed: true };
     },
   };
@@ -113,10 +120,10 @@ export function createPrHandlers(deps: { gh: GitHub }): CommandHandler<CommandNa
       const { pr, repo } = lookup((t, id) => ctx.store.get(t, id), args.pr);
       return gh.diffPr(repo.id, prNumber(pr));
     },
-    apply(_tx, args, files, ctx) {
+    apply(tx, args, files, ctx) {
       // A read: nothing is stored. The reply is a state frame.
       const value = { pr: args.pr, files };
-      emitState(ctx, "pr_diff", String(args.pr), value);
+      emitState(tx, ctx, "pr_diff", String(args.pr), value);
       return { files: files.length };
     },
   };
