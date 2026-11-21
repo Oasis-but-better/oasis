@@ -50,6 +50,10 @@ extension AppStore {
 
     /// "Synced 8:40 AM" for one machine's cached snapshot.
     func syncedLabel(of machine: String) -> String {
+        if mode == .live {
+            guard let d = liveSynced[machine] else { return "Not synced yet" }
+            return "Synced \(d.formatted(date: .omitted, time: .shortened))"
+        }
         let d = machine == Self.home ? lastSynced : Self.today(8, 40)
         return "Synced \(d.formatted(date: .omitted, time: .shortened))"
     }
@@ -131,6 +135,7 @@ struct PlanLimits: Identifiable {
 extension AppStore {
     /// Plans of signed-in providers that report quotas. Antigravity reports none we can read yet.
     var planLimits: [PlanLimits] {
+        if mode == .live { return livePlanLimits }
         let now = Date.now
         var out: [PlanLimits] = []
         if isConnected(.claude) {

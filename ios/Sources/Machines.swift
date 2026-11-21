@@ -20,6 +20,7 @@ extension AppStore {
 
     /// The link to one machine. The iPhone being offline takes every machine down with it.
     func link(of machine: String) -> LinkState {
+        if mode == .live { return liveLinks[machine] ?? .unavailable }
         if link == .offline || machine == Self.home { return link }
         return otherLinks[machine] ?? .unavailable
     }
@@ -28,6 +29,14 @@ extension AppStore {
 
     /// A machine's detail line in Profile.
     func detail(of m: Machine) -> String {
+        if mode == .live {
+            switch link(of: m.id) {
+            case .live: return "Oasis \(m.version) · \(m.address)"
+            case .reconnecting: return "Reconnecting · \(syncedLabel(of: m.id).lowercasedFirst)"
+            case .unavailable: return "Not answering · \(syncedLabel(of: m.id).lowercasedFirst)"
+            case .offline: return "This iPhone is offline"
+            }
+        }
         if m.id == Self.home { return link == .live ? "Oasis \(m.version) · up 6 days" : macDetail }
         switch link(of: m.id) {
         case .live: return "Oasis \(m.version) · \(m.address)"
@@ -52,6 +61,12 @@ extension AppStore {
 
     /// Forgets a machine on this iPhone: its token, cache and workspaces leave the phone. Nothing on the machine changes.
     func revoke(_ id: String) {
+        if mode == .live {
+            live?.unpair(id)
+            if live?.hasPairedMachines == false { enterDemo(); withAnimation(.snappy) { onboarded = false } }
+            flash("\(id) removed from this iPhone")
+            return
+        }
         guard id != Self.home else { return }
         let gone = Set(workspaces.filter { $0.machine == id }.map(\.id))
         withAnimation(.snappy) {
@@ -158,7 +173,7 @@ struct MachinesCard: View {
             }
             .buttonStyle(.plain)
         }
-        .sheet(isPresented: $pairing) { PairMachineSheet() }
+        .sheet(isPresented: $pairing) { if store.mode == .live { LivePairSheet() } else { PairMachineSheet() } }
         .confirmSheet("Remove \(revoking ?? "") from this iPhone?", isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
                       message: "This iPhone forgets its token and cached workspaces. Workers keep running on the Mac; pair again to see them.",
                       confirm: "Remove") { if let id = revoking { store.revoke(id) } }

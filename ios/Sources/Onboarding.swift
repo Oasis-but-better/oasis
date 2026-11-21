@@ -16,6 +16,9 @@ struct OnboardingView: View {
     @State private var code = "481906"
     @State private var pairing = false
     @State private var pairError: String?
+    /// Pair a real daemon (address and code) instead of the demo's scripted one.
+    @State private var real = false
+    @State private var pairModel = LivePairModel()
     // Checks
     @State private var checks: [CheckState] = Array(repeating: .waiting, count: 5)
     @State private var ghFixed = false
@@ -78,9 +81,9 @@ struct OnboardingView: View {
                     .font(.sans(13)).foregroundStyle(T.ink2).frame(minHeight: 50)
             case .pair:
                 Button { pair() } label: {
-                    if pairing { ProgressView().tint(T.onAccent) } else { Text("Pair this iPhone") }
+                    if pairing || pairModel.busy { ProgressView().tint(T.onAccent) } else { Text("Pair this iPhone") }
                 }
-                .buttonStyle(.primary).disabled(pairing || code.count != 6)
+                .buttonStyle(.primary).disabled(real ? !pairModel.canSubmit : (pairing || code.count != 6))
             case .checks:
                 if checks.contains(where: { if case .failed = $0 { return true }; return false }) {
                     Button("Check again") { runChecks() }.buttonStyle(.primary).disabled(checking)
@@ -190,7 +193,19 @@ struct OnboardingView: View {
         }
     }
 
-    private var pairView: some View {
+    @ViewBuilder private var pairView: some View {
+        if real {
+            VStack(alignment: .leading, spacing: 22) {
+                title("Pair your Mac", "Run oasis pair on the Mac. It shows a pairing code.")
+                LivePairForm(model: pairModel)
+                Button("Use the demo instead") { withAnimation { real = false } }.buttonStyle(.oasis(.quiet))
+            }
+        } else {
+            demoPairView
+        }
+    }
+
+    private var demoPairView: some View {
         VStack(alignment: .leading, spacing: 22) {
             title("Enter the code", "Run oasis pair on mac-mini. It shows a pairing code.")
             ZStack {
@@ -216,6 +231,7 @@ struct OnboardingView: View {
             } else {
                 Text("Demo: 481906 pairs. Any other code shows the error.").font(.sans(13)).foregroundStyle(T.ink3)
             }
+            Button("Pair a real Mac instead") { withAnimation { real = true } }.buttonStyle(.oasis(.quiet))
         }
     }
 
@@ -335,6 +351,10 @@ struct OnboardingView: View {
     }
 
     private func pair() {
+        if real {
+            Task { if await pairModel.submit(store) { go(.notify) } }
+            return
+        }
         pairing = true
         pairError = nil
         Task {

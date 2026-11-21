@@ -313,6 +313,8 @@ struct ReviewView: View {
                 }
                 .onAppear { if let first = pr.files.first { open.insert(first.path) } }
             }
+            // Live mode asks the Mac for the diff lines; the reply arrives as a `pr_diff` state frame.
+            .task { store.live?.read("pr.diff", .obj(["pr": .num(number)]), machine: store.machine(of: pr.workspace)) }
             .floatingHeader { BackButton() } center: { HeaderTitle(title: "PR #\(number)", subtitle: [store.workspace(pr.workspace)?.name, store.task(pr.taskID).flatMap(store.repoName)].compactMap { $0 }.joined(separator: " · ")) } trailing: {
                 CircleMenu(icon: "more-horiz", label: "PR actions", items: [
                     MenuItem(title: "Open on GitHub", icon: "open-new-window") { UIApplication.shared.open(URL(string: "https://github.com")!) },

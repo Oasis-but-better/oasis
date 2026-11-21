@@ -78,4 +78,13 @@ xcrun simctl launch booted dev.oasis.stub -start workspace:cadence -link unavail
 | `Sources/Composer.swift` | Composer, dictation, attachments, add sheet |
 | `Sources/Connections.swift` | Connection rows and connection page |
 | `Sources/Transcript.swift` | Worker session transcript |
+| `Sources/Live/Wire.swift` | Tolerant `JSON` type, contract frames, commands, events, queueable set |
+| `Sources/Live/Keychain.swift` | Per-machine token in the Keychain |
+| `Sources/Live/DiskCache.swift` | Paired machines, entity and event cache, outbox file, 200 MB cap |
+| `Sources/Live/DaemonConnection.swift` | WebSocket client: pair, hello with cursors, backoff, link states |
+| `Sources/Live/Projection.swift` | Wire entities and session events into the app's model types |
+| `Sources/Live/LiveSync.swift` | Connections, reducer, outbox, optimistic sends; writes into `AppStore` |
+| `Sources/Live/LivePairing.swift` | Pairing screen (address, 6-digit code), Demo or Live Mac switch |
+
+Modes: demo (scripted, default with no paired Mac) or live. Launch with `-mode demo|live`, or set `oasis.mode`. A paired Mac means live by default.
 | `screenshots/` | Simulator captures of each screen |

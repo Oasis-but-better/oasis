@@ -44,6 +44,7 @@ struct ProfileView: View {
 
             SectionLabel(text: "Devices")
             MachinesCard()
+            DataSourceCard()
 
             Card {
                 Button { push(.settingsHome) } label: {
