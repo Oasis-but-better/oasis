@@ -18,7 +18,13 @@ export interface RebaseResult extends RebaseTarget {
  * A conflict aborts the rebase (the branch stays as it was) and is reported so the task
  * can go back to its worker. A branch with no worktree, or a dirty one (a worker is writing), is skipped.
  */
-export async function autoRebase(repoPath: string, defaultBranch: string, targets: RebaseTarget[]): Promise<RebaseResult[]> {
+export async function autoRebase(
+  repoPath: string,
+  defaultBranch: string,
+  targets: RebaseTarget[],
+  /** Called for each conflict: stream E's `WorkerManager.onRebaseConflict` sends the task back to its worker. */
+  onConflict?: (r: RebaseResult) => void,
+): Promise<RebaseResult[]> {
   if (targets.length === 0) return [];
   await git(repoPath, "fetch", "origin");
   const trees = await listWorktrees(repoPath);
@@ -37,8 +43,13 @@ export async function autoRebase(repoPath: string, defaultBranch: string, target
       await git(tree.path, "rebase", `origin/${defaultBranch}`);
     } catch (e) {
       await git(tree.path, "rebase", "--abort").catch(() => undefined);
-      // TODO(stream E): a conflict should send this task back to its worker; for now it only shows in the result.
-      out.push({ ...t, status: "conflict", detail: e instanceof Error ? e.message : String(e) });
+      const r: RebaseResult = { ...t, status: "conflict", detail: e instanceof Error ? e.message : String(e) };
+      out.push(r);
+      try {
+        onConflict?.(r);
+      } catch {
+        /* the hook must not break the merge */
+      }
       continue;
     }
     try {
