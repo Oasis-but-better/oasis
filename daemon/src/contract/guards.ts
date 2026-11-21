@@ -71,6 +71,7 @@ const agentBodies: Record<(typeof AGENT_EVENT_TYPES)[number], V> = {
     pending: shape({ asks: arr(str), approvals: arr(str), memory: arr(str) }),
   }),
   worker_report: shape({ tasks: arr(num) }),
+  error: shape({ code: str, resets_at: opt(str), message: opt(str) }),
 };
 
 const workerBodies: Record<(typeof WORKER_EVENT_TYPES)[number], V> = {

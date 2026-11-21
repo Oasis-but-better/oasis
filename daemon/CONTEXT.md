@@ -25,4 +25,11 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/testing/fakeWorkerCli.mjs` | Fake vendor CLI replaying an NDJSON file |
 | `src/testing/fixtures/` | One recording each: `lead-turn.json`, `worker-claude.ndjson` |
 | `src/testing/testing.test.ts` | Tests for both fakes |
-| `src/cli/` `server/` `agent/` `tools/` `workers/` `workspace/` `github/` `dictation/` | Empty stubs, one per build stream (A, B, C, D, E, F, G) |
+| `src/agent/lead.ts` | `LeadAgent`: turn loop, steer/follow-up, pause/resume, crash recovery, compaction triggers, usage rows |
+| `src/agent/request.ts`, `view.ts` | Request builder (model input from the log only) and the compaction-aware log view |
+| `src/agent/prompt.ts` | System prompt layers, pushback levels, per-workspace prompt snapshot |
+| `src/agent/compaction.ts` | Compaction prompt and size/idle rules |
+| `src/agent/pricing.ts`, `balance.ts` | DeepSeek peak/off-peak pricing, usage records, balance poller |
+| `src/agent/retry.ts`, `recorder.ts`, `tokens.ts` | Provider retry wrapper, session recorder (to `src/testing/fixtures/recorded/`), token estimate |
+| `src/agent/*.test.ts` | Vitest with the fake provider |
+| `src/cli/` `server/` `tools/` `workers/` `workspace/` `github/` `dictation/` | Empty stubs, one per build stream (A, B, C, D, E, F, G) |
