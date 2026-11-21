@@ -28,6 +28,8 @@ struct TranscriptView: View {
                 .padding(.horizontal, 20).padding(.vertical, 12)
             }
             .background(T.canvas)
+            // Live mode asks the Mac for the whole worker session; the reply arrives as a `transcript` state frame.
+            .task { store.live?.read("task.transcript", .obj(["task": .num(taskID)]), machine: store.machine(of: t.workspace)) }
             .floatingHeader { BackButton() } center: { HeaderTitle(title: "Transcript", subtitle: "Task \(taskID) worker") } trailing: {
                 CircleButton(icon: "copy", label: "Copy session id") { UIPasteboard.general.string = sessionID(t); store.flash("Session id copied") }
             }

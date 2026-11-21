@@ -38,17 +38,47 @@ extension AppStore {
     }
 
     func updateWorkspace(_ id: String, _ change: (inout Workspace) -> Void) {
-        if let i = workspaces.firstIndex(where: { $0.id == id }) { change(&workspaces[i]) }
+        guard let i = workspaces.firstIndex(where: { $0.id == id }) else { return }
+        let before = workspaces[i]
+        change(&workspaces[i])
+        if mode == .live { sendWorkspaceChanges(from: before, to: workspaces[i]) }
+    }
+
+    /// `workspace.update` carries only the fields that changed: memory, providers, a check per repo.
+    private func sendWorkspaceChanges(from a: Workspace, to b: Workspace) {
+        var args: [String: JSON] = [:]
+        if a.memory != b.memory { args["memory"] = .array(b.memory.map { .string($0) }) }
+        if a.agentProvider != b.agentProvider { args["agent_provider"] = .string(b.agentProvider.wire) }
+        if a.workerProvider != b.workerProvider { args["worker_provider"] = .string(b.workerProvider.wire) }
+        if a.checks != b.checks {
+            var checks: [String: JSON] = [:]
+            for repo in Set(a.checks.keys).union(b.checks.keys) where a.checks[repo] != b.checks[repo] {
+                checks[repo] = b.checks[repo].map { JSON.string($0) } ?? JSON.null
+            }
+            args["checks"] = .object(checks)
+        }
+        guard !args.isEmpty else { return }
+        args["workspace"] = .string(b.id)
+        live?.command("workspace.update", .object(args), machine: b.machine, label: "Changing the workspace")
     }
 
     /// Hides the workspace. Its folder, branches and session stay on the Mac; stopped workers keep their branches.
     func archive(_ id: String, stopWorkers: Bool) {
+        if mode == .live {
+            live?.command("workspace.archive", .obj(["workspace": .string(id), "workers": .string(stopWorkers ? "stop" : "finish")]),
+                          machine: machine(of: id), label: "Archive")
+            return
+        }
         if stopWorkers { for t in activeTasks(in: id) { updateTask(t.id) { $0.status = .stopped } } }
         withAnimation(.snappy) { updateWorkspace(id) { $0.archived = true } }
         flash("\(workspace(id)?.name ?? "Workspace") archived")
     }
 
     func restore(_ id: String) {
+        if mode == .live {
+            live?.command("workspace.restore", .obj(["workspace": .string(id)]), machine: machine(of: id), label: "Restore")
+            return
+        }
         withAnimation(.snappy) { updateWorkspace(id) { $0.archived = false } }
         flash("\(workspace(id)?.name ?? "Workspace") restored")
     }
@@ -56,6 +86,8 @@ extension AppStore {
     /// The daemon's git check of each repo folder before a delete.
     func repoChecks(_ id: String) -> [RepoCheck] {
         guard let ws = workspace(id) else { return [] }
+        // The daemon has no pre-delete check in the contract yet, so a live workspace reports nothing to lose.
+        if mode == .live { return ws.allRepos.map { RepoCheck(repo: $0, megabytes: 0, uncommitted: 0, stashes: 0, unpushed: []) } }
         return ws.allRepos.map { repo in
             switch repo {
             case "you/btw-erp": RepoCheck(repo: repo, megabytes: 1_840, uncommitted: 0, stashes: 1, unpushed: ["task/7-gst-rounding · 2 commits"])
@@ -70,6 +102,10 @@ extension AppStore {
 
     /// Removes the workspace's Oasis records and every repo folder except `keep`. Stops its workers first.
     func deleteWorkspace(_ id: String, keep: Set<String>) {
+        if mode == .live {
+            live?.command("workspace.delete", .obj(["workspace": .string(id)]), machine: machine(of: id), label: "Delete")
+            return
+        }
         let checks = repoChecks(id)
         let freed = checks.filter { !keep.contains($0.repo) }.map(\.megabytes).reduce(0, +)
         let name = workspace(id)?.name ?? "Workspace"
@@ -85,6 +121,10 @@ extension AppStore {
     /// Clones a repo into the workspace folder. The session records it so the agent knows the repo exists.
     func addRepo(_ repo: String, to id: String) {
         guard let ws = workspace(id), !ws.allRepos.contains(repo) else { return }
+        if mode == .live {
+            live?.command("repo.add", .obj(["workspace": .string(id), "repo": .string(repo)]), machine: ws.machine, label: "Adding a repo")
+            return
+        }
         updateWorkspace(id) { $0.repos = $0.allRepos + [repo] }
         appendChat(id, .status("You added \(repo.repoName) · cloned to \(ws.folder)/\(repo.repoName)"), time: Self.clock())
         flash("Cloned \(repo.repoName)")
@@ -102,6 +142,10 @@ extension AppStore {
 
     func removeRepo(_ repo: String, from id: String) {
         guard canRemove(repo, from: id), let first = workspace(id)?.allRepos.first else { return }
+        if mode == .live {
+            live?.command("repo.remove", .obj(["workspace": .string(id), "repo": .string(repo)]), machine: machine(of: id), label: "Removing a repo")
+            return
+        }
         // Tasks and PRs with no explicit repo belong to the first repo; pin them before the first repo changes.
         for i in tasks.indices where tasks[i].workspace == id && tasks[i].repo == nil { tasks[i].repo = first }
         for i in prs.indices where prs[i].workspace == id && prs[i].repo == nil { prs[i].repo = first }

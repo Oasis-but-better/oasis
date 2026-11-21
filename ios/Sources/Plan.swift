@@ -60,6 +60,12 @@ extension AppStore {
 
     func startPlan(_ id: String) {
         guard !isStarted(id) else { return }
+        if mode == .live, let plan = plans[id] {
+            // The daemon marks the plan started; the card flips when its state frame arrives.
+            live?.command("plan.start", .obj(["plan": .string(id), "version": .num(plan.current.number)]),
+                          machine: machine(of: plan.workspace), label: "Start")
+            return
+        }
         withAnimation(.snappy) { _ = startedPlans.insert(id) }
         if id == Self.fulcrumPlanID { startFulcrumWorkers() }
     }

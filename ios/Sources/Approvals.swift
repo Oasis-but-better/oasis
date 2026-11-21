@@ -14,6 +14,11 @@ extension AppStore {
     /// Runs the blocked action once and lets the worker go on. Auto mode still checks its later calls.
     func allowOnce(_ ws: String) {
         guard let a = workspace(ws)?.pendingAsk, let ap = a.approval else { return }
+        if mode == .live, let live {
+            live.markAnswered(a.id, by: live.command("approval.allow", .obj(["task": .num(ap.task), "call": .string(a.id)]),
+                                                     machine: machine(of: ws), label: "Your approval"))
+            return
+        }
         resolveApproval(ws, a, answer: "Allowed once")
         guard link(of: machine(of: ws)) == .live else { waitForMac("Your approval for task \(ap.task)", on: machine(of: ws)) { $0.resumeAllowed(ap) }; return }
         resumeAllowed(ap)
@@ -31,6 +36,11 @@ extension AppStore {
     func deny(_ ws: String, note: String) {
         guard let a = workspace(ws)?.pendingAsk, let ap = a.approval else { return }
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if mode == .live, let live {
+            live.markAnswered(a.id, by: live.command("approval.deny", .obj(["task": .num(ap.task), "call": .string(a.id), "note": .str(trimmed.isEmpty ? nil : trimmed)]),
+                                                     machine: machine(of: ws), label: "Your note"))
+            return
+        }
         resolveApproval(ws, a, answer: trimmed.isEmpty ? "Denied" : "Denied: \(trimmed)")
         guard link(of: machine(of: ws)) == .live else { waitForMac("Your note to task \(ap.task)", on: machine(of: ws)) { $0.resumeDenied(ap, trimmed) }; return }
         resumeDenied(ap, trimmed)

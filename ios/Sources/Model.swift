@@ -3,6 +3,9 @@ import Observation
 
 // MARK: - Types
 
+/// Where the app's data comes from: the scripted store, or the Macs this iPhone paired with.
+enum DataMode: String { case demo, live }
+
 enum Route: Hashable {
     case settingsHome
     case workspace(String)
@@ -322,6 +325,16 @@ final class AppStore {
     var onboarded = false
     var openNewWorkspace = false
 
+    // Data source. Demo runs the scripted store below; live shows what paired Macs send (`Sources/Live`).
+    var mode: DataMode = .demo
+    var live: LiveSync?
+    /// Link and last sync per paired machine, written by `LiveSync`.
+    var liveLinks: [String: LinkState] = [:]
+    var liveSynced: [String: Date] = [:]
+    var livePlanLimits: [PlanLimits] = []
+    /// True while `LiveSync` writes a daemon setting into the properties below, so it is not sent back.
+    var applyingRemote = false
+
     // Profile.
     var name = "Hiten"
     var github = "you"
@@ -329,7 +342,9 @@ final class AppStore {
     // Settings.
     var appearance: Appearance = .system
     var haptics = true
-    var pushback: Pushback = .balanced
+    var pushback: Pushback = .balanced {
+        didSet { if mode == .live, !applyingRemote, oldValue != pushback { sendSetting(["pushback": .string(pushback.wire)]) } }
+    }
     var askFirst = true
     var compactAt = 80
     var retryLimit = 3
@@ -338,7 +353,9 @@ final class AppStore {
     var mergeMethod: MergeMethod = .squash
     var deleteBranch = true
     /// After a merge, workers rebase the workspace's other open PRs in that repo on the new main and re-run their checks.
-    var autoRebase = true
+    var autoRebase = true {
+        didSet { if mode == .live, !applyingRemote, oldValue != autoRebase { sendSetting(["auto_rebase": .bool(autoRebase)]) } }
+    }
     var requireActions = true
     var notifyQuestions = true
     var notifyStuck = true
@@ -353,6 +370,7 @@ final class AppStore {
     // Simulated conditions, switched from the Mac tab.
     var link: LinkState = .live {
         didSet {
+            guard mode == .demo else { return }
             if oldValue == .live, link != .live { lastSynced = .now.addingTimeInterval(-3 * 60) }
             if link == .live, oldValue != .live { lastSynced = .now; sendQueued() }
         }
@@ -368,7 +386,7 @@ final class AppStore {
     var machines: [Machine] = []
     /// Links to machines other than mac-mini, whose link is `link`.
     var otherLinks: [String: LinkState] = [:] {
-        didSet { if otherLinks.contains(where: { $0.value == .live && oldValue[$0.key] != .live }) { sendQueued() } }
+        didSet { if mode == .demo, otherLinks.contains(where: { $0.value == .live && oldValue[$0.key] != .live }) { sendQueued() } }
     }
     var leadProvider: Provider = .claude
     /// The folder on the Mac that holds every workspace folder.
@@ -415,16 +433,65 @@ final class AppStore {
     private var nextPR = 53
 
     init() {
-        reset()
+        // `-mode demo|live` picks the data source for this launch. Otherwise the saved choice applies, and a paired Mac means live.
+        let ud = UserDefaults.standard
+        let wanted = ud.string(forKey: "mode") ?? ud.string(forKey: Self.modeKey)
+        let sync = LiveSync(store: self)
+        if wanted != "demo", sync.hasPairedMachines {
+            live = sync
+            mode = .live
+            onboarded = true
+            sync.start()
+        } else {
+            reset()
+        }
         // Screenshot jumps: `-start home|inbox|settings|profile|workspace:<id>` skips onboarding.
         if let start = UserDefaults.standard.string(forKey: "start"), !OnboardingView.Step.names.contains(start) {
             onboarded = true
         }
+        guard mode == .demo else { return }
         // `-link reconnecting|unavailable|offline` opens with the Mac out of reach.
         if let raw = UserDefaults.standard.string(forKey: "link"), let state = LinkState(rawValue: raw) { link = state }
         // `-linkBackAfter N` brings the link back after N seconds, to watch queued messages send.
         let back = UserDefaults.standard.double(forKey: "linkBackAfter")
         if back > 0 { Task { try? await Task.sleep(for: .seconds(back)); link = .live } }
+    }
+
+    static let modeKey = "oasis.mode"
+
+    // MARK: Data source
+
+    func ensureLive() -> LiveSync {
+        if let live { return live }
+        let l = LiveSync(store: self)
+        live = l
+        return l
+    }
+
+    /// Switches to the paired Macs' data. The scripted workspaces leave; the cache fills the screens until the link is up.
+    func enterLive() {
+        let sync = ensureLive()
+        guard sync.hasPairedMachines else { return }
+        waitingActions = []; demoPlaying = false; dismissedInbox = []
+        workspaces = []; tasks = []; prs = []; plans = [:]; startedPlans = []; picks = [:]; machines = []; otherLinks = [:]
+        mode = .live
+        UserDefaults.standard.set("live", forKey: Self.modeKey)
+        sync.start()
+    }
+
+    /// Back to the scripted store. Paired Macs stay paired.
+    func enterDemo() {
+        live?.stop()
+        mode = .demo
+        UserDefaults.standard.set("demo", forKey: Self.modeKey)
+        liveLinks = [:]; liveSynced = [:]; livePlanLimits = []
+        link = .live
+        reset()
+    }
+
+    private func sendSetting(_ args: [String: JSON]) {
+        guard let live, let m = machines.first?.id else { return }
+        live.command("settings.update", .object(args), machine: m, label: "Changing this setting")
     }
 
     func reset() {
@@ -543,6 +610,9 @@ final class AppStore {
     // MARK: Lookups
 
     func workspace(_ id: String) -> Workspace? { workspaces.first { $0.id == id } }
+
+    /// The machine a command goes to: the named one if it is paired, else the first.
+    func liveMachine(_ id: String) -> String { machines.contains { $0.id == id } ? id : (machines.first?.id ?? id) }
     func task(_ id: Int) -> WorkerTask? { tasks.first { $0.id == id } }
     func pr(_ n: Int) -> PullRequest? { prs.first { $0.id == n } }
     func tasks(in ws: String) -> [WorkerTask] { tasks.filter { $0.workspace == ws } }
@@ -659,6 +729,7 @@ final class AppStore {
 
     /// Sends every picked option (or "Skipped") as one answer and gives the composer back.
     func answerAsk(_ ws: String, time: String? = nil) {
+        if mode == .live { answerLive(ws); return }
         guard let i = workspaces.firstIndex(where: { $0.id == ws }), let a = workspaces[i].pendingAsk else { return }
         let pairs = a.questions.indices.map { q in
             QA(question: a.questions[q].text, answer: picks[a.key(q)].map { a.questions[q].options[$0] } ?? "Skipped")
@@ -710,6 +781,9 @@ final class AppStore {
     func send(_ text: String, attachments: [Attachment] = [], to ws: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return }
+        // Attachments need `attachment.upload` with binary chunks, which is not wired yet; the text goes alone.
+        if mode == .live, !trimmed.isEmpty { live?.sendChat(trimmed, workspace: ws, machine: machine(of: ws)); return }
+        if mode == .live { return }
         if let i = workspaces.firstIndex(where: { $0.id == ws }) {
             withAnimation(.snappy) {
                 workspaces[i].chat.append(ChatItem(kind: .user(trimmed), time: Self.clock(), queued: link(of: workspaces[i].machine) != .live, attachments: attachments))
@@ -727,6 +801,7 @@ final class AppStore {
 
     /// Sends what waited on this iPhone while mac-mini was out of reach, oldest first.
     func sendQueued() {
+        guard mode == .demo else { return }
         let ready = waitingActions.filter { link(of: $0.machine) == .live }
         waitingActions.removeAll { link(of: $0.machine) == .live }
         for action in ready { action.run(self) }
@@ -819,8 +894,12 @@ final class AppStore {
     }
 
     func retry(_ id: Int, note: String? = nil) {
-        // A note to a worker waits on this iPhone like a chat message.
         guard let t = task(id) else { return }
+        if mode == .live {
+            live?.command("task.retry", .obj(["task": .num(id), "note": .str(note)]), machine: machine(of: t.workspace), label: "Retry")
+            return
+        }
+        // A note to a worker waits on this iPhone like a chat message.
         let m = machine(of: t.workspace)
         if link(of: m) != .live, let note { waitForMac("Your note to task \(id)", on: m) { $0.retry(id, note: note) }; return }
         updateTask(id) { $0.status = .running(.build)
@@ -845,6 +924,10 @@ final class AppStore {
     }
 
     func stop(_ id: Int) {
+        if mode == .live {
+            live?.command("task.stop", .obj(["task": .num(id)]), machine: machine(of: task(id)?.workspace ?? ""), label: "Stop")
+            return
+        }
         updateTask(id) { $0.status = .stopped }
         flash("Worker stopped · branch kept")
     }
@@ -852,6 +935,10 @@ final class AppStore {
     /// Merges with `method`, or the GitHub setting's method when nil.
     func merge(_ n: Int, method: MergeMethod? = nil) {
         guard let i = prs.firstIndex(where: { $0.id == n }), prs[i].state == .open else { return }
+        if mode == .live {
+            live?.command("pr.merge", .obj(["pr": .num(n), "method": .str(method?.wire)]), machine: machine(of: prs[i].workspace), label: "Merge")
+            return
+        }
         let used = method ?? mergeMethod
         prs[i].state = .merged
         updateTask(prs[i].taskID) { $0.status = .merged(n) }
@@ -883,6 +970,11 @@ final class AppStore {
     /// Closes without merging. Deleting the branch also removes the worker's worktree; keeping it lets a later task reuse it.
     func close(_ n: Int, deleteBranch delete: Bool) {
         guard let i = prs.firstIndex(where: { $0.id == n }), prs[i].state == .open else { return }
+        if mode == .live {
+            // The contract's `pr.close` has no delete-branch flag, so that choice is not sent.
+            live?.command("pr.close", .obj(["pr": .num(n)]), machine: machine(of: prs[i].workspace), label: "Close PR")
+            return
+        }
         prs[i].state = .closed
         updateTask(prs[i].taskID) { $0.status = .stopped }
         appendChat(prs[i].workspace, .status(delete ? "You closed PR #\(n) and deleted its branch" : "You closed PR #\(n) · branch kept"))
@@ -894,6 +986,10 @@ final class AppStore {
     func requestChanges(_ n: Int, note: String, agent: Provider? = nil) {
         guard let pr = pr(n), let t = task(pr.taskID) else { return }
         let m = machine(of: pr.workspace)
+        if mode == .live {
+            live?.command("pr.request_changes", .obj(["pr": .num(n), "note": .string(note), "provider": .str(agent?.wire)]), machine: m, label: "Change request")
+            return
+        }
         if link(of: m) != .live { waitForMac("Your change request on PR #\(n)", on: m) { $0.requestChanges(n, note: note, agent: agent) }; return }
         let next = agent ?? t.provider
         let handoff = next != t.provider
@@ -925,21 +1021,48 @@ final class AppStore {
                                    workspace: "\(workspace(pr.workspace)?.name ?? "") · PR #\(pr.id)", title: "Merged",
                                    detail: pr.title, icon: "git-merge", tint: T.merged, route: .pr(pr.id)))
         }
-        items.append(InboxItem(id: "ws-pebble", kind: .system, age: "2 d", workspace: "Pebble", title: "Workspace created",
-                               detail: "Agent read 41 files · xcodebuild test passes", icon: "folder", tint: T.ink2, route: .workspace("pebble")))
+        if mode == .demo { items.append(InboxItem(id: "ws-pebble", kind: .system, age: "2 d", workspace: "Pebble", title: "Workspace created",
+                               detail: "Agent read 41 files · xcodebuild test passes", icon: "folder", tint: T.ink2, route: .workspace("pebble"))) }
         return items
     }
 
-    var mergedThisWeek: Int { prs.filter { $0.state == .merged }.count + 4 }
+    var mergedThisWeek: Int { prs.filter { $0.state == .merged }.count + (mode == .demo ? 4 : 0) }
     var weeklyUsage: Double { nearLimit ? 0.92 : 0.46 }
 
     func signOut() {
         withAnimation(.snappy) { onboarded = false }
+        if mode == .live {
+            live?.unpairAll()
+            enterDemo()
+            return
+        }
         reset()
+    }
+
+    /// Sends the picks (or a skip) for the open ask, and hides it until the daemon moves on.
+    private func answerLive(_ ws: String) {
+        guard let live, let a = workspace(ws)?.pendingAsk else { return }
+        let given: [JSON] = a.questions.indices.compactMap { q in
+            guard let p = picks[a.key(q)], p < a.questions[q].options.count else { return nil }
+            return .obj(["question": .string(a.questions[q].text), "pick": .num(p), "text": .string(a.questions[q].options[p])])
+        }
+        let answers: JSON? = given.isEmpty ? nil : .array(given)
+        let skipped: JSON? = given.isEmpty ? .bool(true) : nil
+        let c = live.command("ask.answer", .obj(["workspace": .string(ws), "call": .string(a.id), "answers": answers, "skipped": skipped]),
+                             machine: machine(of: ws), label: "Your answer")
+        live.markAnswered(a.id, by: c)
     }
 
     func createWorkspace(name: String, repos: [String], agent: Provider, workers: Provider, machine: String = AppStore.home) -> String {
         let id = name.lowercased().replacingOccurrences(of: " ", with: "-")
+        if mode == .live {
+            let source: JSON = repos.isEmpty ? .obj(["kind": .string("new"), "repo": .string(id)])
+                : .obj(["kind": .string("github"), "repos": .array(repos.map { .string($0) })])
+            live?.command("workspace.create", .obj(["name": .string(name), "source": source, "agent_provider": .string(agent.wire),
+                                                     "worker_provider": .string(workers.wire)]),
+                          machine: liveMachine(machine), label: "Creating a workspace")
+            return id
+        }
         let read = repos.count > 1
             ? "I read the \(repos.count) repos: \(repos.joined(separator: ", ")). I can work across them, and each worker takes one repo and opens its PR there."
             : "I read the repo. It is a SwiftUI app with 64 Swift files and a test target, and `xcodebuild test` passes on main."
