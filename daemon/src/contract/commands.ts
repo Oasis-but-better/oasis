@@ -79,6 +79,8 @@ export type Command =
         auto_rebase?: boolean;
         /** Per Mac, default 3. */
         max_workers?: number;
+        /** Lets the lead merge PRs itself; default off. */
+        lead_can_merge?: boolean;
       };
     }
   | { cmd: "provider.connect"; args: { provider: string } }

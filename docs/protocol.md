@@ -55,7 +55,7 @@ Every command is `{"type":"command","id":"<uuid from the phone>","cmd":"…","ar
 | `workspace.restore` | No | `workspace` |
 | `workspace.delete` | No | `workspace`, `force` (after the unpushed-work check) |
 | `repo.add`, `repo.remove` | No | `workspace`, `repo` |
-| `settings.update` | No | `pushback`, default providers, `agent_model`, `context_limit` (the lead's default in tokens, `null` clears it; a workspace's own limit wins), `auto_rebase`, `max_workers` (per Mac, default 3) |
+| `settings.update` | No | `pushback`, default providers, `agent_model`, `context_limit` (the lead's default in tokens, `null` clears it; a workspace's own limit wins), `auto_rebase`, `max_workers` (per Mac, default 3), `lead_can_merge` (default off) |
 | `provider.connect`, `provider.disconnect` | No | `provider` |
 | `apikey.set`, `apikey.remove` | No | `provider`, `key` (set only). The daemon stores it in the Keychain and answers with status only; the key never comes back. Status lands in `settings.api_keys` as `{<provider>: {set, updated_at}}`, sent as a `setting` upsert (id `global`). The balance is in `usage.balance` |
 | `pr.diff`, `task.transcript`, `evidence.get` | No (reads) | ids; the reply is an `ack`, then a `state` frame with entity `pr_diff`, `transcript` or `evidence` |

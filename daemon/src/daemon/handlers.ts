@@ -210,6 +210,7 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
       }
       if (args.worker_provider !== undefined) next.worker_provider = args.worker_provider;
       if (args.auto_rebase !== undefined) next.auto_rebase = args.auto_rebase;
+      if (args.lead_can_merge !== undefined) next.lead_can_merge = args.lead_can_merge;
       if (args.max_workers !== undefined) {
         if (!Number.isInteger(args.max_workers) || args.max_workers < 1) throw new Error("max_workers must be a whole number of 1 or more");
         next.max_workers = args.max_workers;

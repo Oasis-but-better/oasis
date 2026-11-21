@@ -173,9 +173,20 @@ describe("F integration", () => {
     return { calls, ...tools(fakeWorkers().svc, handlers) };
   }
 
+  it("merge_pr is off unless the user turned on lead merging", async () => {
+    k = kit();
+    seedPr();
+    const { by, calls } = real();
+    const r = await by["oasis.merge_pr"]?.run({ pr: 9 }, k.ctx("c-off"));
+    expect(r?.ok).toBe(false);
+    expect(r?.preview).toMatch(/Merging is off/);
+    expect(calls.some((c) => c[1] === "merge")).toBe(false);
+  });
+
   it("merge_pr runs F's pr.merge handler: gh called, PR and task marked merged", async () => {
     k = kit();
     seedPr();
+    k.store.upsert("settings", "global", { lead_can_merge: true });
     const { by, calls } = real();
     const r = await by["oasis.merge_pr"]?.run({ pr: 9, method: "squash" }, k.ctx("c-merge"));
     expect(r?.ok).toBe(true);
@@ -193,6 +204,7 @@ describe("F integration", () => {
     expect((await by["oasis.merge_pr"]?.run({ pr: 9 }, k.ctx()))?.preview).toMatch(/closed, not open/);
     expect((await by["oasis.merge_pr"]?.run({ pr: 99 }, k.ctx()))?.preview).toMatch(/unknown pr/);
     seedPr("open");
+    k.store.upsert("settings", "global", { lead_can_merge: true });
     expect((await by["oasis.merge_pr"]?.run({ pr: 9, method: "yolo" }, k.ctx()))?.ok).toBe(false);
     const other = { ...(k.store.get<PullRequest>("prs", "9") as PullRequest), workspace: "ws2" };
     k.store.upsert("prs", "9", other, "ws2");
@@ -203,6 +215,7 @@ describe("F integration", () => {
   it("merge_pr applies once for a replayed call id", async () => {
     k = kit();
     seedPr();
+    k.store.upsert("settings", "global", { lead_can_merge: true });
     const { by, calls } = real();
     await by["oasis.merge_pr"]?.run({ pr: 9, method: "merge" }, k.ctx("c-same"));
     const again = await by["oasis.merge_pr"]?.run({ pr: 9, method: "merge" }, k.ctx("c-same"));
@@ -236,6 +249,7 @@ describe("F integration", () => {
   it("fails clearly when the handler is not registered", async () => {
     k = kit();
     seedPr();
+    k.store.upsert("settings", "global", { lead_can_merge: true });
     const { by } = tools(fakeWorkers().svc, []);
     const r = await by["oasis.merge_pr"]?.run({ pr: 9 }, k.ctx());
     expect(r).toMatchObject({ ok: false, preview: "no handler for pr.merge" });

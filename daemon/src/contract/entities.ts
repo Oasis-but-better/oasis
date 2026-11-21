@@ -144,6 +144,8 @@ export interface Settings {
   worker_provider: WorkerProvider;
   auto_rebase: boolean;
   max_workers: number;
+  /** Lets the lead merge PRs itself. Off by default: a merge to main may deploy. */
+  lead_can_merge?: boolean;
   /** Key status per provider id, set by `apikey.set` and `apikey.remove`. Balance is in `usage.balance`. */
   api_keys?: Record<string, ApiKeyStatus>;
   context_limit?: number;

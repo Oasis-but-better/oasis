@@ -40,7 +40,7 @@ The rule from the contract holds: read-only calls collapse into the turn's tools
 | Read the repos | `Read`, `Glob`, `Grep`, `Bash` (read-only allowlist: `git log/diff/show/status/branch`, `gh pr view/diff/checks`, `ls`, `wc`, `rg`) | No writes, no installs, no network beyond `gh` |
 | Read Oasis state | `oasis.list_tasks`, `oasis.read_task` (status, activity, worker transcript summary), `oasis.read_evidence`, `oasis.list_prs` | |
 | Need the user | `oasis.ask_user` (1–3 questions), `oasis.propose_plan` (new plan or new version), `oasis.request_approval` | Pause the turn |
-| Change state | `oasis.start_worker` (only from a started plan), `oasis.message_worker`, `oasis.stop_worker`, `oasis.handoff`, `oasis.run_check`, `oasis.merge_pr` | Each gets an action row |
+| Change state | `oasis.start_worker` (only from a started plan), `oasis.message_worker`, `oasis.stop_worker`, `oasis.handoff`, `oasis.run_check`, `oasis.merge_pr` | Each gets an action row. `merge_pr` works only when the user turned on `lead_can_merge` (off by default, since a merge to main may deploy); otherwise the lead tells the user the PR is ready |
 | Web | `web_search` (SearXNG on the Mac, no per-call cost), `web_fetch` (page to Markdown with Mozilla Readability), `browser_*` (navigate, snapshot, click, type, screenshot) | Read-only; collapse into the tools row |
 | Workspace | `oasis.set_check` (proposes a repo's check command through `ask_user` when it is "Not set"), `oasis.propose_memory` (memory card, below) | Pauses the turn; then a "Saved to memory" row |
 

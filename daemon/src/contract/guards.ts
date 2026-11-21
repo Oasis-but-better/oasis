@@ -176,7 +176,7 @@ const commandArgs: Record<Command["cmd"], V> = {
   "repo.remove": shape({ workspace: str, repo: str }),
   "settings.update": shape({
     pushback: opt(oneOf("gentle", "balanced", "firm")), agent_provider: opt(str), agent_model: opt(str),
-    worker_provider: opt(provider), auto_rebase: opt(bool), max_workers: opt(num),
+    worker_provider: opt(provider), auto_rebase: opt(bool), max_workers: opt(num), lead_can_merge: opt(bool),
     context_limit: opt((v) => v === null || num(v)),
   }),
   "provider.connect": shape({ provider: str }),

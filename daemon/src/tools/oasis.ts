@@ -289,6 +289,11 @@ export function createOasisTools(deps: OasisDeps): LeadTool[] {
         const pr = ctx.store.get<PullRequest>("prs", String(id));
         if (!pr || pr.workspace !== ctx.workspace) throw new InputError(`unknown pr: ${id}`);
         if (pr.state !== "open") throw new InputError(`pr ${id} is ${pr.state}, not open`);
+        // Merging changes main, and main may deploy. Off unless the user turned it on.
+        const settings = ctx.store.get<{ lead_can_merge?: boolean }>("settings", "global");
+        if (settings?.lead_can_merge !== true) {
+          throw new InputError(`Merging is off for the lead. Tell the user PR #${lastNumber(pr)} is ready and let them merge it in the app or on GitHub.`);
+        }
         const r = (await runHandler(deps, ctx, "pr.merge", { pr: id, ...(method ? { method } : {}) })) as { method: string; rebased?: { status: string }[] };
         const rebased = r.rebased?.length ? `; rebased ${r.rebased.filter((x) => x.status === "rebased").length}/${r.rebased.length} open PRs` : "";
         return ok(`Merged PR #${lastNumber(pr)} (${r.method})`, `Merged PR #${lastNumber(pr)} "${pr.title}" with ${r.method}${rebased}`);
