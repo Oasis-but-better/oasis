@@ -126,6 +126,16 @@ final class LiveSync {
     }
 
     /// Forgets one machine here: its token, cache, queued commands and workspaces leave the phone.
+    /// Tells the Mac to drop this iPhone's token (when reachable), then drops local data.
+    func revoke(_ id: String) {
+        if links[id] == .live, let conn = conns[id] {
+            let frame = OutCommand(machine: id, cmd: "device.revoke", args: .obj(["device": .string(UIDevice.current.model)])).frame
+            Task { _ = await conn.send(frame); unpair(id) }
+        } else {
+            unpair(id)
+        }
+    }
+
     func unpair(_ id: String) {
         conns[id]?.stop(); conns[id] = nil
         Keychain.removeToken(for: id)
@@ -195,6 +205,10 @@ final class LiveSync {
         switch frame {
         case .snapshot(let j):
             s.machine = j["machine"] ?? .null
+            if let model = s.machine["model"]?.string, !model.isEmpty, let i = machines.firstIndex(where: { $0.id == m }), machines[i].model != model {
+                machines[i].model = model
+                saveMachines()
+            }
             s.entities["workspace"] = Self.index(j["workspaces"]) { $0["id"]?.string }
             s.entities["task"] = Self.index(j["tasks"]) { $0["id"]?.int.map(String.init) }
             s.entities["pr"] = Self.index(j["prs"]) { $0["id"]?.int.map(String.init) }
@@ -214,8 +228,8 @@ final class LiveSync {
             states[m] = s
             ingest(e, machine: m)
             unsavedEvents[m, default: [:]][e.session, default: []].append(e.raw)
-        case .ack(let id, let ok, let error):
-            ack(id, ok: ok, error: error)
+        case .ack(let id, let ok, let error, let result):
+            ack(id, ok: ok, error: error, result: result)
         case .error(let code, let message):
             if code != "unpaired" { store.flash(message ?? code) }
         case .paired, .dictation, .unknown:
@@ -243,7 +257,10 @@ final class LiveSync {
             if let v, let pid = v["id"]?.string {
                 s.entities["plan", default: [:]]["\(pid)#\(v["version"]?.int ?? 1)"] = v
             } else {
-                s.entities["plan"] = s.entities["plan", default: [:]].filter { !($0.key == id || $0.key.hasPrefix("\(id)#")) }
+                // Each version is its own entity, id `<plan id>:<version>`; the cache key is `<plan id>#<version>`.
+                var key = id
+                if let c = id.lastIndex(of: ":") { key = id[..<c] + "#" + id[id.index(after: c)...] }
+                s.entities["plan", default: [:]][key] = nil
             }
         case "setting":
             s.settings[id] = v
@@ -307,12 +324,14 @@ final class LiveSync {
         Task { for c in waiting { _ = await conn.send(c.frame) } }
     }
 
-    private func ack(_ id: String, ok: Bool, error: String?) {
+    private func ack(_ id: String, ok: Bool, error: String?, result: JSON?) {
         let cmd = outbox.first { $0.id == id } ?? inflight[id]
         outbox.removeAll { $0.id == id }
         cache.saveOutbox(outbox)
         inflight[id] = nil
         pendingSends[id] = nil
+        // `workspace.create` replies `{workspace: <slug of the name>}`; `createWorkspace` already navigates to that slug.
+        _ = result
         if !ok {
             answered = answered.filter { $0.value != id }
             store.flash(error ?? "\(cmd?.cmd ?? "Command") failed")

@@ -62,8 +62,8 @@ extension AppStore {
     /// Forgets a machine on this iPhone: its token, cache and workspaces leave the phone. Nothing on the machine changes.
     func revoke(_ id: String) {
         if mode == .live {
-            live?.unpair(id)
-            if live?.hasPairedMachines == false { enterDemo(); withAnimation(.snappy) { onboarded = false } }
+            live?.revoke(id)
+            if live?.machines.allSatisfy({ $0.id == id }) == true { enterDemo(); withAnimation(.snappy) { onboarded = false } }
             flash("\(id) removed from this iPhone")
             return
         }
