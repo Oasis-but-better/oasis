@@ -73,6 +73,14 @@ export type DictationFrame =
   | { type: "dictation"; id: string; final: string }
   | { type: "dictation"; id: string; error: string };
 
+/** Streamed text of the lead's reply. Not stored, not replayed (docs/protocol.md). */
+export interface DeltaFrame {
+  type: "delta";
+  session: string;
+  turn: number;
+  text: string;
+}
+
 export interface PairedFrame {
   type: "paired";
   token: string;
@@ -87,6 +95,6 @@ export interface ErrorFrame {
   message?: string;
 }
 
-export type ServerFrame = SnapshotFrame | EventFrame | StateFrame | AckFrame | DictationFrame | PairedFrame | ErrorFrame;
+export type ServerFrame = SnapshotFrame | EventFrame | StateFrame | AckFrame | DictationFrame | DeltaFrame | PairedFrame | ErrorFrame;
 
 export type Frame = ClientFrame | ServerFrame;

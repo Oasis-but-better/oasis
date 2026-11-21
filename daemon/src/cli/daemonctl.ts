@@ -1,10 +1,9 @@
-// start, stop, restart, status. The daemon process itself is `runDaemon`: open the store, createServer, listen.
+// start, stop, restart, status. The daemon process itself is `runDaemon`, which runs `startDaemon` (src/daemon/).
 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { createBus } from "../core/bus.ts";
-import { createServer } from "../server/index.ts";
+import { keychainKeySource, startDaemon as startDaemonProcess } from "../daemon/index.ts";
 import { Store } from "../store/index.ts";
 import type { CliContext } from "./context.ts";
 import { autostartEnabled } from "./launchd.ts";
@@ -36,19 +35,20 @@ export function daemonRunning(ctx: CliContext): boolean {
   return pid !== null && alive(pid);
 }
 
-/** Foreground daemon. Resolves after a clean shutdown on SIGTERM or SIGINT. */
+/** Foreground daemon: the composition root in `../daemon/`. Resolves after a clean shutdown on SIGTERM or SIGINT. */
 export async function runDaemon(ctx: CliContext): Promise<void> {
   mkdirSync(ctx.paths.root, { recursive: true });
   if (daemonRunning(ctx) && readPid(ctx) !== process.pid) throw new Error(`daemon already running (pid ${readPid(ctx)})`);
-  const store = new Store({ dataDir: ctx.paths.data });
   const host = hostname().split(".")[0] ?? "mac";
-  const server = createServer({
-    store,
-    bus: createBus(),
+  const daemon = await startDaemonProcess({
+    dataDir: ctx.paths.data,
+    workspacesRoot: ctx.paths.workspaces,
     machine: { id: host.toLowerCase().replace(/[^a-z0-9-]+/g, "-"), name: host, model: "Mac", version: ctx.version },
     port: portOf(ctx),
+    keys: keychainKeySource(ctx.runner),
+    balanceFetch: globalThis.fetch,
   });
-  const { port } = await server.listen();
+  const { port } = daemon;
   writeFileSync(ctx.paths.pidFile, `${process.pid}\n`);
   ctx.io.say(`${ctx.clock.now().toISOString()} oasis daemon ${ctx.version} listening on 127.0.0.1:${port} (pid ${process.pid})`);
   await new Promise<void>((resolve) => {
@@ -56,8 +56,7 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
     process.once("SIGTERM", stop);
     process.once("SIGINT", stop);
   });
-  await server.close();
-  store.close();
+  await daemon.close();
   if (readPid(ctx) === process.pid) rmSync(ctx.paths.pidFile, { force: true });
   ctx.io.say(`${ctx.clock.now().toISOString()} oasis daemon stopped`);
 }

@@ -79,3 +79,7 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/workers/process.test.ts` | Process-group kill, SIGKILL escalation, env allowlist tests |
 | `src/workers/index.ts` | Re-exports of the stream |
 | `src/workers/*.test.ts`, `fakeAcpAgent.mjs` | Golden, mapper, adapter, scheduler and manager tests; fake `agy acp` server |
+| `src/daemon/daemon.ts` | Composition root `startDaemon(opts)`: store, Bus (each log line once), workspace/GitHub/worker managers, lead per `agent_provider`, lead tools, every handler, reader, dictation host, server; wakes the lead from Bus events; recovery on start |
+| `src/daemon/handlers.ts` | `chat.send`, `ask.answer`, `plan.start`, `session.compact`, `settings.update`, `apikey.set/remove`; `provider.*` stubs (ack error); `forwardEvents` (log lines onto the Bus, `workspace.create` ack `{workspace}`); `createReader` for `pr.diff`, `task.transcript`, `evidence.get` |
+| `src/daemon/keys.ts`, `provider.ts`, `usage.ts` | `KeySource` (Keychain, in-memory for tests); lead model per provider (pi-ai catalog); snapshot `usage` from usage rows |
+| `src/daemon/daemon.test.ts` | End to end over a real socket: pair, hello, workspace, chat deltas, plan, fake worker |

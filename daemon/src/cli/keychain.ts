@@ -38,3 +38,10 @@ export async function deleteKey(runner: Runner, account: string): Promise<boolea
   const r = await runner.run("security", ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account]);
   return r.code === 0;
 }
+
+/** The key's value, or undefined when none is stored. For the daemon only: callers must never print it. */
+export async function getKey(runner: Runner, account: string): Promise<string | undefined> {
+  const r = await runner.run("security", ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"]);
+  const v = r.stdout.replace(/\r?\n$/, "");
+  return r.code === 0 && v !== "" ? v : undefined;
+}

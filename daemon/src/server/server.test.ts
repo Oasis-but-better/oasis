@@ -296,7 +296,7 @@ describe("commands", () => {
     await c.waitType("snapshot");
     c.send({ type: "command", id: "n1", cmd: "task.note", args: { task: 1, text: "hi" } });
     await c.waitType("ack");
-    expect(c.ofType("ack")[0]).toEqual({ type: "ack", id: "n1", ok: true });
+    expect(c.ofType("ack")[0]).toEqual({ type: "ack", id: "n1", ok: true, result: { noted: true } });
     expect(calls).toEqual({ prepare: 1, apply: 1 });
     expect(store.get("settings", "last-note")).toEqual({ text: "hi", prepared: "prepared" });
   });

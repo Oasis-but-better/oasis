@@ -175,7 +175,7 @@ const commandArgs: Record<Command["cmd"], V> = {
   "repo.remove": shape({ workspace: str, repo: str }),
   "settings.update": shape({
     pushback: opt(oneOf("gentle", "balanced", "firm")), agent_provider: opt(str),
-    worker_provider: opt(provider), auto_rebase: opt(bool),
+    worker_provider: opt(provider), auto_rebase: opt(bool), max_workers: opt(num),
   }),
   "provider.connect": shape({ provider: str }),
   "provider.disconnect": shape({ provider: str }),
@@ -270,6 +270,8 @@ export function parseServerFrame(input: unknown): Result<ServerFrame> {
           (str(x.draft) || str(x.final) || str(x.error)),
         "dictation",
       );
+    case "delta":
+      return ok(shape({ session: str, turn: num, text: str })(x), "delta");
     case "paired":
       return ok(
         shape({ token: str, machine: shape({ id: str, model: str, version: str }) })(x),

@@ -36,6 +36,17 @@ export interface ReadCommandReader {
 
 const READ_ENTITY = { "pr.diff": "pr_diff", "task.transcript": "transcript", "evidence.get": "evidence" } as const;
 
+/** One live dictation: PCM in, frames out through the `send` given at start. */
+export interface DictationHandle {
+  push(pcm: Uint8Array): void;
+  stop(): Promise<unknown>;
+}
+
+/** Creates a dictation for a connection. Frames (`draft`, `final`, `error`) go to that connection only. */
+export interface DictationHost {
+  start(id: string, send: (frame: ServerFrame) => void): DictationHandle | Promise<DictationHandle>;
+}
+
 export interface ServerOptions {
   store: Store;
   bus: Bus;
@@ -50,6 +61,8 @@ export interface ServerOptions {
   /** Total bytes allowed per attachment. Default 100 MB. */
   maxAttachmentBytes?: number;
   usage?: () => UsageSummary;
+  /** Handles `dictation.start` / `dictation.stop` and the binary frames between them. */
+  dictation?: DictationHost;
   /** Bad pairing attempts before a connection is closed. Default 3. */
   maxBadCodesPerConnection?: number;
 }
@@ -81,6 +94,7 @@ interface Conn {
   tokenHash: string | null;
   badCodes: number;
   upload: Upload | null;
+  dictation: { id: string; handle: DictationHandle } | null;
 }
 
 const SAFE_ID = /^[A-Za-z0-9._-]{1,128}$/;
@@ -135,8 +149,9 @@ export function createServer(opts: ServerOptions): OasisServer {
     if (!handler) return { type: "ack", id: f.id, ok: false, error: `unknown command: ${f.cmd}` };
     try {
       const prepared = handler.prepare ? await handler.prepare(f.args as never, ctx()) : undefined;
-      store.runCommand(f.id, (tx) => handler.apply(tx, f.args as never, prepared as never, ctx()));
-      return { type: "ack", id: f.id, ok: true };
+      const { result } = store.runCommand(f.id, (tx) => handler.apply(tx, f.args as never, prepared as never, ctx()));
+      const plain = result !== null && typeof result === "object" && !Array.isArray(result);
+      return { type: "ack", id: f.id, ok: true, ...(plain ? { result: result as Record<string, unknown> } : {}) };
     } catch (e) {
       return { type: "ack", id: f.id, ok: false, error: e instanceof Error ? e.message : String(e) };
     }
@@ -224,7 +239,11 @@ export function createServer(opts: ServerOptions): OasisServer {
 
   function onBinary(c: Conn, data: Buffer) {
     const u = c.upload;
-    if (!c.tokenHash || !u) return;
+    if (!c.tokenHash) return;
+    if (!u) {
+      if (c.dictation && data.length > 0 && data.length % 2 === 0) c.dictation.handle.push(data);
+      return;
+    }
     if (data.length === 0) return endUpload(c);
     if (u.skip || u.tooBig || u.fd === null) return;
     u.bytes += data.length;
@@ -239,6 +258,27 @@ export function createServer(opts: ServerOptions): OasisServer {
       abortUpload(u);
       send(c, { type: "ack", id: u.cmdId, ok: false, error: e instanceof Error ? e.message : String(e) });
     }
+  }
+
+  async function onDictationStart(c: Conn, f: Extract<TypedCommandFrame, { cmd: "dictation.start" }>) {
+    if (!opts.dictation) return send(c, { type: "ack", id: f.id, ok: false, error: "dictation is not available" });
+    if (c.dictation) return send(c, { type: "ack", id: f.id, ok: false, error: "a dictation is already running" });
+    try {
+      const handle = await opts.dictation.start(f.args.id, (frame) => send(c, frame));
+      c.dictation = { id: f.args.id, handle };
+      send(c, { type: "ack", id: f.id, ok: true });
+    } catch (e) {
+      send(c, { type: "ack", id: f.id, ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  async function onDictationStop(c: Conn, f: Extract<TypedCommandFrame, { cmd: "dictation.stop" }>) {
+    const d = c.dictation;
+    if (!d || d.id !== f.args.id) return send(c, { type: "ack", id: f.id, ok: false, error: "no such dictation" });
+    c.dictation = null;
+    // The `final` (or `error`) frame goes out before the ack.
+    await d.handle.stop().catch(() => undefined);
+    send(c, { type: "ack", id: f.id, ok: true });
   }
 
   function onRevoke(c: Conn, f: TypedCommandFrame) {
@@ -270,12 +310,14 @@ export function createServer(opts: ServerOptions): OasisServer {
     if (!c.tokenHash || !store.isTokenValid(c.tokenHash)) return fail(c, "unpaired", undefined, true);
     if ((READ_COMMANDS as readonly string[]).includes(f.cmd)) return void onRead(c, f);
     if (f.cmd === "device.revoke") return onRevoke(c, f);
+    if (f.cmd === "dictation.start") return void onDictationStart(c, f as Extract<TypedCommandFrame, { cmd: "dictation.start" }>);
+    if (f.cmd === "dictation.stop") return void onDictationStop(c, f as Extract<TypedCommandFrame, { cmd: "dictation.stop" }>);
     if (f.cmd === "attachment.upload") return beginUpload(c, f as Extract<TypedCommandFrame, { cmd: "attachment.upload" }>);
     void dispatch(f).then((ack) => send(c, ack));
   }
 
   function onConnection(ws: WebSocket) {
-    const c: Conn = { ws, tokenHash: null, badCodes: 0, upload: null };
+    const c: Conn = { ws, tokenHash: null, badCodes: 0, upload: null, dictation: null };
     conns.add(c);
     ws.on("message", (data: RawData, isBinary: boolean) => {
       const buf = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as Buffer);
@@ -286,6 +328,7 @@ export function createServer(opts: ServerOptions): OasisServer {
       conns.delete(c);
       if (c.upload) abortUpload(c.upload);
       c.upload = null;
+      c.dictation = null; // a dropped recording is discarded: nobody is left to get its `final` frame
     });
     ws.on("error", () => ws.terminate());
   }
@@ -310,6 +353,9 @@ export function createServer(opts: ServerOptions): OasisServer {
             }),
             bus.on("state", (st) => {
               for (const c of conns) if (c.tokenHash) send(c, { type: "state", ...st });
+            }),
+            bus.on("delta", (d) => {
+              for (const c of conns) if (c.tokenHash) send(c, { type: "delta", session: d.session, turn: d.turn, text: d.text });
             }),
           ];
           resolve({ host: "127.0.0.1", port: (s.address() as AddressInfo).port });

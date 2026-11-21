@@ -64,6 +64,8 @@ export type Command =
         agent_provider?: string;
         worker_provider?: WorkerProvider;
         auto_rebase?: boolean;
+        /** Per Mac, default 3. */
+        max_workers?: number;
       };
     }
   | { cmd: "provider.connect"; args: { provider: string } }
