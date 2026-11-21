@@ -56,4 +56,9 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/cli/logs.ts`, `pair.ts` | `oasis logs` JSONL from the events table; `oasis pair` code, `--list`, `--revoke` |
 | `src/cli/cli.test.ts` | CLI tests with a fake Runner and temp dirs only |
 | `../install.sh` | From a clone: check Node, `npm ci`, build, write the `~/.local/bin/oasis` shim |
-| `src/tools/` `workers/` `dictation/` | Empty stubs, one per build stream (D, E, G) |
+| `src/dictation/pool.ts` | Stream G: `KeyPool` (round-robin Groq keys, 429 cool-down from `retryAfterSeconds`), `GroqError`; port of `groq-voice/src/pool.js` |
+| `src/dictation/session.ts` | Stream G: `DictationSession` (PCM in, `draft` about every 1.5 s on latest 10 s, `final` on stop, `error` frame on failure, self-stop at 2:00, Groq Whisper with vocabulary prompt); injectable fetch and clock |
+| `src/dictation/wav.ts` | `encodeWav`: 16 kHz mono 16-bit WAV header around PCM |
+| `src/dictation/index.ts` | Stream G exports |
+| `src/dictation/*.test.ts` | Stream G tests: pool rotation and cool-down, draft cadence, final, WAV header (fake fetch and clock, no network) |
+| `src/tools/` `workers/` | Empty stubs, one per build stream (D, E) |
