@@ -18,7 +18,11 @@ export type WorkspaceSource =
 export interface WorkspaceUpdate {
   memory?: string[];
   agent_provider?: string;
+  /** The lead's model id within `agent_provider`. */
+  agent_model?: string;
   worker_provider?: WorkerProvider;
+  /** The lead's context limit in tokens; null clears it (full model window). */
+  context_limit?: number | null;
   /** Check command per repo id; null clears it. */
   checks?: Record<string, string | null>;
 }
@@ -49,7 +53,13 @@ export type Command =
   | { cmd: "session.compact"; args: { workspace: string } }
   | {
       cmd: "workspace.create";
-      args: { name: string; source: WorkspaceSource; agent_provider: string; worker_provider: WorkerProvider };
+      args: {
+        name: string;
+        source: WorkspaceSource;
+        agent_provider: string;
+        agent_model?: string;
+        worker_provider: WorkerProvider;
+      };
     }
   | { cmd: "workspace.update"; args: { workspace: string } & WorkspaceUpdate }
   | { cmd: "workspace.archive"; args: { workspace: string; workers: "stop" | "finish" } }
@@ -62,6 +72,7 @@ export type Command =
       args: {
         pushback?: Pushback;
         agent_provider?: string;
+        agent_model?: string;
         worker_provider?: WorkerProvider;
         auto_rebase?: boolean;
         /** Per Mac, default 3. */

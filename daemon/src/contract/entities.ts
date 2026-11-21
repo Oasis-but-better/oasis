@@ -31,7 +31,11 @@ export interface Workspace {
   repos: Repo[];
   memory: string[];
   agent_provider: string;
+  /** The lead's model id within `agent_provider`. Absent = the provider's default. */
+  agent_model?: string;
   worker_provider: WorkerProvider;
+  /** The lead's context limit in tokens. Absent = the model's full window. */
+  context_limit?: number;
   archived: boolean;
   /** True when Oasis made the folder (clone or new repo): only then may delete remove it. Never inferred from the path. */
   managed?: boolean;
@@ -120,15 +124,28 @@ export interface UsageSummary {
   cost_today: number;
   cost_7d_avg: number;
   tokens_today: number;
+  /** Input and output tokens since local midnight; the app derives the in:out ratio. */
+  tokens_in_today: number;
+  tokens_out_today: number;
   cache_hit_ratio: number;
+}
+
+/** Status of one provider's API key on the Mac. The key itself never leaves it. */
+export interface ApiKeyStatus {
+  set: boolean;
+  updated_at?: string;
 }
 
 export interface Settings {
   pushback: Pushback;
   agent_provider: string;
+  /** The lead's model id within `agent_provider`. Absent = the provider's default. */
+  agent_model?: string;
   worker_provider: WorkerProvider;
   auto_rebase: boolean;
   max_workers: number;
+  /** Key status per provider id, set by `apikey.set` and `apikey.remove`. Balance is in `usage.balance`. */
+  api_keys?: Record<string, ApiKeyStatus>;
   context_limit?: number;
   merge_method?: MergeMethod;
 }

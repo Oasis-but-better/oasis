@@ -43,15 +43,16 @@ struct LeadProvider: Hashable, Identifiable {
 
 enum Billing: String { case api, subscription }
 
-/// The lead's provider and model. On the wire it is `agent_provider`, written `<provider>/<model>`.
+/// The lead's provider and model. On the wire they are two fields: `agent_provider` and `agent_model`.
 struct LeadModel: Hashable, Identifiable {
     var provider: String
     var model: String
 
     static let deepseekFlash = LeadModel(provider: "deepseek", model: "deepseek-flash")
 
-    var id: String { wire }
-    var wire: String { "\(provider)/\(model)" }
+    var id: String { "\(provider)/\(model)" }
+    /// The two wire fields, for `workspace.create`, `workspace.update` and `settings.update`.
+    var fields: [String: JSON] { ["agent_provider": .string(provider), "agent_model": .string(model)] }
     var info: LeadProvider { LeadProvider.all.first { $0.id == provider } ?? LeadProvider.all[0] }
     var window: Int { info.models.first { $0.id == model }?.window ?? info.models[0].window }
     var billing: Billing { info.billing }
@@ -60,12 +61,10 @@ struct LeadModel: Hashable, Identifiable {
 
     init(provider: String, model: String) { self.provider = provider; self.model = model }
 
-    /// `provider/model`, or a bare provider id (its first model).
-    init?(wire: String?) {
-        guard let wire, !wire.isEmpty else { return nil }
-        let parts = wire.split(separator: "/", maxSplits: 1).map(String.init)
-        guard let p = LeadProvider.all.first(where: { $0.id == parts[0] }) else { return nil }
-        self.init(provider: p.id, model: parts.count > 1 ? parts[1] : p.models[0].id)
+    /// From `agent_provider` and `agent_model`; no model means the provider's first one.
+    init?(provider: String?, model: String?) {
+        guard let provider, let p = LeadProvider.all.first(where: { $0.id == provider }) else { return nil }
+        self.init(provider: p.id, model: model.flatMap { m in p.models.contains { $0.id == m } ? m : nil } ?? p.models[0].id)
     }
 }
 
@@ -179,7 +178,7 @@ struct UsageSummary {
         self.tokensToday = tokensToday; self.cacheHit = cacheHit; self.ioRatio = ioRatio; self.windows = windows
     }
 
-    /// From the snapshot's `usage`. `io_ratio` is read when the daemon sends it.
+    /// From the snapshot's `usage`. The input to output ratio comes from `tokens_in_today` and `tokens_out_today`.
     init?(wire j: JSON?) {
         guard let j, let b = Billing(rawValue: j["billing"]?.string ?? "") else { return nil }
         var balance: Balance?
@@ -187,7 +186,8 @@ struct UsageSummary {
             balance = Balance(amount: amount, currency: x["currency"]?.string ?? "USD", readAt: x["read_at"]?.string.flatMap(Wire.date) ?? .now)
         }
         self.init(billing: b, balance: balance, costToday: j["cost_today"]?.double ?? 0, cost7dAvg: j["cost_7d_avg"]?.double ?? 0,
-                  tokensToday: j["tokens_today"]?.int ?? 0, cacheHit: j["cache_hit_ratio"]?.double ?? 0, ioRatio: j["io_ratio"]?.double)
+                  tokensToday: j["tokens_today"]?.int ?? 0, cacheHit: j["cache_hit_ratio"]?.double ?? 0,
+                  ioRatio: (j["tokens_out_today"]?.double).flatMap { $0 > 0 ? (j["tokens_in_today"]?.double ?? 0) / $0 : nil })
     }
 }
 

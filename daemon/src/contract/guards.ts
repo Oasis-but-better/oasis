@@ -157,7 +157,7 @@ const commandArgs: Record<Command["cmd"], V> = {
   "pr.close": shape({ pr: num }),
   "session.compact": shape({ workspace: str }),
   "workspace.create": shape({
-    name: str, agent_provider: str, worker_provider: provider,
+    name: str, agent_provider: str, agent_model: opt(str), worker_provider: provider,
     source: (x) =>
       isObj(x) &&
       ((x.kind === "github" && arr(str)(x.repos)) ||
@@ -165,7 +165,8 @@ const commandArgs: Record<Command["cmd"], V> = {
         (x.kind === "folder" && str(x.path))),
   }),
   "workspace.update": shape({
-    workspace: str, memory: opt(arr(str)), agent_provider: opt(str), worker_provider: opt(provider),
+    workspace: str, memory: opt(arr(str)), agent_provider: opt(str), agent_model: opt(str), worker_provider: opt(provider),
+    context_limit: opt((v) => v === null || num(v)),
     checks: opt(rec((v) => v === null || str(v))),
   }),
   "workspace.archive": shape({ workspace: str, workers: oneOf("stop", "finish") }),
@@ -174,7 +175,7 @@ const commandArgs: Record<Command["cmd"], V> = {
   "repo.add": shape({ workspace: str, repo: str }),
   "repo.remove": shape({ workspace: str, repo: str }),
   "settings.update": shape({
-    pushback: opt(oneOf("gentle", "balanced", "firm")), agent_provider: opt(str),
+    pushback: opt(oneOf("gentle", "balanced", "firm")), agent_provider: opt(str), agent_model: opt(str),
     worker_provider: opt(provider), auto_rebase: opt(bool), max_workers: opt(num),
   }),
   "provider.connect": shape({ provider: str }),

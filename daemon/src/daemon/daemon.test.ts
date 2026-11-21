@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { commitFile, sh, tmp } from "../github/testkit.ts";
 import { createPairCode } from "../server/index.ts";
+import { systemClock } from "../core/clock.ts";
+import { Store } from "../store/index.ts";
 import { createFakeProvider } from "../testing/index.ts";
 import { ClaudeAdapter, spawnRunner } from "../workers/index.ts";
 import { startDaemon, type Daemon } from "./daemon.ts";
@@ -68,8 +70,9 @@ let daemon: Daemon;
 let fake: FauxProviderHandle;
 let client: Client;
 
-async function boot(): Promise<void> {
+async function boot(responses: Parameters<FauxProviderHandle["setResponses"]>[0] = []): Promise<void> {
   fake = createFakeProvider([]);
+  fake.setResponses(responses);
   daemon = await startDaemon({
     dataDir: join(base, "data"),
     workspacesRoot: join(base, "Oasis"),
@@ -165,5 +168,95 @@ describe("daemon end to end", () => {
     expect(kinds).toContain("running");
     expect(client.events("tool_call").some((e) => (e as { tool?: string }).tool === "oasis.start_worker")).toBe(true);
     expect(daemon.store.get("tasks", "1")).toBeTruthy();
+  });
+});
+
+describe("contract gaps", () => {
+  const memoryCall = (id = "m1") =>
+    fauxAssistantMessage([fauxToolCall("oasis_propose_memory", { id, note: "use pnpm", reason: "you said so" }, { id: "c1" })]);
+
+  it("ask.answer on a memory proposal saves the edited text and sends the workspace", async () => {
+    const ws = await createWorkspace();
+    fake.setResponses([memoryCall(), fauxAssistantMessage([fauxText("Noted.")])]);
+    await client.cmd("chat.send", { workspace: ws, text: "remember pnpm" });
+    await client.until(() => client.events("turn_paused").length > 0, "turn_paused");
+
+    const ack = await client.cmd("ask.answer", { workspace: ws, call: "m1", answers: [{ text: "use pnpm, never npm" }] });
+    expect(ack).toMatchObject({ ok: true });
+    expect(daemon.store.get<{ memory: string[] }>("workspaces", ws)!.memory).toEqual(["use pnpm, never npm"]);
+    expect(client.states("workspace").at(-1)).toMatchObject({ value: { memory: ["use pnpm, never npm"] } });
+    expect(client.events("user_answer")).toHaveLength(1);
+    await client.until(() => client.events("assistant_text").some((e) => e.text === "Noted."), "resumed turn");
+    // A repeat of the same answer saves nothing twice.
+    await client.cmd("ask.answer", { workspace: ws, call: "m1", answers: [{ text: "again" }] });
+    expect(daemon.store.get<{ memory: string[] }>("workspaces", ws)!.memory).toEqual(["use pnpm, never npm"]);
+  });
+
+  it("ask.answer skipped discards a memory proposal", async () => {
+    const ws = await createWorkspace();
+    fake.setResponses([memoryCall(), fauxAssistantMessage([fauxText("Fine.")])]);
+    await client.cmd("chat.send", { workspace: ws, text: "remember pnpm" });
+    await client.until(() => client.events("turn_paused").length > 0, "turn_paused");
+    expect(await client.cmd("ask.answer", { workspace: ws, call: "m1", skipped: true })).toMatchObject({ ok: true });
+    expect(daemon.store.get<{ memory: string[] }>("workspaces", ws)!.memory).toEqual([]);
+    await client.until(() => client.events("assistant_text").some((e) => e.text === "Fine."), "resumed turn");
+  });
+
+  it("apikey.set and apikey.remove update settings.api_keys, never the key", async () => {
+    expect(await client.cmd("apikey.set", { provider: "deepseek", key: "sk-new-secret" })).toMatchObject({ ok: true, result: { set: true } });
+    const last = () => client.states("setting").at(-1)!.value as { api_keys: Record<string, { set: boolean; updated_at?: string }> };
+    expect(last().api_keys.deepseek).toMatchObject({ set: true });
+    expect(last().api_keys.deepseek!.updated_at).toBeTruthy();
+    expect(JSON.stringify(client.frames)).not.toContain("sk-new-secret");
+    await client.cmd("apikey.remove", { provider: "deepseek" });
+    expect(last().api_keys.deepseek).toMatchObject({ set: false });
+  });
+
+  it("agent_model and context_limit: workspace.update and settings.update store them", async () => {
+    const ws = await createWorkspace();
+    expect(await client.cmd("workspace.update", { workspace: ws, agent_model: "deepseek-v4-pro", context_limit: 300_000 })).toMatchObject({ ok: true });
+    expect(daemon.store.get("workspaces", ws)).toMatchObject({ agent_provider: "deepseek", agent_model: "deepseek-v4-pro", context_limit: 300_000 });
+    expect(await client.cmd("workspace.update", { workspace: ws, context_limit: null })).toMatchObject({ ok: true });
+    expect(daemon.store.get<{ context_limit?: number }>("workspaces", ws)!.context_limit).toBeUndefined();
+    expect(await client.cmd("workspace.update", { workspace: ws, context_limit: 0 })).toMatchObject({ ok: false });
+    expect(await client.cmd("settings.update", { agent_provider: "deepseek", agent_model: "deepseek-flash" })).toMatchObject({ ok: true });
+    expect(client.states("setting").at(-1)!.value).toMatchObject({ agent_provider: "deepseek", agent_model: "deepseek-flash" });
+  });
+
+  it("startDaemon resumes an answered-but-not-resumed pause", async () => {
+    const ws = await createWorkspace();
+    fake.setResponses([memoryCall()]);
+    await client.cmd("chat.send", { workspace: ws, text: "remember pnpm" });
+    await client.until(() => client.events("turn_paused").length > 0, "turn_paused");
+    client.ws.terminate();
+    await daemon.idle();
+    await daemon.close();
+    // The daemon logged the answer's result, then crashed before the next turn started.
+    const store = new Store({ dataDir: join(base, "data"), clock: systemClock });
+    store.appendEvent("agent:pebble", { type: "user_answer", ask: "m1", source: "ios", answers: [{ text: "use pnpm" }] });
+    store.appendEvent("agent:pebble", { type: "tool_result", call: "c1", ok: true, bytes: 4, preview: "ok" });
+    store.close();
+
+    await boot([fauxAssistantMessage([fauxText("Resumed after restart.")])]);
+    await daemon.idle();
+    const texts = daemon.store.readEvents("agent:pebble").filter((e) => e.type === "assistant_text").map((e) => (e as { text: string }).text);
+    expect(texts).toContain("Resumed after restart.");
+  });
+
+  it("startDaemon closes a crash-cut turn and starts a new one", async () => {
+    const ws = await createWorkspace();
+    client.ws.terminate();
+    await daemon.idle();
+    await daemon.close();
+    const store = new Store({ dataDir: join(base, "data"), clock: systemClock });
+    store.appendEvent(`agent:${ws}`, { type: "user_message", source: "ios", text: "go" });
+    store.appendEvent(`agent:${ws}`, { type: "turn_started", runtime: "oasis", model: "deepseek-flash", billing: "api", context_tokens: 10 });
+    store.close();
+
+    await boot([fauxAssistantMessage([fauxText("Picked up again.")])]);
+    await daemon.idle();
+    const evs = daemon.store.readEvents(`agent:${ws}`);
+    expect(evs.some((e) => e.type === "turn_ended" && (e as { interrupted?: boolean }).interrupted)).toBe(true);
+    expect(evs.some((e) => e.type === "assistant_text" && (e as { text: string }).text === "Picked up again.")).toBe(true);
   });
 });

@@ -248,8 +248,7 @@ final class LiveSync {
             let ws = String(session.dropFirst("agent:".count))
             var st = streams[m]?[ws] ?? Stream(turn: turn, text: "")
             if st.turn != turn { st = Stream(turn: turn, text: "") }
-            // A delta may carry the whole reply so far or only the next piece; both end up as the full text.
-            st.text = text.hasPrefix(st.text) ? text : st.text + text
+            st.text += text // a delta is one chunk of the reply
             streams[m, default: [:]][ws] = st
         case .paired, .dictation, .unknown:
             break
@@ -282,7 +281,8 @@ final class LiveSync {
                 s.entities["plan", default: [:]][key] = nil
             }
         case "setting":
-            s.settings[id] = v
+            // The settings upsert (id `global`) carries the fields that were set: merge them into the snapshot's.
+            if id == "global", let fields = v?.object { s.settings.merge(fields) { $1 } } else { s.settings[id] = v }
         case "pr_diff":
             guard let v, let pr = v["pr"]?.int else { return }
             diffs[m, default: [:]][pr] = Self.diffLines(v)
@@ -353,11 +353,7 @@ final class LiveSync {
         // API key commands answer with status only; the app keeps that status, never the key.
         if ok, let cmd, let provider = cmd.args["provider"]?.string {
             if cmd.cmd == "apikey.set" {
-                var balance: Balance?
-                if let b = result?["balance"], let amount = b["amount"]?.double {
-                    balance = Balance(amount: amount, currency: b["currency"]?.string ?? "USD", readAt: b["read_at"]?.string.flatMap(Wire.date) ?? .now)
-                }
-                store.apiKeys[provider] = APIKeyStatus(isSet: true, balance: balance)
+                store.apiKeys[provider] = APIKeyStatus(isSet: true, balance: store.apiKeys[provider]?.balance)
                 store.flash("Key saved on \(cmd.machine)")
             } else if cmd.cmd == "apikey.remove" {
                 store.apiKeys[provider] = APIKeyStatus(isSet: false, balance: nil)
@@ -475,7 +471,7 @@ final class LiveSync {
         let hasTasks = tasks.contains { $0.workspace == id }
         var ws = Workspace(id: id, name: j["name"]?.string ?? id, repo: repos.first ?? "local", isNew: chat.isEmpty && !hasTasks, chat: chat,
                            leadBusy: proj?.busy ?? false, repos: repos,
-                           agentModel: LeadModel(wire: j["agent_provider"]?.string) ?? store.leadModel,
+                           agentModel: LeadModel(provider: j["agent_provider"]?.string, model: j["agent_model"]?.string) ?? store.leadModel,
                            workerProvider: Provider(wire: j["worker_provider"]?.string) ?? .claude)
         ws.archived = j["archived"]?.bool ?? false
         ws.machine = machine
@@ -513,7 +509,12 @@ final class LiveSync {
         if let v = s["auto_rebase"]?.bool, store.autoRebase != v { store.autoRebase = v }
         if let v = s["max_workers"]?.int, store.maxWorkers != v { store.maxWorkers = v }
         if let m = MergeMethod(wire: s["merge_method"]?.string), store.mergeMethod != m { store.mergeMethod = m }
-        if let m = LeadModel(wire: s["agent_provider"]?.string), store.leadModel != m { store.leadModel = m }
+        if let m = LeadModel(provider: s["agent_provider"]?.string, model: s["agent_model"]?.string), store.leadModel != m { store.leadModel = m }
+        // Key status only; the balance comes from `usage.balance`.
+        for (provider, status) in s["api_keys"]?.object ?? [:] {
+            let isSet = status["set"]?.bool ?? false
+            if store.apiKeys[provider]?.isSet != isSet { store.apiKeys[provider] = APIKeyStatus(isSet: isSet, balance: store.apiKeys[provider]?.balance) }
+        }
         if let p = Provider(wire: s["worker_provider"]?.string), store.workerProvider != p { store.workerProvider = p }
     }
 }

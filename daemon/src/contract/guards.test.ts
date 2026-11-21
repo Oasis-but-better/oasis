@@ -85,3 +85,15 @@ describe("frame guards", () => {
     for (const c of QUEUEABLE_COMMANDS) expect(COMMAND_NAMES).toContain(c);
   });
 });
+
+describe("agent_model and context_limit args", () => {
+  const frame = (cmd: string, args: unknown) => parseClientFrame({ type: "command", id: "1", cmd, args });
+  it("accepts them and rejects wrong types", () => {
+    expect(frame("workspace.update", { workspace: "w", agent_model: "deepseek-flash", context_limit: 300000 }).ok).toBe(true);
+    expect(frame("workspace.update", { workspace: "w", context_limit: null }).ok).toBe(true);
+    expect(frame("workspace.update", { workspace: "w", context_limit: "big" }).ok).toBe(false);
+    expect(frame("settings.update", { agent_model: "deepseek-flash" }).ok).toBe(true);
+    expect(frame("settings.update", { agent_model: 3 }).ok).toBe(false);
+    expect(frame("workspace.create", { name: "n", source: { kind: "new", repo: "a/b" }, agent_provider: "deepseek", agent_model: "deepseek-flash", worker_provider: "codex" }).ok).toBe(true);
+  });
+});

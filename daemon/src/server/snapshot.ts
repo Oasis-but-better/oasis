@@ -26,6 +26,8 @@ export const EMPTY_USAGE: UsageSummary = {
   cost_today: 0,
   cost_7d_avg: 0,
   tokens_today: 0,
+  tokens_in_today: 0,
+  tokens_out_today: 0,
   cache_hit_ratio: 0,
 };
 
@@ -43,6 +45,6 @@ export function buildSnapshot(store: Store, machine: MachineInfo, usage?: () => 
     plans: store.list<Plan>("plans"),
     plan_limits: store.list<PlanLimit>("limits"),
     usage: usage ? usage() : EMPTY_USAGE,
-    settings: { ...DEFAULT_SETTINGS, ...(store.get<Partial<Settings>>("settings", "settings") ?? {}) },
+    settings: { ...DEFAULT_SETTINGS, ...(store.get<Partial<Settings>>("settings", "global") ?? {}) },
   };
 }

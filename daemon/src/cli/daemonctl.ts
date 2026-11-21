@@ -5,6 +5,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { keychainKeySource, startDaemon as startDaemonProcess } from "../daemon/index.ts";
 import { Store } from "../store/index.ts";
+import { defaultBrowserPaths, playwrightLauncher } from "../tools/index.ts";
 import type { CliContext } from "./context.ts";
 import { autostartEnabled } from "./launchd.ts";
 import { DEFAULT_PORT, LAUNCHD_LABEL } from "./paths.ts";
@@ -40,6 +41,14 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
   mkdirSync(ctx.paths.root, { recursive: true });
   if (daemonRunning(ctx) && readPid(ctx) !== process.pid) throw new Error(`daemon already running (pid ${readPid(ctx)})`);
   const host = hostname().split(".")[0] ?? "mac";
+  // The dedicated Chrome that `oasis setup` installs. Without it the browser tools stay off.
+  const browserPaths = defaultBrowserPaths(ctx.paths.userHome);
+  const browser = existsSync(browserPaths.chromeDir);
+  ctx.io.say(
+    browser
+      ? `${ctx.clock.now().toISOString()} browser tools on (Chrome at ${browserPaths.chromeDir})`
+      : `${ctx.clock.now().toISOString()} browser tools off: no Chrome at ${browserPaths.chromeDir}; run \`oasis setup\``,
+  );
   const daemon = await startDaemonProcess({
     dataDir: ctx.paths.data,
     workspacesRoot: ctx.paths.workspaces,
@@ -47,6 +56,7 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
     port: portOf(ctx),
     keys: keychainKeySource(ctx.runner),
     balanceFetch: globalThis.fetch,
+    ...(browser ? { browser: playwrightLauncher(browserPaths) } : {}),
   });
   const { port } = daemon;
   writeFileSync(ctx.paths.pidFile, `${process.pid}\n`);

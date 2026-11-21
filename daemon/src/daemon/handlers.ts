@@ -3,7 +3,7 @@
 
 import type { LeadAgent } from "../agent/index.ts";
 import type {
-  CommandArgs, CommandName, LogEvent, Plan, PullRequest, Repo, Settings, Task, Workspace,
+  ApiKeyStatus, CommandArgs, CommandName, LogEvent, Plan, PullRequest, Repo, Settings, Task, Workspace,
 } from "../contract/index.ts";
 import type { Bus, CommandContext, CommandHandler } from "../core/index.ts";
 import type { GitHub } from "../github/gh.ts";
@@ -105,6 +105,15 @@ function answerText(a: CommandArgs<"ask.answer">): string {
     .join("\n");
 }
 
+/** The open `oasis.propose_memory` call whose own id is `call`: no result yet, no answer logged. */
+function openMemoryProposal(tx: Tx, workspace: string, call: string): { note: string } | undefined {
+  const evs = tx.readEvents(`agent:${workspace}`) as { type: string; tool?: string; call?: string; ask?: string; input?: { id?: string; note?: string } }[];
+  const proposal = evs.find((e) => e.type === "tool_call" && e.tool === "oasis.propose_memory" && e.input?.id === call);
+  if (!proposal) return undefined;
+  if (evs.some((e) => (e.type === "tool_result" && e.call === proposal.call) || (e.type === "user_answer" && e.ask === call))) return undefined;
+  return { note: proposal.input?.note ?? "" };
+}
+
 export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
   const { store } = deps;
   // The lead reacts after the command commits; a failure there is the lead's `error` event, not the ack's.
@@ -125,13 +134,28 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
 
   const askAnswer: CommandHandler<"ask.answer", undefined> = {
     cmd: "ask.answer",
-    apply(tx, args) {
-      liveWorkspace((i) => tx.get("workspaces", i), args.workspace);
+    apply(tx, args, _p, ctx) {
+      const ws = liveWorkspace((i) => tx.get("workspaces", i), args.workspace);
+      // A memory proposal answered with text is saved (the text is the user's edit); `skipped` discards it.
+      const memory = openMemoryProposal(tx, args.workspace, args.call);
+      let text = answerText(args);
+      if (memory) {
+        if (args.skipped) text = "The user discarded the memory note. It was not saved.";
+        else {
+          const note = args.answers?.[0]?.text?.trim() || memory.note;
+          if (!ws.memory.includes(note)) {
+            const next: Workspace = { ...ws, memory: [...ws.memory, note] };
+            tx.upsert("workspaces", ws.id, next, ws.id);
+            tx.afterCommit(() => ctx.bus.emit("state", { entity: "workspace", id: ws.id, value: next }));
+          }
+          text = `The user saved this memory note: ${note}`;
+        }
+      }
       tx.appendEvent(`agent:${args.workspace}`, {
         type: "user_answer", ask: args.call, source: "ios",
         ...(args.answers ? { answers: args.answers } : {}), ...(args.skipped ? { skipped: true } : {}),
       });
-      later(tx, () => deps.lead(args.workspace).resume(args.workspace, args.call, { text: answerText(args) }));
+      later(tx, () => deps.lead(args.workspace).resume(args.workspace, args.call, { text }));
       return { ok: true };
     },
   };
@@ -170,7 +194,14 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
       const cur = tx.get<Partial<Settings>>("settings", SETTINGS_ID) ?? {};
       const next: Partial<Settings> = { ...cur };
       if (args.pushback !== undefined) next.pushback = args.pushback;
-      if (args.agent_provider !== undefined) next.agent_provider = args.agent_provider;
+      if (args.agent_provider !== undefined) {
+        if (args.agent_provider !== cur.agent_provider && args.agent_model === undefined) delete next.agent_model;
+        next.agent_provider = args.agent_provider;
+      }
+      if (args.agent_model !== undefined) {
+        if (args.agent_model === "") delete next.agent_model;
+        else next.agent_model = args.agent_model;
+      }
       if (args.worker_provider !== undefined) next.worker_provider = args.worker_provider;
       if (args.auto_rebase !== undefined) next.auto_rebase = args.auto_rebase;
       if (args.max_workers !== undefined) {
@@ -187,8 +218,14 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
     },
   };
 
-  const status = (tx: Tx, ctx: Ctx, provider: string, set: boolean) =>
-    tx.afterCommit(() => ctx.bus.emit("state", { entity: "setting", id: `apikey:${provider}`, value: { provider, set } }));
+  /** Records the key's status (never the key) in `settings.api_keys` and sends the settings upsert. */
+  const status = (tx: Tx, ctx: Ctx, provider: string, set: boolean) => {
+    const cur = tx.get<Partial<Settings>>("settings", SETTINGS_ID) ?? {};
+    const entry: ApiKeyStatus = { set, updated_at: ctx.clock.now().toISOString() };
+    const next: Partial<Settings> = { ...cur, api_keys: { ...(cur.api_keys ?? {}), [provider]: entry } };
+    tx.upsert("settings", SETTINGS_ID, next);
+    tx.afterCommit(() => ctx.bus.emit("state", { entity: "setting", id: SETTINGS_ID, value: next }));
+  };
 
   const apikeySet: CommandHandler<"apikey.set", undefined> = {
     async prepare(args: CommandArgs<"apikey.set">) {

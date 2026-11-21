@@ -1,22 +1,29 @@
-// The lead's model and stream function per provider id (a workspace's `agent_provider`).
+// The lead's model and stream function per provider id (a workspace's `agent_provider`) and model id (`agent_model`).
 
 import type { StreamFn } from "@earendil-works/pi-agent-core";
-import { createModels, type Api, type Model, type MutableModels } from "@earendil-works/pi-ai";
+import type { Api, Model, MutableModels } from "@earendil-works/pi-ai";
+import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 
 export interface LeadProvider {
   model: Model<Api>;
   streamFn: StreamFn;
 }
 
-export type ProviderResolver = (providerId: string) => LeadProvider;
+/** `modelId` absent = the provider's default model. */
+export type ProviderResolver = (providerId: string, modelId?: string) => LeadProvider;
 
-/** pi-ai's own catalog: the first chat model of the provider. Keys arrive per request through `getApiKey`. */
+/** The default lead model per provider id: DeepSeek V4.1 Flash. Others fall back to the first chat model. */
+export const DEFAULT_MODELS: Record<string, string> = { deepseek: "deepseek-flash" };
+
+/** pi-ai's built-in catalog. Keys arrive per request through `getApiKey`. */
 export function piAiProviders(): ProviderResolver {
   let models: MutableModels | undefined;
-  return (id) => {
-    const all = (models ??= createModels());
-    const model = all.getModels(id)[0];
-    if (!model) throw new Error(`no model for provider: ${id}`);
+  return (id, modelId) => {
+    const all = (models ??= builtinModels());
+    const list = all.getModels(id);
+    const want = modelId ?? DEFAULT_MODELS[id];
+    const model = (want ? list.find((m) => m.id === want) : undefined) ?? (modelId ? undefined : list[0]);
+    if (!model) throw new Error(modelId ? `no model ${modelId} for provider: ${id}` : `no model for provider: ${id}`);
     return { model, streamFn: (m, c, o) => all.streamSimple(m, c, o) };
   };
 }

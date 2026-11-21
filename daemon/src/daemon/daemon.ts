@@ -3,7 +3,7 @@
 
 import { join } from "node:path";
 import { BalancePoller, LeadAgent, type RetryOptions } from "../agent/index.ts";
-import type { LogEvent, Plan, UsageSummary, WorkerProvider } from "../contract/index.ts";
+import type { LogEvent, Plan, Settings, UsageSummary, WorkerProvider, Workspace } from "../contract/index.ts";
 import { createBus } from "../core/bus.ts";
 import { systemClock } from "../core/clock.ts";
 import type { Bus, BusTopics, Clock, LeadTool } from "../core/index.ts";
@@ -18,6 +18,7 @@ import {
   type ProcessRunner, type WorkerRunAdapter,
 } from "../workers/index.ts";
 import { WorkspaceManager, createWorkspaceHandlers } from "../workspace/index.ts";
+import { SETTINGS_ID } from "../github/handlers.ts";
 import { createLeadHandlers, createReader, createUnimplemented, dedupEvents, forwardEvents, planKey } from "./handlers.ts";
 import type { KeySource } from "./keys.ts";
 import { piAiProviders, type ProviderResolver } from "./provider.ts";
@@ -110,6 +111,12 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       if (k) keyCache.set(a, k);
     }
 
+    // A key stored before this daemon recorded key status still shows as set.
+    const seeded = store.get<Partial<Settings>>("settings", SETTINGS_ID) ?? {};
+    const apiKeys = { ...(seeded.api_keys ?? {}) };
+    for (const a of KEY_ACCOUNTS) if (keyCache.has(a) && !apiKeys[a]) apiKeys[a] = { set: true };
+    if (Object.keys(apiKeys).length > Object.keys(seeded.api_keys ?? {}).length) store.upsert("settings", SETTINGS_ID, { ...seeded, api_keys: apiKeys });
+
     // ---- Workspaces, GitHub, workers ----
     const gh = new GitHub(opts.gh ?? execRunner("gh"));
     const workspaces = new WorkspaceManager(gh, opts.workspacesRoot);
@@ -134,18 +141,22 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       ? new BalancePoller({ fetch: opts.balanceFetch, getKey: () => keyCache.get("deepseek"), store, clock })
       : undefined;
     const lead = (workspace: string): LeadAgent => {
-      const ws = store.get<{ agent_provider: string }>("workspaces", workspace);
+      const ws = store.get<Workspace>("workspaces", workspace);
       if (!ws) throw new Error(`unknown workspace: ${workspace}`);
-      let l = leads.get(ws.agent_provider);
+      // The workspace's own model, else the settings' model when it is for the same provider, else the provider's default.
+      const settings = store.get<Partial<Settings>>("settings", SETTINGS_ID);
+      const model = ws.agent_model ?? (settings?.agent_provider === ws.agent_provider ? settings.agent_model : undefined);
+      const leadKey = `${ws.agent_provider}/${model ?? ""}`;
+      let l = leads.get(leadKey);
       if (!l) {
-        const p = providers(ws.agent_provider);
+        const p = providers(ws.agent_provider, model);
         l = new LeadAgent({
           store, clock, bus, model: p.model, streamFn: p.streamFn, tools: leadTools.tools,
           getApiKey: (provider) => opts.keys.get(provider),
           ...(opts.retry ? { retry: opts.retry } : {}),
           ...(balance ? { balance } : {}),
         });
-        leads.set(ws.agent_provider, l);
+        leads.set(leadKey, l);
         if (opts.idleTimer !== false) stops.push(l.startIdleTimer());
       }
       return l;
@@ -215,14 +226,12 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     const { host, port } = await server.listen();
     closers.unshift(() => server.close());
 
-    // ---- Recovery: close turns a crash left open, requeue workers, wake leads with unanswered triggers ----
+    // ---- Recovery: close turns a crash left open, requeue workers, resume what a crash cut short ----
     manager.recover();
-    const live = store.list<{ id: string; archived: boolean }>("workspaces").filter((w) => !w.archived);
-    for (const w of live) {
+    for (const w of store.list<Workspace>("workspaces")) {
       try {
-        const l = lead(w.id);
-        if (w === live[0]) await l.recover();
-        void l.notify(w.id).catch(() => undefined);
+        // Not awaited: a resumed turn is a model call. The turn closing happens before the first await.
+        void lead(w.id).recover({ resume: !w.archived, only: w.id }).catch(() => undefined);
       } catch {
         // no model for this provider yet: the user sees it on the next message
       }

@@ -48,7 +48,7 @@ extension AppStore {
     private func sendWorkspaceChanges(from a: Workspace, to b: Workspace) {
         var args: [String: JSON] = [:]
         if a.memory != b.memory { args["memory"] = .array(b.memory.map { .string($0) }) }
-        if a.agentModel != b.agentModel { args["agent_provider"] = .string(b.agentModel.wire) }
+        if a.agentModel != b.agentModel { args.merge(b.agentModel.fields) { $1 } }
         if a.contextLimit != b.contextLimit { args["context_limit"] = b.contextLimit.map { .number(Double($0)) } ?? .null }
         if a.workerProvider != b.workerProvider { args["worker_provider"] = .string(b.workerProvider.wire) }
         if a.checks != b.checks {

@@ -193,14 +193,15 @@ export class LeadAgent {
   /**
    * Crash recovery, on daemon start. A turn left open (no `turn_ended`) is closed: calls with no result get an
    * "interrupted" result, then `turn_ended` marked `interrupted`. A paused turn stays paused. With `resume`, a session
-   * that was cut off mid-work, whose paused turn was answered but never resumed, or that has an unanswered trigger, starts a new turn. Returns the sessions it touched.
+   * that was cut off mid-work, whose paused turn was answered but never resumed, or that has an unanswered trigger, starts a new turn. `only` limits it to one workspace (each lead serves its own). Returns the sessions it touched.
    */
-  async recover(opts: { resume?: boolean } = {}): Promise<SessionId[]> {
+  async recover(opts: { resume?: boolean; only?: string } = {}): Promise<SessionId[]> {
     const touched: SessionId[] = [];
     const starts: string[] = [];
     for (const s of this.d.store.listSessions()) {
       if (!s.startsWith("agent:")) continue;
       const ws = s.slice("agent:".length);
+      if (opts.only !== undefined && ws !== opts.only) continue;
       const evs = this.events(s);
       let start = -1;
       for (let i = evs.length - 1; i >= 0; i--) {

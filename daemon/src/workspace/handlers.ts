@@ -63,7 +63,8 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager; worke
       }
       return {
         id, name: args.name, folder, repos, memory: [],
-        agent_provider: args.agent_provider, worker_provider: args.worker_provider, archived: false, managed,
+        agent_provider: args.agent_provider, ...(args.agent_model ? { agent_model: args.agent_model } : {}),
+        worker_provider: args.worker_provider, archived: false, managed,
       };
     },
     apply(tx, _args, ws, ctx) {
@@ -79,7 +80,21 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager; worke
       const ws = getWs((i) => tx.get("workspaces", i), args.workspace);
       const next: Workspace = { ...ws, repos: ws.repos.map((r) => ({ ...r })) };
       if (args.memory !== undefined) next.memory = args.memory;
-      if (args.agent_provider !== undefined) next.agent_provider = args.agent_provider;
+      if (args.agent_provider !== undefined) {
+        // A model id belongs to its provider: a new provider without a new model falls back to its default.
+        if (args.agent_provider !== ws.agent_provider && args.agent_model === undefined) delete next.agent_model;
+        next.agent_provider = args.agent_provider;
+      }
+      if (args.agent_model !== undefined) {
+        if (args.agent_model === "") delete next.agent_model;
+        else next.agent_model = args.agent_model;
+      }
+      if (args.context_limit !== undefined) {
+        const n = args.context_limit;
+        if (n === null) delete next.context_limit;
+        else if (!Number.isInteger(n) || n < 1) throw new Error("context_limit must be a whole number of tokens, 1 or more");
+        else next.context_limit = n;
+      }
       if (args.worker_provider !== undefined) next.worker_provider = args.worker_provider;
       for (const [repoId, check] of Object.entries(args.checks ?? {})) {
         const repo = next.repos.find((r) => r.id === repoId);

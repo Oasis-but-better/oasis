@@ -14,6 +14,8 @@ export function usageSummary(store: Store, clock: Clock): UsageSummary {
   let costToday = 0;
   let cost7 = 0;
   let tokens = 0;
+  let tokensIn = 0;
+  let tokensOut = 0;
   let hit = 0;
   let context = 0;
   let billing: UsageSummary["billing"] = "api";
@@ -24,6 +26,8 @@ export function usageSummary(store: Store, clock: Clock): UsageSummary {
     if (row.ts < startOfToday) continue;
     costToday += u.cost ?? 0;
     tokens += (u.context_tokens ?? 0) + (u.output ?? 0);
+    tokensIn += u.context_tokens ?? 0;
+    tokensOut += u.output ?? 0;
     hit += u.cache_hit ?? 0;
     context += u.context_tokens ?? 0;
   }
@@ -34,6 +38,8 @@ export function usageSummary(store: Store, clock: Clock): UsageSummary {
     cost_today: costToday,
     cost_7d_avg: cost7 / 7,
     tokens_today: tokens,
+    tokens_in_today: tokensIn,
+    tokens_out_today: tokensOut,
     cache_hit_ratio: context > 0 ? hit / context : 0,
   };
 }

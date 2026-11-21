@@ -404,7 +404,7 @@ final class AppStore {
         didSet { if mode == .demo, otherLinks.contains(where: { $0.value == .live && oldValue[$0.key] != .live }) { sendQueued() } }
     }
     var leadModel: LeadModel = .deepseekFlash {
-        didSet { if mode == .live, !applyingRemote, oldValue != leadModel { sendSetting(["agent_provider": .string(leadModel.wire)]) } }
+        didSet { if mode == .live, !applyingRemote, oldValue != leadModel { sendSetting(leadModel.fields) } }
     }
     /// The lead's spend and tokens, from the daemon's `usage` summary.
     var liveUsage: UsageSummary?
@@ -1089,8 +1089,8 @@ final class AppStore {
         if mode == .live {
             let source: JSON = repos.isEmpty ? .obj(["kind": .string("new"), "repo": .string(id)])
                 : .obj(["kind": .string("github"), "repos": .array(repos.map { .string($0) })])
-            live?.command("workspace.create", .obj(["name": .string(name), "source": source, "agent_provider": .string(agent.wire),
-                                                     "worker_provider": .string(workers.wire)]),
+            live?.command("workspace.create", .obj(["name": .string(name), "source": source, "agent_provider": .string(agent.provider),
+                                                     "agent_model": .string(agent.model), "worker_provider": .string(workers.wire)]),
                           machine: liveMachine(machine), label: "Creating a workspace")
             return id
         }
