@@ -1,0 +1,43 @@
+[
+  {
+    "type": "message",
+    "role": "assistant",
+    "text": "I’ll create the requested file with exactly `hi`."
+  },
+  {
+    "type": "tool_call",
+    "kind": "bash",
+    "target": "pwd && rg --files -g 'hello.txt' -g '\"'!**/.git/**'\"'",
+    "vendor_tool": "command_execution",
+    "call": "item_1"
+  },
+  {
+    "type": "tool_result",
+    "ok": false,
+    "summary": "exit 1",
+    "call": "item_1"
+  },
+  {
+    "type": "tool_call",
+    "kind": "edit",
+    "target": "/work/task-1/hello.txt",
+    "vendor_tool": "file_change",
+    "call": "item_2"
+  },
+  {
+    "type": "tool_result",
+    "ok": true,
+    "summary": "completed: /work/task-1/hello.txt",
+    "call": "item_2"
+  },
+  {
+    "type": "message",
+    "role": "assistant",
+    "text": "Created [hello.txt](/work/task-1/hello.txt) containing `hi`."
+  },
+  {
+    "type": "usage",
+    "tokens_in": 51850,
+    "tokens_out": 278
+  }
+]

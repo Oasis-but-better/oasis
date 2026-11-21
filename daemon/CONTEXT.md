@@ -24,6 +24,7 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/testing/fakeProvider.ts` | pi-ai fake provider replaying recorded responses (wraps pi-ai `fauxProvider`) |
 | `src/testing/fakeWorkerCli.mjs` | Fake vendor CLI replaying an NDJSON file |
 | `src/testing/fixtures/` | One recording each: `lead-turn.json`, `worker-claude.ndjson` |
+| `src/testing/fixtures/recorded/` | Real vendor streams, redacted: claude, codex, agy ACP, codex rollout limits; `*.events.json` golden snapshots |
 | `src/testing/testing.test.ts` | Tests for both fakes |
 | `src/server/server.ts` | Stream B: `createServer` (ws, 127.0.0.1): pair, hello, snapshot, replay, live frames, command routing and id de-dup, read commands via `ReadCommandReader`, attachment upload |
 | `src/server/pairing.ts` | 6-digit pair codes (in store, hashed, 5 min, one use), token issue/hash, `listDevices`, `revokeDevice` (for the CLI) |
@@ -32,7 +33,7 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/github/exec.ts` | `Runner` (injectable `gh`/`git` process runner), `execRunner`, `CommandError` |
 | `src/github/git.ts` | Local git helpers: origin slug, default branch, worktrees, unpushed-work check |
 | `src/github/gh.ts` | `GitHub` over `gh`: clone, create (private), PR open/update/merge/close/list/diff, repo default merge method; `parseDiff` |
-| `src/github/rebase.ts` | `autoRebase`: rebase open task branches in their worktrees after a merge |
+| `src/github/rebase.ts` | `autoRebase`: rebase open task branches in their worktrees after a merge; optional `onConflict` callback |
 | `src/github/handlers.ts` | `createPrHandlers`: `pr.merge`, `pr.close`, `pr.diff`; `SETTINGS_ID` |
 | `src/github/testkit.ts` | Test only: bare remote, fake `gh`, store harness, `exec` (prepare then apply) |
 | `src/github/github.test.ts` | Stream F tests for the GitHub layer and PR handlers |
@@ -69,4 +70,10 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/tools/web.ts`, `searxng.ts` | `web_search` (SearXNG JSON), `web_fetch` (Readability to Markdown, private IPs blocked, per-hop redirect check); SearXNG setup plan (commands only) |
 | `src/tools/browser.ts` | `browser_*` tools over an injectable `BrowserLauncher`; `playwrightLauncher` for the dedicated Chrome for Testing (untested live) |
 | `src/tools/testkit.ts`, `*.test.ts` | Test only: workspace store kit; repo, bash, oasis, web, browser tests (no network, no browser) |
-| `src/workers/` | Empty stub for build stream E |
+| `src/workers/manager.ts` | Stream E: `WorkerManager`: task state machine, worktree per task, 3-slot scheduler, checks with retries, PR open/update, approvals, handoff |
+| `src/workers/handlers.ts` | `createWorkerHandlers`: `approval.allow/deny`, `task.note/retry/stop`, `pr.request_changes` |
+| `src/workers/claude.ts` `codex.ts` `antigravity.ts` | Vendor adapters and line mappers (Claude stream-json + sandbox settings; Codex exec + rollout limits; `agy acp` + `/usage` quota) |
+| `src/workers/streamAdapter.ts` `process.ts` `channel.ts` `util.ts` `types.ts` | Shared adapter base, injectable process runner, event queue, raw log (redacted), types |
+| `src/workers/scheduler.ts` `worktree.ts` | Slot and plan-limit picking (`LimitBook`); worktree and commit helpers |
+| `src/workers/index.ts` | Re-exports of the stream |
+| `src/workers/*.test.ts`, `fakeAcpAgent.mjs` | Golden, mapper, adapter, scheduler and manager tests; fake `agy acp` server |
