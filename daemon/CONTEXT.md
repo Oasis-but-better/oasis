@@ -29,4 +29,13 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/server/pairing.ts` | 6-digit pair codes (in store, hashed, 5 min, one use), token issue/hash, `listDevices`, `revokeDevice` (for the CLI) |
 | `src/server/snapshot.ts` | `buildSnapshot` from store state tables; `MachineInfo`, default settings and usage |
 | `src/server/server.test.ts` | Real-socket tests on an ephemeral port |
-| `src/cli/` `agent/` `tools/` `workers/` `workspace/` `github/` `dictation/` | Empty stubs, one per build stream (A, C, D, E, F, G) |
+| `src/cli/main.ts` | Stream A: `oasis` bin (`runCli`, arg parsing, real terminal context). `usage` and `browser` are stubs |
+| `src/cli/paths.ts`, `context.ts`, `runner.ts` | Paths rooted at `OASIS_HOME` (data) and `OASIS_USER_HOME` (`~`); `CliContext` and `Io`; `Runner` for every external program |
+| `src/cli/checks.ts`, `keychain.ts`, `onboarding.ts` | Setup: tool checks, Keychain keys via `security -i` (never printed), the 5-step terminal onboarding |
+| `src/cli/daemonctl.ts` | `runDaemon` (store + `createServer`), start (detached or via launchd), stop, restart, status |
+| `src/cli/launchd.ts` | LaunchAgent plist writer, `autostartOn` / `autostartOff` |
+| `src/cli/slots.ts`, `update.ts` | Two-slot layout (`app/slots/a|b`, `current` symlink, `state.json`); `oasis update` stage, verify, swap, rollback |
+| `src/cli/logs.ts`, `pair.ts` | `oasis logs` JSONL from the events table; `oasis pair` code, `--list`, `--revoke` |
+| `src/cli/cli.test.ts` | CLI tests with a fake Runner and temp dirs only |
+| `../install.sh` | From a clone: check Node, `npm ci`, build, write the `~/.local/bin/oasis` shim |
+| `src/agent/` `tools/` `workers/` `workspace/` `github/` `dictation/` | Empty stubs, one per build stream (C, D, E, F, G) |
