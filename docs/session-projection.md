@@ -35,7 +35,7 @@ How the session log on mac-mini becomes what the app shows. These rules were wri
 
 ```
 compacted   reason: idle | size | manual, idle_minutes, tokens_before, tokens_after, summary (Markdown)
-context     tasks, prs, plan (id, version), plan_limits, pending (asks, approvals, memory proposals)
+context     tasks, prs, plan (id, version), plan_limits, pending (asks, approvals, memory proposals), pushback (gentle | balanced | firm; the level the request's system prompt used)
 error       code, resets_at, message
 ```
 

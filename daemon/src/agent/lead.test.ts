@@ -4,11 +4,13 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall, type Context, type FauxProviderHandle } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentLogEvent } from "../contract/index.ts";
+import { createBus } from "../core/bus.ts";
 import { fixedClock } from "../core/clock.ts";
 import type { LeadTool } from "../core/index.ts";
 import { Store } from "../store/index.ts";
 import { createFakeProvider } from "../testing/index.ts";
 import { LeadAgent, type LeadDeps } from "./lead.ts";
+import { PUSHBACK_RULES } from "./prompt.ts";
 import { INTERRUPTED_TEXT, WAITING_TEXT } from "./request.ts";
 
 const WS = "w1";
@@ -345,6 +347,107 @@ describe("failures", () => {
     await agent.notify(WS);
     expect(delays).toEqual([]);
     expect(types()).toContain("error");
+  });
+});
+
+describe("review fixes", () => {
+  it("recover: a paused turn answered but never resumed starts a turn", async () => {
+    const first = setup();
+    fake.setResponses([reply(fauxToolCall("oasis_ask_user", { id: "ask1" }, { id: "c1" }))]);
+    say("start");
+    await first.notify(WS);
+    // The daemon logged the answer's result, then crashed before the next turn started.
+    store.appendEvent(S, { type: "user_answer", ask: "ask1", source: "ios", text: "blue" } as never);
+    store.appendEvent(S, { type: "tool_result", call: "c1", ok: true, bytes: 4, preview: "blue" });
+    const second = setup();
+    fake.setResponses([reply(fauxText("resumed"))]);
+    expect(await second.recover({ resume: false })).toEqual([]);
+    expect(types().filter((t) => t === "turn_started")).toHaveLength(1);
+    await second.recover({ resume: true });
+    await second.whenIdle(WS);
+    expect(types().filter((t) => t === "turn_started")).toHaveLength(2);
+    expect(log().some((e) => e.type === "assistant_text" && e.text === "resumed")).toBe(true);
+  });
+
+  it("quota error stops at once with resets_at", async () => {
+    const delays: number[] = [];
+    const agent = setup({ retry: { sleep: async (ms) => void delays.push(ms) } });
+    fake.setResponses([
+      fauxAssistantMessage([], { stopReason: "error", errorMessage: "429 insufficient_quota: quota exceeded, resets at 2026-11-22T00:00:00Z" }),
+      reply(fauxText("never")),
+    ]);
+    say("hi");
+    await agent.notify(WS);
+    expect(delays).toEqual([]);
+    expect(log().find((e) => e.type === "error")).toMatchObject({
+      code: "quota_exceeded", resets_at: "2026-11-22T00:00:00.000Z", message: expect.stringContaining("quota exceeded"),
+    });
+  });
+
+  it("rate limit that outlasts the retries carries resets_at from retry-after", async () => {
+    const agent = setup();
+    const bad = () => fauxAssistantMessage([], { stopReason: "error", errorMessage: "429 rate limit, retry-after: 30" });
+    fake.setResponses([bad(), bad(), bad()]);
+    say("hi");
+    await agent.notify(WS);
+    expect(log().find((e) => e.type === "error")).toMatchObject({
+      code: "rate_limited", resets_at: new Date(clock.now().getTime() + 30_000).toISOString(),
+    });
+  });
+
+  it("prices by request start, not completion", async () => {
+    clock = fixedClock("2026-11-23T03:59:00.000Z"); // Monday, peak until 04:00
+    setup(); // creates `fake`
+    const ds = { ...fake.getModel(), provider: "deepseek", cost: { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 } };
+    const priced = new LeadAgent({
+      store, clock, model: ds, tools: [],
+      streamFn: (_m, c, o) => {
+        clock.advance(2 * 60 * 1000); // the call ends at 04:01, off-peak
+        return fake.provider.streamSimple(fake.getModel(), c, o);
+      },
+    });
+    agents.push(priced);
+    fake.setResponses([reply(fauxText("hi"))]);
+    say("hi");
+    await priced.notify(WS);
+    expect(store.listUsage()[0]!.value).toMatchObject({ peak: true, cost_source: "estimated" });
+  });
+
+  it("pushback comes from the logged context line", async () => {
+    let level: "firm" | "gentle" = "firm";
+    const agent = setup({ pushback: () => level });
+    fake.setResponses([reply(fauxText("one")), reply(fauxText("SUM"))]);
+    say("a");
+    await agent.notify(WS);
+    expect(log().find((e) => e.type === "context")).toMatchObject({ pushback: "firm" });
+    expect(JSON.stringify(seen[0]!.messages[0])).toContain(PUSHBACK_RULES.firm);
+    for (let i = 0; i < 3; i++) {
+      say(`more ${i}`);
+      store.appendEvent(S, { type: "assistant_text", text: `r${i}` });
+    }
+    level = "gentle"; // changed live: the rebuilt prefix must still say firm
+    await agent.compact(WS);
+    const sys = JSON.stringify(seen.at(-1)!.messages[0]);
+    expect(sys).toContain(PUSHBACK_RULES.firm);
+    expect(sys).not.toContain(PUSHBACK_RULES.gentle);
+  });
+
+  it("publishes reply deltas on the bus and stores nothing for them", async () => {
+    const bus = createBus<import("../core/interfaces.ts").BusTopics>();
+    const deltas: { session: string; turn: number; text: string }[] = [];
+    const lines: string[] = [];
+    bus.on("delta", (d) => deltas.push(d));
+    bus.on("event", (e) => lines.push(e.type));
+    const agent = setup({ bus });
+    fake.setResponses([reply(fauxText("Hello streaming world, this is a longer reply."))]);
+    say("hi");
+    await agent.notify(WS);
+    expect(deltas.length).toBeGreaterThan(0);
+    expect(deltas.map((d) => d.text).join("")).toBe("Hello streaming world, this is a longer reply.");
+    const started = log().find((e) => e.type === "turn_started")!;
+    expect(deltas.every((d) => d.session === S && d.turn === started.seq)).toBe(true);
+    expect(types()).toEqual(["user_message", "turn_started", "context", "assistant_text", "turn_ended"]);
+    expect(lines).not.toContain("delta");
   });
 });
 

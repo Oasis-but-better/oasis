@@ -24,6 +24,8 @@ export interface BusTopics extends Record<string, unknown> {
   state: Pick<StateFrame, "entity" | "id" | "value">;
   /** A worker's events, already mapped by its adapter. */
   worker: { task: number; event: WorkerEvent };
+  /** Streamed text of the lead's reply. Ephemeral: never stored. The server sends it as a `delta` frame. */
+  delta: { session: SessionId; turn: number; text: string };
 }
 
 // ---- Workers (stream E) ----

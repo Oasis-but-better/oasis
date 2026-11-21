@@ -69,6 +69,7 @@ const agentBodies: Record<(typeof AGENT_EVENT_TYPES)[number], V> = {
     plan: opt(nullable(shape({ id: str, version: num }))),
     plan_limits: arr(shape({ provider, used: opt(num), resets_at: opt(str) })),
     pending: shape({ asks: arr(str), approvals: arr(str), memory: arr(str) }),
+    pushback: opt(oneOf("gentle", "balanced", "firm")),
   }),
   worker_report: shape({ tasks: arr(num) }),
   error: shape({ code: str, resets_at: opt(str), message: opt(str) }),
