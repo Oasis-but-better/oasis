@@ -23,7 +23,9 @@ The messages between the app and a daemon. One WebSocket per Mac, at its Tailsca
 | `ack` | `{id, ok, error}` for a command |
 | `dictation` | `{id, draft│final, text}` |
 
-State is held as entities, not rebuilt from events, because the app holds it that way. The inbox is derived in the app from this state, as it is today.
+State is held as entities, not rebuilt from events, because the app holds it that way. Entity fields follow the app's model types in `ios/Sources/Model.swift`; the TypeScript types in `daemon/src/contract/entities.ts` are the source both sides follow.
+
+Provider ids on the wire: `claude-code`, `codex`, `antigravity` for worker CLIs, and the pi-ai provider id (for example `deepseek`) for the lead. The app maps them to its `Provider` values. The inbox is derived in the app from this state, as it is today.
 
 ## Commands from the app
 
@@ -59,7 +61,7 @@ Every command is `{"type":"command","id":"<uuid from the phone>","cmd":"…","ar
 
 ## Pairing
 
-- First Mac: `oasis pair` shows a 6-digit code in the terminal. The user types it in the app. The app sends `{"type":"pair","code":"…","device":"…"}` and gets a token.
+- First Mac: `oasis pair` shows a 6-digit code in the terminal. The user types it in the app. The app sends `{"type":"pair","code":"…","device":"…"}`. The daemon answers `{"type":"paired","token":"…","machine":{"id":"mac-mini","model":"Mac mini","version":"0.1.0"}}`, or `{"type":"error","code":"bad_code"}`. Then the app sends `hello` with the token.
 - Each further Mac: the app lists daemons found on the tailnet. Both screens show a code, and the user taps "The codes match".
 - Tokens are stored hashed in the daemon's database. `oasis pair --list` and `--revoke` manage them on the Mac.
 - Revoking in the app removes the token, cache and that Mac's workspaces from the phone, and tells the daemon to drop the token if it can reach it.

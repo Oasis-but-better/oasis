@@ -1,0 +1,28 @@
+# CONTEXT.md — daemon
+
+Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scripts/verify.sh --fast|--full` from the repo root.
+
+| Path | What |
+|---|---|
+| `README.md`, `agent-loop.md`, `workers.md`, `build-plan.md` | Specs: brief and decisions, lead agent, workers, build plan |
+| `package.json`, `package-lock.json` | Package `oasis-daemon`, ESM, Node >=25, exact-pinned deps |
+| `tsconfig.json`, `tsconfig.build.json` | Strict typecheck (noEmit); build to `dist/` |
+| `vitest.config.ts` | One fork, no file parallelism, no watch |
+| `src/contract/common.ts` | Shared scalars: billing, providers, phases, task statuses |
+| `src/contract/events.ts` | Every session-log event (agent, worker), `oasis.*` tool inputs, event type lists |
+| `src/contract/entities.ts` | State entities for `snapshot` and `state` frames (provisional shapes) |
+| `src/contract/commands.ts` | Every app command and args; `QUEUEABLE_COMMANDS` |
+| `src/contract/frames.ts` | Client and server WebSocket frames |
+| `src/contract/guards.ts` | Hand-written `parse*` validators returning `Result` |
+| `src/contract/guards.test.ts` | Guards vs `../docs/cadence-agent-session.jsonl`, frames, queue set |
+| `src/store/store.ts` | `Store`: SQLite (`node:sqlite`, WAL), events, entities, commands, tokens, usage, blobs, transactions |
+| `src/store/schema.ts` | Ordered migrations |
+| `src/store/redact.ts` | `redact`, `redactDeep`: secret values and shapes to `[redacted]` |
+| `src/store/*.test.ts` | Store and redact tests (temp dir only) |
+| `src/core/interfaces.ts` | `WorkerAdapter`, `LeadTool`, `CommandHandler` (async `prepare` outside the transaction, sync `apply` inside), `LimitReader`, `Clock`, `Bus` |
+| `src/core/clock.ts`, `bus.ts` | `systemClock`, `fixedClock`; `createBus` |
+| `src/testing/fakeProvider.ts` | pi-ai fake provider replaying recorded responses (wraps pi-ai `fauxProvider`) |
+| `src/testing/fakeWorkerCli.mjs` | Fake vendor CLI replaying an NDJSON file |
+| `src/testing/fixtures/` | One recording each: `lead-turn.json`, `worker-claude.ndjson` |
+| `src/testing/testing.test.ts` | Tests for both fakes |
+| `src/cli/` `server/` `agent/` `tools/` `workers/` `workspace/` `github/` `dictation/` | Empty stubs, one per build stream (A, B, C, D, E, F, G) |

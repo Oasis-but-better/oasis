@@ -6,6 +6,7 @@
 | Rules for agents | `AGENTS.md` (`CLAUDE.md` links to it) |
 | App screens, flows, mock store | `ios/README.md` → `ios/Sources/` (file map there) |
 | Daemon brief and settled decisions | `daemon/README.md` |
+| Daemon code map: contract types, store, interfaces, test fakes, verify | `daemon/CONTEXT.md` |
 | Lead agent loop: tools, prompt, memory, compaction, cost | `daemon/agent-loop.md` |
 | Workers: lifecycle, adapters, checks, approvals, PRs | `daemon/workers.md` |
 | Parallel build plan, milestones, effort | `daemon/build-plan.md` |

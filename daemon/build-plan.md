@@ -59,6 +59,15 @@ Each stream owns its folder under `daemon/src/`. It touches nothing outside it e
 
 M1 is the first moment the whole system runs. It needs only part of five streams, so those streams build their M1 slice first.
 
+## Expect to rework the chat and transcript
+
+The app's agent chat and task transcript were designed on mock data. No real lead or worker session has run against them yet, so they may not match what real sessions look like.
+
+- Stream C records real lead sessions (DeepSeek) to `daemon/src/testing/fixtures/recorded/` as soon as a turn runs.
+- Stream E records real worker sessions from each vendor to the same folder.
+- After M2, replay the recorded sessions in the app and compare them with the mock. Expect changes to the lead chat, the worker card, the task transcript and the ask and approval back-and-forth.
+- Until that review, keep the projection rules in `docs/session-projection.md` open to change. Do not polish those screens before it.
+
 ## Checks still to run during the build
 
 Each belongs to the stream named. None blocks starting.
@@ -73,6 +82,7 @@ Each belongs to the stream named. None blocks starting.
 | `tailscale serve` carrying WebSockets to the iPhone, with its HTTPS certificate | B |
 | Headful Chrome from a launchd agent on a Mac Mini with no monitor | D |
 | DeepSeek's thinking and replay fields through pi-ai | C |
+| Real recorded sessions replayed in the app, chat and transcript reworked to match | C, E, H |
 
 ## How agents work here
 

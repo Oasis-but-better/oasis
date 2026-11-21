@@ -1,0 +1,15 @@
+[
+  {
+    "content": [
+      { "type": "thinking", "text": "Need the journal view first." },
+      { "type": "toolCall", "id": "t1", "name": "Read", "arguments": { "path": "Sources/Journal/JournalEntryView.swift" } }
+    ],
+    "stopReason": "toolUse"
+  },
+  {
+    "content": [
+      { "type": "text", "text": "The view takes an entry and no events yet, so it needs a query by day." }
+    ],
+    "stopReason": "stop"
+  }
+]

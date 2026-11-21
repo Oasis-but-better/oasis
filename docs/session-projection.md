@@ -1,6 +1,6 @@
 # Session projection
 
-How the session log on mac-mini becomes what the app shows. The example log is [cadence-agent-session.jsonl](cadence-agent-session.jsonl): the live part of the Cadence run-through (14:02 to 14:35), 71 events for about 30 visible chat items.
+How the session log on mac-mini becomes what the app shows. These rules were written against mock data and will be revised once real sessions are recorded (see [../daemon/build-plan.md](../daemon/build-plan.md), "Expect to rework the chat and transcript"). The example log is [cadence-agent-session.jsonl](cadence-agent-session.jsonl): the live part of the Cadence run-through (14:02 to 14:35), 71 events for about 30 visible chat items.
 
 ## Two kinds of session
 
@@ -29,6 +29,15 @@ How the session log on mac-mini becomes what the app shows. The example log is [
 | `worker_report` | Nothing | Wakes the agent. The card shows the result |
 | `compacted` | "Compacted after 1 h idle" (or "Compacted at 80% of context") row; opens to the summary as Markdown, capped at 240 pt | Runs when the context passes 80% of its limit, or after 1 hour idle while the cache is still warm, so the summary reuses the cached prefix. Rules in [../daemon/agent-loop.md](../daemon/agent-loop.md). The next message starts on the summary |
 | Day boundary (derived) | Divider from the first message's time: today `2:02 PM`, yesterday `Yesterday 8:47 AM`, within 6 days `Thursday 8:47 AM`, older `3 Nov` | The time matters less as the day ages |
+
+**Fields of two agent events the chat does not show directly:**
+
+```
+compacted   reason: idle | size | manual, idle_minutes, tokens_before, tokens_after, summary (Markdown)
+context     tasks, prs, plan (id, version), plan_limits, pending (asks, approvals, memory proposals)
+```
+
+`context` is appended before each model request; the chat never shows it. `oasis.ask_user` carries `questions` (1 to 3, each with `question`, `options`, optional `multi`); the example log's older single `question` form is read as one question.
 
 **The rule:** a call that only reads collapses into the turn's tools row. A call that changes state (main, a branch, a brief, a provider) gets its own row with the call and its result. A call that needs you takes the composer.
 
