@@ -177,6 +177,7 @@ const commandArgs: Record<Command["cmd"], V> = {
   "settings.update": shape({
     pushback: opt(oneOf("gentle", "balanced", "firm")), agent_provider: opt(str), agent_model: opt(str),
     worker_provider: opt(provider), auto_rebase: opt(bool), max_workers: opt(num),
+    context_limit: opt((v) => v === null || num(v)),
   }),
   "provider.connect": shape({ provider: str }),
   "provider.disconnect": shape({ provider: str }),

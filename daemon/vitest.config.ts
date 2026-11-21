@@ -7,6 +7,6 @@ export default defineConfig({
     maxWorkers: 1,
     fileParallelism: false,
     watch: false,
-    include: ["src/**/*.test.ts"],
+    include: ["src/**/*.test.{ts,tsx}"],
   },
 });

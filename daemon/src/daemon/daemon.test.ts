@@ -221,6 +221,11 @@ describe("contract gaps", () => {
     expect(await client.cmd("workspace.update", { workspace: ws, context_limit: 0 })).toMatchObject({ ok: false });
     expect(await client.cmd("settings.update", { agent_provider: "deepseek", agent_model: "deepseek-flash" })).toMatchObject({ ok: true });
     expect(client.states("setting").at(-1)!.value).toMatchObject({ agent_provider: "deepseek", agent_model: "deepseek-flash" });
+    expect(await client.cmd("settings.update", { context_limit: 800_000 })).toMatchObject({ ok: true });
+    expect(client.states("setting").at(-1)!.value).toMatchObject({ context_limit: 800_000 });
+    expect(await client.cmd("settings.update", { context_limit: 0 })).toMatchObject({ ok: false });
+    expect(await client.cmd("settings.update", { context_limit: null })).toMatchObject({ ok: true });
+    expect(client.states("setting").at(-1)!.value).not.toHaveProperty("context_limit");
   });
 
   it("startDaemon resumes an answered-but-not-resumed pause", async () => {

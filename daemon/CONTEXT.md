@@ -56,6 +56,12 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/cli/slots.ts`, `update.ts` | Two-slot layout (`app/slots/a|b`, `current` symlink, `state.json`); `oasis update` stage, verify, swap, rollback |
 | `src/cli/logs.ts`, `pair.ts` | `oasis logs` JSONL from the events table; `oasis pair` code, `--list`, `--revoke` |
 | `src/cli/cli.test.ts` | CLI tests with a fake Runner and temp dirs only |
+| `src/tui/run.tsx`, `App.tsx` | Ink TUI entry (`oasis` with no args, `oasis setup`): `runTui`, App shell, Home menu, workspace picker |
+| `src/tui/Setup.tsx`, `LeadSetup.tsx`, `leadChoice.ts`, `signin.ts` | 6-step setup; lead provider/model/key-or-OAuth/live check/compaction; `saveLead`, `saveKey`, `liveCheck`; OAuth `signIn` |
+| `src/tui/Settings.tsx`, `Workspaces.tsx`, `TasksLogs.tsx`, `Chat.tsx` | Screens; Chat answers ask/approval/memory/plan cards by keyboard |
+| `src/tui/client.ts`, `localPair.ts`, `chatView.ts`, `format.ts`, `admin.ts` | WebSocket client + frame reducer, auto-pair (`~/.oasis/tui-token`, 0600), chat view model, text formatters, device rows |
+| `src/tui/registry.ts`, `services.ts`, `ui.tsx` | Provider/model rows, filter, compaction default; injected Services; TextField/Pick widgets |
+| `src/tui/*.test.ts(x)` | Fake registry, no network, no real Keychain (`ink-testing-library`) |
 | `../install.sh` | From a clone: check Node, `npm ci`, build, write the `~/.local/bin/oasis` shim |
 | `src/dictation/pool.ts` | Stream G: `KeyPool` (round-robin Groq keys, 429 cool-down from `retryAfterSeconds`), `GroqError`; port of `groq-voice/src/pool.js` |
 | `src/dictation/session.ts` | Stream G: `DictationSession` (PCM in, `draft` about every 1.5 s on latest 10 s, `final` on stop, `error` frame on failure, self-stop at 2:00, Groq Whisper with vocabulary prompt); injectable fetch and clock |
@@ -82,4 +88,5 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/daemon/daemon.ts` | Composition root `startDaemon(opts)`: store, Bus (each log line once), workspace/GitHub/worker managers, lead per `agent_provider`, lead tools, every handler, reader, dictation host, server; wakes the lead from Bus events; recovery on start |
 | `src/daemon/handlers.ts` | `chat.send`, `ask.answer`, `plan.start`, `session.compact`, `settings.update`, `apikey.set/remove`; `provider.*` stubs (ack error); `forwardEvents` (log lines onto the Bus, `workspace.create` ack `{workspace}`); `createReader` for `pr.diff`, `task.transcript`, `evidence.get` |
 | `src/daemon/keys.ts`, `provider.ts`, `usage.ts` | `KeySource` (Keychain, in-memory for tests); lead model per provider (pi-ai catalog); snapshot `usage` from usage rows |
+| `src/daemon/credentials.ts`, `credentials.test.ts` | pi-ai `CredentialStore` over the Keychain: raw key as api_key, OAuth JSON chunked under `<provider>.oauth.<i>` with an `oasis-oauth:<n>` marker; `apiKeyOnly` hides the marker from `getApiKey` |
 | `src/daemon/daemon.test.ts` | End to end over a real socket: pair, hello, workspace, chat deltas, plan, fake worker |

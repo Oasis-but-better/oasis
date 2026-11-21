@@ -202,6 +202,12 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
         if (args.agent_model === "") delete next.agent_model;
         else next.agent_model = args.agent_model;
       }
+      if (args.context_limit !== undefined) {
+        const n = args.context_limit;
+        if (n === null) delete next.context_limit;
+        else if (!Number.isInteger(n) || n < 1) throw new Error("context_limit must be a whole number of tokens, 1 or more");
+        else next.context_limit = n;
+      }
       if (args.worker_provider !== undefined) next.worker_provider = args.worker_provider;
       if (args.auto_rebase !== undefined) next.auto_rebase = args.auto_rebase;
       if (args.max_workers !== undefined) {

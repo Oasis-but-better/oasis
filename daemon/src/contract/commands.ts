@@ -74,6 +74,8 @@ export type Command =
         agent_provider?: string;
         agent_model?: string;
         worker_provider?: WorkerProvider;
+        /** The lead's default context limit in tokens; null clears it (full model window). */
+        context_limit?: number | null;
         auto_rebase?: boolean;
         /** Per Mac, default 3. */
         max_workers?: number;

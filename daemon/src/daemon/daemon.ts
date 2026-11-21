@@ -20,6 +20,7 @@ import {
 import { WorkspaceManager, createWorkspaceHandlers } from "../workspace/index.ts";
 import { SETTINGS_ID } from "../github/handlers.ts";
 import { createLeadHandlers, createReader, createUnimplemented, dedupEvents, forwardEvents, planKey } from "./handlers.ts";
+import { apiKeyOnly, keychainCredentialStore } from "./credentials.ts";
 import type { KeySource } from "./keys.ts";
 import { piAiProviders, type ProviderResolver } from "./provider.ts";
 import { usageSummary } from "./usage.ts";
@@ -106,8 +107,10 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   const closers: (() => Promise<unknown>)[] = [];
 
   try {
-    for (const a of KEY_ACCOUNTS) {
-      const k = await opts.keys.get(a);
+    // The chosen lead provider's key is cached too (redaction); an OAuth sign-in is not a raw key.
+    const chosen = store.get<Partial<Settings>>("settings", SETTINGS_ID)?.agent_provider;
+    for (const a of new Set<string>([...KEY_ACCOUNTS, ...(chosen ? [chosen] : [])])) {
+      const k = apiKeyOnly(await opts.keys.get(a));
       if (k) keyCache.set(a, k);
     }
 
@@ -135,7 +138,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
 
     // ---- Command handlers ----
     const leads = new Map<string, LeadAgent>();
-    const providers = opts.providers ?? piAiProviders();
+    const providers = opts.providers ?? piAiProviders(keychainCredentialStore(opts.keys));
     let leadTools: ReturnType<typeof createLeadTools>;
     const balance = opts.balanceFetch
       ? new BalancePoller({ fetch: opts.balanceFetch, getKey: () => keyCache.get("deepseek"), store, clock })
@@ -152,7 +155,10 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         const p = providers(ws.agent_provider, model);
         l = new LeadAgent({
           store, clock, bus, model: p.model, streamFn: p.streamFn, tools: leadTools.tools,
-          getApiKey: (provider) => opts.keys.get(provider),
+          // A raw key wins; with an OAuth sign-in stored there is none and pi-ai uses the stored credential.
+          getApiKey: async (provider) => apiKeyOnly(await opts.keys.get(provider)),
+          // The workspace's own limit, else the settings' limit (`oasis` terminal setup).
+          contextLimit: (w) => store.get<Workspace>("workspaces", w)?.context_limit ?? store.get<Partial<Settings>>("settings", SETTINGS_ID)?.context_limit,
           ...(opts.retry ? { retry: opts.retry } : {}),
           ...(balance ? { balance } : {}),
         });

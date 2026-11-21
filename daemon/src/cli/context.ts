@@ -25,5 +25,7 @@ export interface CliContext {
   version: string;
   sleep: (ms: number) => Promise<void>;
   /** Start a detached process that outlives the CLI; its output goes to `logFile`. Returns the pid. */
+  /** The terminal UI (`oasis` with no arguments, `oasis setup`). Set only on a real terminal; resolves with the exit code. */
+  tui?: (screen?: "setup") => Promise<number>;
   spawnDetached: (cmd: string, args: string[], logFile: string, env: NodeJS.ProcessEnv) => number;
 }

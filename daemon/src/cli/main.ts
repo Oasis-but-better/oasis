@@ -19,8 +19,9 @@ import { updateDaemon } from "./update.ts";
 
 export const HELP = `oasis: the Oasis daemon
 
-  oasis                      set up (first run) or show status
-  oasis setup                run the terminal setup again
+  oasis                      terminal UI: setup on a new Mac, then chat, workspaces, tasks, settings, logs
+                             (without a terminal: set up or show status)
+  oasis setup                run the setup again
   oasis start [--foreground] start the daemon (detached by default)
   oasis stop | restart | status
   oasis logs [--session <id>] [--follow] [-n <lines>]   session log as JSONL
@@ -75,10 +76,12 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
 
   switch (cmd) {
     case undefined:
+      if (ctx.tui) return ctx.tui();
       if (!isSetUp(ctx)) return (await runOnboarding(ctx)) ? 0 : 1;
       for (const l of statusLines(ctx)) io.say(l);
       return 0;
     case "setup":
+      if (ctx.tui) return ctx.tui("setup");
       return (await runOnboarding(ctx)) ? 0 : 1;
     case "start":
       if (args.flags.has("--foreground")) {
@@ -171,9 +174,10 @@ function terminalIo(): Io {
 }
 
 export function realContext(): CliContext {
+  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const entry = realpathSync(fileURLToPath(import.meta.url));
   const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
-  return {
+  const ctx: CliContext = {
     paths: resolvePaths(process.env),
     runner: realRunner,
     io: terminalIo(),
@@ -192,6 +196,9 @@ export function realContext(): CliContext {
       return child.pid ?? 0;
     },
   };
+  // Ink and React load only when the terminal UI opens.
+  if (interactive) ctx.tui = async (screen) => (await import("../tui/run.tsx")).runTui(ctx, screen);
+  return ctx;
 }
 
 const invoked = process.argv[1] !== undefined && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url;

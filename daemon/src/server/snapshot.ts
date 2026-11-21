@@ -16,7 +16,7 @@ export interface MachineInfo {
 export const DEFAULT_SETTINGS: Settings = {
   pushback: "balanced",
   agent_provider: "deepseek",
-  worker_provider: "claude-code",
+  worker_provider: "antigravity",
   auto_rebase: true,
   max_workers: 3,
 };
