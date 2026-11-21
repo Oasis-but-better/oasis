@@ -1,6 +1,6 @@
 # Protocol
 
-The messages between the app and a daemon. One WebSocket per Mac, at its Tailscale MagicDNS name, JSON text frames. Dictation audio uses binary frames.
+The messages between the app and a daemon. One WebSocket per Mac, at `wss://<MagicDNS name>/` (root path), JSON text frames. Dictation audio uses binary frames.
 
 ## Connect
 
@@ -19,11 +19,13 @@ The messages between the app and a daemon. One WebSocket per Mac, at its Tailsca
 |---|---|
 | `snapshot` | `machine`, `workspaces` (repos, checks, memory, providers, archived, pending ask), `tasks`, `prs` (files, state; diffs only on request), `plans` (every version), `plan_limits` (with read time), `usage` (agent spend), `settings` |
 | `event` | One session-log line, exactly as stored (`seq`, `ts`, `session`, `type`, …) |
-| `state` | `{entity, id, value}`: an upsert of one workspace, task, PR, plan, plan limit or setting. `value: null` removes it |
-| `ack` | `{id, ok, error}` for a command |
+| `state` | `{entity, id, value}`: an upsert of one workspace, task, PR, plan, plan limit or setting. `value: null` removes it. Each plan version is its own entity, id `<plan id>:<version>` |
+| `ack` | `{id, ok, error, result}` for a command. `result` is command-specific: `workspace.create` returns `{workspace}` (the new id, a slug of the name) |
 | `dictation` | `{id, draft│final, text}` |
 
 State is held as entities, not rebuilt from events, because the app holds it that way. Entity fields follow the app's model types in `ios/Sources/Model.swift`; the TypeScript types in `daemon/src/contract/entities.ts` are the source both sides follow.
+
+Ids are unique within one Mac only. The app keys every entity by the machine id plus the entity id.
 
 Provider ids on the wire: `claude-code`, `codex`, `antigravity` for worker CLIs, and the pi-ai provider id (for example `deepseek`) for the lead. The app maps them to its `Provider` values. The inbox is derived in the app from this state, as it is today.
 
@@ -34,8 +36,8 @@ Every command is `{"type":"command","id":"<uuid from the phone>","cmd":"…","ar
 | Command | Queues while away | Args |
 |---|---|---|
 | `chat.send` | Yes | `workspace`, `text`, `attachments` |
-| `ask.answer` | Yes | `workspace`, `call`, `answers` (or `skipped`) |
-| `approval.allow`, `approval.deny` | Yes | `task`, `call`, `note` (deny) |
+| `ask.answer` | Yes | `workspace`, `call` (the ask's `input.id`, as in `user_answer.ask`), `answers` (or `skipped`) |
+| `approval.allow`, `approval.deny` | Yes | `task`, `call` (the approval's `input.id`), `note` (deny) |
 | `task.note` | Yes | `task`, `text` |
 | `pr.request_changes` | Yes | `pr`, `note`, `line_comments`, `provider` (a different one is a handoff) |
 | `plan.start` | No | `plan`, `version` |

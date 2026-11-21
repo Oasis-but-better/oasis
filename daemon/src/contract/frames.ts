@@ -64,6 +64,8 @@ export interface AckFrame {
   id: string;
   ok: boolean;
   error?: string;
+  /** Command-specific reply, e.g. `{workspace: "<id>"}` for workspace.create. */
+  result?: Record<string, unknown>;
 }
 
 export type DictationFrame =

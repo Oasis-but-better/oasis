@@ -8,6 +8,8 @@ export interface Machine {
   name: string;
   /** Tailscale MagicDNS name. */
   host?: string;
+  /** Hardware model, e.g. "Mac mini". */
+  model?: string;
   version: string;
 }
 
