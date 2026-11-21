@@ -37,12 +37,14 @@ async function createWorktreeNow(i: {
   title: string;
   /** The repo's default branch name; looked up when absent. */
   defaultBranch?: string;
+  /** Branch name to use. Default `task/<n>-<slug>`. */
+  branch?: string;
 }): Promise<Worktree> {
   const path = worktreePath(i.workspaceFolder, i.task);
   const base = i.defaultBranch ?? (await defaultBranch(i.repoPath));
   const existing = (await listWorktrees(i.repoPath)).find((w) => w.path === path || w.path.endsWith(`/.worktrees/task-${i.task}`));
   if (existing && existsSync(existing.path)) return { path: existing.path, branch: existing.branch ?? `task/${i.task}-${taskSlug(i.title)}`, base };
-  const branch = `task/${i.task}-${taskSlug(i.title)}`;
+  const branch = i.branch ?? `task/${i.task}-${taskSlug(i.title)}`;
   let from = base;
   if (await hasRemote(i.repoPath)) {
     await git(i.repoPath, "fetch", "origin").catch(() => undefined);
