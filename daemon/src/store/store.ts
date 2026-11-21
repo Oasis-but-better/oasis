@@ -52,6 +52,8 @@ export interface Tx {
   remove(table: EntityTable, id: string): void;
   get<T = unknown>(table: EntityTable, id: string): T | undefined;
   readEvents(session: SessionId, afterSeq?: number, limit?: number): LogEvent[];
+  /** Run fn once the outermost transaction commits. Never on rollback. A throw in fn is logged, not rethrown. */
+  afterCommit(fn: () => void): void;
 }
 
 export class Store implements Tx {
@@ -60,6 +62,7 @@ export class Store implements Tx {
   private readonly clock: Clock;
   private readonly knownSecrets: () => readonly string[];
   private depth = 0;
+  private afterQueue: (() => void)[] = [];
 
   constructor(opts: StoreOptions = {}) {
     this.dataDir = opts.dataDir ?? defaultDataDir();
@@ -101,15 +104,37 @@ export class Store implements Tx {
     if (this.depth > 0) return fn(this);
     this.db.exec("BEGIN IMMEDIATE");
     this.depth++;
+    let out: T;
     try {
-      const out = fn(this);
+      out = fn(this);
       this.db.exec("COMMIT");
-      return out;
     } catch (e) {
+      this.afterQueue = [];
       this.db.exec("ROLLBACK");
       throw e;
     } finally {
       this.depth--;
+    }
+    const queue = this.afterQueue;
+    this.afterQueue = [];
+    for (const f of queue) {
+      try {
+        f();
+      } catch (err) {
+        console.error("afterCommit hook failed:", err);
+      }
+    }
+    return out;
+  }
+
+  afterCommit(fn: () => void): void {
+    if (this.depth > 0) this.afterQueue.push(fn);
+    else {
+      try {
+        fn();
+      } catch (err) {
+        console.error("afterCommit hook failed:", err);
+      }
     }
   }
 

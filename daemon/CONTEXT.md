@@ -29,4 +29,14 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/server/pairing.ts` | 6-digit pair codes (in store, hashed, 5 min, one use), token issue/hash, `listDevices`, `revokeDevice` (for the CLI) |
 | `src/server/snapshot.ts` | `buildSnapshot` from store state tables; `MachineInfo`, default settings and usage |
 | `src/server/server.test.ts` | Real-socket tests on an ephemeral port |
-| `src/cli/` `agent/` `tools/` `workers/` `workspace/` `github/` `dictation/` | Empty stubs, one per build stream (A, C, D, E, F, G) |
+| `src/github/exec.ts` | `Runner` (injectable `gh`/`git` process runner), `execRunner`, `CommandError` |
+| `src/github/git.ts` | Local git helpers: origin slug, default branch, worktrees, unpushed-work check |
+| `src/github/gh.ts` | `GitHub` over `gh`: clone, create (private), PR open/update/merge/close/list/diff, repo default merge method; `parseDiff` |
+| `src/github/rebase.ts` | `autoRebase`: rebase open task branches in their worktrees after a merge |
+| `src/github/handlers.ts` | `createPrHandlers`: `pr.merge`, `pr.close`, `pr.diff`; `SETTINGS_ID` |
+| `src/github/testkit.ts` | Test only: bare remote, fake `gh`, store harness, `exec` (prepare then apply) |
+| `src/github/github.test.ts` | Stream F tests for the GitHub layer and PR handlers |
+| `src/workspace/manager.ts` | `WorkspaceManager`: folders under the root, clone, create, inspect folder, unpushed-work check |
+| `src/workspace/handlers.ts` | `createWorkspaceHandlers`: `workspace.create/update/archive/restore/delete`, `repo.add/remove`; `WorkerControl` hook |
+| `src/workspace/workspace.test.ts` | Stream F tests for workspace handlers (real temp git repos) |
+| `src/cli/` `agent/` `tools/` `workers/` `dictation/` | Empty stubs, one per build stream (A, C, D, E, G) |

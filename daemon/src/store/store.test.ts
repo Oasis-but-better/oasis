@@ -130,3 +130,49 @@ describe("entities, tokens, blobs", () => {
     expect(store.getBlob(id)?.toString()).toBe(`out ${REDACTED} end`);
   });
 });
+
+describe("afterCommit", () => {
+  it("runs after commit, in order, and never on rollback", () => {
+    const seen: string[] = [];
+    store.runCommand("ac-1", (tx) => {
+      tx.afterCommit(() => seen.push("a"));
+      tx.afterCommit(() => seen.push("b"));
+      expect(seen).toEqual([]);
+    });
+    expect(seen).toEqual(["a", "b"]);
+    expect(() =>
+      store.transaction((tx) => {
+        tx.afterCommit(() => seen.push("never"));
+        throw new Error("boom");
+      }),
+    ).toThrow("boom");
+    store.transaction(() => undefined);
+    expect(seen).toEqual(["a", "b"]);
+  });
+
+  it("logs a failing hook, still commits, and runs later hooks", () => {
+    const seen: string[] = [];
+    const orig = console.error;
+    console.error = () => undefined;
+    try {
+      store.transaction((tx) => {
+        tx.upsert("tasks", "9", { id: 9 }, "a");
+        tx.afterCommit(() => { throw new Error("hook"); });
+        tx.afterCommit(() => seen.push("ok"));
+      });
+    } finally {
+      console.error = orig;
+    }
+    expect(seen).toEqual(["ok"]);
+    expect(store.get("tasks", "9")).toEqual({ id: 9 });
+  });
+
+  it("outside a transaction runs at once; a duplicate command queues nothing", () => {
+    const seen: string[] = [];
+    store.afterCommit(() => seen.push("now"));
+    expect(seen).toEqual(["now"]);
+    store.runCommand("dup", () => 1);
+    store.runCommand("dup", (tx) => { tx.afterCommit(() => seen.push("dup")); return 2; });
+    expect(seen).toEqual(["now"]);
+  });
+});
