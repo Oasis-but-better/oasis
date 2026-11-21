@@ -8,10 +8,12 @@ export interface ProcSpec {
   cmd: string;
   args: string[];
   cwd: string;
-  /** Added to the daemon's own environment. The only way to hand a process a secret. */
+  /** Added to the allowlisted daemon environment (`ENV_ALLOWLIST`). The only way to hand a process a secret. */
   env?: Record<string, string>;
   /** "ignore" closes stdin at once (Codex waits forever otherwise). Default "ignore". */
   stdin?: "ignore" | "pipe";
+  /** Wait this long after SIGTERM before SIGKILL on the process group. Default 5 s. */
+  killGraceMs?: number;
 }
 
 export interface ProcExit {
@@ -32,12 +34,53 @@ export interface Proc {
 
 export type ProcessRunner = (spec: ProcSpec) => Proc;
 
+/** The only daemon variables a child inherits. Everything else comes through `spec.env`. */
+export const ENV_ALLOWLIST = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "SHELL", "TERM"] as const;
+
+export function buildEnv(extra?: Record<string, string>, source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const k of ENV_ALLOWLIST) {
+    const v = source[k];
+    if (v !== undefined) env[k] = v;
+  }
+  return { ...env, ...extra };
+}
+
+/** Grace between SIGTERM and SIGKILL for a process group. */
+export const KILL_GRACE_MS = 5000;
+
+const live = new Set<number>();
+let exitHook = false;
+
+function killGroup(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    /* already gone */
+  }
+}
+
+/** On daemon exit, no worker or grandchild stays behind. */
+function installExitHook(): void {
+  if (exitHook) return;
+  exitHook = true;
+  process.on("exit", () => {
+    for (const pid of live) killGroup(pid, "SIGKILL");
+  });
+}
+
 export const spawnRunner: ProcessRunner = (spec) => {
   const child = spawn(spec.cmd, spec.args, {
     cwd: spec.cwd,
-    env: { ...process.env, ...spec.env },
+    env: buildEnv(spec.env),
     stdio: [spec.stdin === "pipe" ? "pipe" : "ignore", "pipe", "pipe"],
+    detached: true,
   });
+  const pid = child.pid;
+  if (pid !== undefined) {
+    live.add(pid);
+    installExitHook();
+  }
   let err = "";
   child.stderr?.on("data", (d: Buffer) => {
     err = (err + d.toString()).slice(-16_000);
@@ -47,14 +90,26 @@ export const spawnRunner: ProcessRunner = (spec) => {
       err += String(e);
       resolve({ code: 127, signal: null });
     });
-    child.on("close", (code, signal) => resolve({ code, signal }));
+    child.on("close", (code, signal) => {
+      if (pid !== undefined) {
+        live.delete(pid);
+        killGroup(pid, "SIGKILL"); // a crash must not leave grandchildren
+      }
+      resolve({ code, signal });
+    });
   });
   child.stdin?.on("error", () => undefined);
   return {
     lines: createInterface({ input: child.stdout as NodeJS.ReadableStream, crlfDelay: Infinity }),
     stderr: () => err,
     write: (line) => void child.stdin?.write(line.endsWith("\n") ? line : line + "\n"),
-    kill: () => void child.kill("SIGTERM"),
+    kill: () => {
+      if (pid === undefined) return;
+      killGroup(pid, "SIGTERM");
+      const t = setTimeout(() => killGroup(pid, "SIGKILL"), spec.killGraceMs ?? KILL_GRACE_MS);
+      t.unref();
+      void exited.then(() => clearTimeout(t));
+    },
     exited,
   };
 };

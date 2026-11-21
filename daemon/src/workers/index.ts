@@ -12,3 +12,4 @@ export * from "./scheduler.ts";
 export * from "./worktree.ts";
 export * from "./manager.ts";
 export * from "./handlers.ts";
+export * from "./service.ts";

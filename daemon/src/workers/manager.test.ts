@@ -1,6 +1,6 @@
 // The task state machine, with scripted adapters, real temp git repos and the fake `gh`.
 
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PlanLimit, PullRequest, Task, TaskStatus, Workspace, WorkerEvent, WorkerProvider } from "../contract/index.ts";
@@ -8,6 +8,9 @@ import type { WorkerStartSpec } from "../core/index.ts";
 import { GitHub } from "../github/gh.ts";
 import { SETTINGS_ID } from "../github/handlers.ts";
 import { commitFile, exec, fakeGh, harness, makeRemote, sh, tmp, type FakeGh, type Harness } from "../github/testkit.ts";
+import { fixedClock } from "../core/index.ts";
+import { createLeadTools } from "../tools/index.ts";
+import { createWorkerService } from "./service.ts";
 import { Channel } from "./channel.ts";
 import { createWorkerHandlers } from "./handlers.ts";
 import { WorkerManager } from "./manager.ts";
@@ -435,5 +438,141 @@ describe("review, handoff, stop", () => {
     m.recover();
     expect(task(7).status.kind).toBe("stuck");
     expect(task(8).status.kind).toBe("stuck");
+  });
+});
+
+describe("worker service through the lead's tools", () => {
+  const plan = (started: boolean) =>
+    h.store.upsert("plans", "p1", { id: "p1", workspace: "pebble", version: 1, started, tasks: [{ title: "Add a file", repo: "you/pebble-api", criteria: ["a.txt exists"] }] }, "pebble");
+  const lead = () => {
+    const svc = createWorkerService({ manager: m, store: h.store });
+    const { tools } = createLeadTools({ workers: svc, handlers: [], bus: h.bus });
+    const by = Object.fromEntries(tools.map((t) => [t.name, t]));
+    const ctx = { workspace: "pebble", session: "agent:pebble" as const, call: "c1", store: h.store, clock: fixedClock() };
+    return { svc, by, ctx };
+  };
+  const startArgs = { task: 1, title: "Add a file", repo: "you/pebble-api", branch: "task/lead-chosen", provider: "claude-code" };
+
+  it("oasis.start_worker refuses without a started plan, then starts the worker on the lead's branch", async () => {
+    const { by, ctx } = lead();
+    plan(false);
+    const no = await by["oasis.start_worker"]?.run(startArgs, ctx);
+    expect(no).toMatchObject({ ok: false });
+    expect(no?.preview).toMatch(/no started plan/);
+    plan(true);
+    claude.scripts.push({ effect: edit("a.txt") });
+    const r = await by["oasis.start_worker"]?.run(startArgs, ctx);
+    expect(r?.ok).toBe(true);
+    await m.idle();
+    expect(task().branch).toBe("task/lead-chosen");
+    expect(task().criteria).toEqual([{ text: "a.txt exists", done: false }]);
+    expect(claude.calls[0]?.text).toContain("- a.txt exists");
+    expect(task().status.kind).toBe("prReady");
+    expect((await by["oasis.start_worker"]?.run(startArgs, ctx))?.preview).toMatch(/already exists/);
+    expect((await by["oasis.start_worker"]?.run({ ...startArgs, task: 2, repo: "x/none" }, ctx))?.ok).toBe(false);
+  });
+
+  it("list, read, check, message, evidence and stop answer for the workspace's tasks only", async () => {
+    const { svc } = lead();
+    plan(true);
+    claude.scripts.push({ effect: edit("a.txt"), events: [toolCall(), { type: "message", role: "assistant", text: "Added it." }] });
+    expect((await svc.start("pebble", startArgs as never)).ok).toBe(true);
+    await m.idle();
+    expect((await svc.listTasks("pebble")).text).toBe("1 | Add a file | prReady (PR 1)");
+    expect((await svc.listTasks("other")).text).toBe("No tasks yet");
+    const read = await svc.readTask("pebble", 1);
+    expect(read.text).toContain("Status: prReady (PR 1)");
+    expect(read.text).toContain("edit a.txt");
+    expect((await svc.readTask("other", 1)).ok).toBe(false);
+    expect(await svc.runCheck("pebble", 1)).toMatchObject({ ok: true, text: expect.stringContaining("Passed: test -f a.txt") });
+    expect((await svc.readEvidence("pebble", 1)).text).toContain("Check passed: test -f a.txt");
+    expect((await svc.readEvidence("other", 1)).ok).toBe(false);
+    claude.scripts.push({});
+    expect((await svc.message("pebble", { task: 1, brief_add: "Mention the date.", criteria_add: ["has a date"] })).ok).toBe(true);
+    await m.idle();
+    expect(claude.calls.at(-1)?.text).toContain("Mention the date.");
+    expect(claude.calls.at(-1)?.text).toContain("- has a date");
+    expect(task().criteria.map((c) => c.text)).toEqual(["a.txt exists", "has a date"]);
+    expect((await svc.stop("other", 1)).ok).toBe(false);
+    expect((await svc.stop("pebble", 1)).ok).toBe(true);
+    expect(task().status).toEqual({ kind: "stopped" });
+  });
+
+  it("handoff moves the task to another provider", async () => {
+    const { svc } = lead();
+    plan(true);
+    claude.scripts.push({ effect: edit("a.txt") });
+    await svc.start("pebble", startArgs as never);
+    await m.idle();
+    codex.scripts.push({ effect: edit("b.txt") });
+    expect((await svc.handoff("pebble", { task: 1, to: "codex", note: "finish up" })).ok).toBe(true);
+    await until(() => codex.calls.length > 0);
+    await m.idle();
+    expect(task().provider).toBe("codex");
+    expect(codex.calls[0]?.text).toContain("finish up");
+  });
+});
+
+describe("Allow once", () => {
+  async function waitingOn(command: string) {
+    setWorkspace(null);
+    claude.scripts.push({
+      effect: edit("a.txt"),
+      events: [{ type: "approval_needed", call: "c1", command, reason: "refused", tried: [] }],
+      outcome: { blocked: [{ command, reason: "refused", call: "c1" }] },
+    }, {});
+    m.enqueue({ task: 1, title: "T", ...brief });
+    await m.idle();
+    expect(task().status.kind).toBe("waiting");
+  }
+
+  it("runs with the allowlisted environment only", async () => {
+    process.env.OASIS_LEAK_TEST = "leak";
+    try {
+      await waitingOn('echo "[$OASIS_LEAK_TEST]" > env.out');
+      await cmd("approval.allow", { task: 1, call: "c1" });
+      await m.idle();
+      expect(readFileSync(join(folder, ".worktrees", "task-1", "env.out"), "utf8").trim()).toBe("[]");
+    } finally {
+      delete process.env.OASIS_LEAK_TEST;
+    }
+  });
+
+  it("refuses a command that differs from the card, and an approval it never showed", async () => {
+    await waitingOn("touch card.marker");
+    await expect(m.runAllowed(1, "touch other.marker", "c1")).rejects.toThrow(/changed since the card/);
+    await expect(m.runAllowed(1, "touch card.marker", "nope")).rejects.toThrow(/no longer valid/);
+    const tree = join(folder, ".worktrees", "task-1");
+    expect(existsSync(join(tree, "other.marker"))).toBe(false);
+    expect((await m.runAllowed(1, "touch card.marker", "c1")).code).toBe(0);
+    expect(existsSync(join(tree, "card.marker"))).toBe(true);
+  });
+
+  it("a command past its timeout is killed with its process group", async () => {
+    await waitingOn("sleep 1");
+    const fast = new WorkerManager({
+      store: h.store, bus: h.bus, adapters: { "claude-code": claude, codex, antigravity: new Scripted("antigravity") },
+      gh: new GitHub(gh.run), setTimer: () => undefined, allowTimeoutMs: 200,
+    });
+    const t0 = Date.now();
+    const r = await fast.runAllowed(1, "sleep 30");
+    expect(Date.now() - t0).toBeLessThan(5000);
+    expect(r.code).not.toBe(0);
+  });
+});
+
+describe("rebase conflict", () => {
+  it("sends the task back to its worker as changesRequested with a note", async () => {
+    setWorkspace(null);
+    claude.scripts.push({ effect: edit("a.txt") });
+    m.enqueue({ task: 1, title: "T", ...brief });
+    await m.idle();
+    claude.scripts.push({});
+    m.onRebaseConflict({ task: 1, pr: 1, branch: "task/1-t", detail: "CONFLICT (content): a.txt" });
+    expect(task().status).toEqual({ kind: "changesRequested", pr: 1 });
+    await m.idle();
+    expect(claude.calls.at(-1)?.text).toContain("git rebase origin/main");
+    expect(log().some((e) => e.type === "message" && (e as { text: string }).text.includes("CONFLICT"))).toBe(true);
+    expect(task().status.kind).toBe("prReady");
   });
 });

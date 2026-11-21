@@ -137,6 +137,16 @@ describe("pr.merge", () => {
     expect(sh(tree2, "status", "--porcelain")).toBe("");
   });
 
+  it("pr.merge hands a conflict to the onRebaseConflict hook (the task goes back to its worker)", async () => {
+    const seen: { task: number; pr: number; status: string }[] = [];
+    handlers = createPrHandlers({ gh: api, onRebaseConflict: (r) => seen.push(r) });
+    addTask(1, "same.txt", "from one");
+    addTask(2, "same.txt", "from two");
+    addTask(3, "other.txt", "3");
+    await run("pr.merge", { pr: 1 });
+    expect(seen).toEqual([expect.objectContaining({ task: 2, pr: 2, status: "conflict" })]);
+  });
+
   it("skips a dirty worktree, and does nothing when auto_rebase is off", async () => {
     addTask(1, "one.txt", "1");
     addTask(2, "two.txt", "2");

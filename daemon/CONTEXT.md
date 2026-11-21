@@ -75,5 +75,7 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/workers/claude.ts` `codex.ts` `antigravity.ts` | Vendor adapters and line mappers (Claude stream-json + sandbox settings; Codex exec + rollout limits; `agy acp` + `/usage` quota) |
 | `src/workers/streamAdapter.ts` `process.ts` `channel.ts` `util.ts` `types.ts` | Shared adapter base, injectable process runner, event queue, raw log (redacted), types |
 | `src/workers/scheduler.ts` `worktree.ts` | Slot and plan-limit picking (`LimitBook`); worktree and commit helpers |
+| `src/workers/service.ts` | `createWorkerService`: D's `WorkerService` (start, message, stop, handoff, runCheck, listTasks, readTask, readEvidence) over `WorkerManager` |
+| `src/workers/process.test.ts` | Process-group kill, SIGKILL escalation, env allowlist tests |
 | `src/workers/index.ts` | Re-exports of the stream |
 | `src/workers/*.test.ts`, `fakeAcpAgent.mjs` | Golden, mapper, adapter, scheduler and manager tests; fake `agy acp` server |

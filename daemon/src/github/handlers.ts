@@ -37,7 +37,7 @@ interface MergePrepared {
   rebased: RebaseResult[];
 }
 
-export function createPrHandlers(deps: { gh: GitHub }): CommandHandler<CommandName, never>[] {
+export function createPrHandlers(deps: { gh: GitHub; onRebaseConflict?: (r: RebaseResult) => void }): CommandHandler<CommandName, never>[] {
   const { gh } = deps;
 
   const merge: CommandHandler<"pr.merge", MergePrepared> = {
@@ -56,7 +56,7 @@ export function createPrHandlers(deps: { gh: GitHub }): CommandHandler<CommandNa
           .filter((o) => o.id !== pr.id && o.state === "open" && (o.repo ?? ws.repos[0]?.id) === repo.id)
           .map((o) => ({ pr: o.id, task: o.task, branch: o.branch }));
         try {
-          rebased = await autoRebase(repo.path, repo.default_branch, targets);
+          rebased = await autoRebase(repo.path, repo.default_branch, targets, deps.onRebaseConflict);
         } catch (e) {
           const detail = `rebase failed: ${e instanceof Error ? e.message : String(e)}`;
           rebased = targets.map((t) => ({ ...t, status: "skipped" as const, detail }));

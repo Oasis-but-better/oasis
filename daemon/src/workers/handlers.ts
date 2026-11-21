@@ -26,7 +26,7 @@ export function createWorkerHandlers(deps: { manager: WorkerManager }): CommandH
     cmd: "approval.allow",
     async prepare(args: CommandArgs<"approval.allow">) {
       const command = m.approvalCommand(args.task, args.call);
-      return { command, ...(await m.runAllowed(args.task, command)) };
+      return { command, ...(await m.runAllowed(args.task, command, args.call)) };
     },
     apply(tx, args, ran) {
       const out = truncate(ran.output, 6000);

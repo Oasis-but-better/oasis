@@ -2,6 +2,7 @@
 // queued → running(plan, build, check, pr) → prReady, with retrying, stuck, waiting, changesRequested, merged, stopped
 // on the way (daemon/workers.md). Every state change is one transaction; frames go out through `tx.afterCommit`.
 
+import { createHash } from "node:crypto";
 import type {
   FileChange, LogEvent, Phase, PlanLimit, PullRequest, Repo, Settings, Task, TaskStatus, WorkerEvent, WorkerProvider, Workspace,
 } from "../contract/index.ts";
@@ -28,6 +29,8 @@ export interface EnqueueInput {
   brief: string;
   criteria?: string[];
   provider?: WorkerProvider;
+  /** Branch name for the task's worktree. Default `task/<n>-<slug>`. */
+  branch?: string;
 }
 
 export interface ManagerDeps {
@@ -44,6 +47,14 @@ export interface ManagerDeps {
   limitReaders?: LimitReader[];
   /** Timer hooks for waking the queue at a limit reset. Tests pass a no-op. */
   setTimer?: (fn: () => void, ms: number) => { unref?: () => void } | void;
+  /** Time limit for one "Allow once" command. Default 5 minutes. */
+  allowTimeoutMs?: number;
+}
+
+const ALLOW_TIMEOUT_MS = 300_000;
+
+export function hashCommand(command: string): string {
+  return createHash("sha256").update(command).digest("hex");
 }
 
 interface Rt {
@@ -56,6 +67,8 @@ interface Rt {
   provider: WorkerProvider;
   worktree?: string;
   branch?: string;
+  /** Branch name the lead chose; the worktree is created on it. */
+  wantBranch?: string;
   base?: string;
   /** The adapter has a live vendor session for this task. */
   started: boolean;
@@ -75,6 +88,8 @@ const PROVIDER_LABEL: Record<WorkerProvider, string> = { "claude-code": "Claude 
 export class WorkerManager {
   private readonly rts = new Map<number, Rt>();
   private readonly queue: number[] = [];
+  /** `task:call` to the hash of the command on the approval card. */
+  private readonly approvals = new Map<string, string>();
   private readonly drives = new Set<Promise<void>>();
   private readonly limitBook: LimitBook;
   private readonly clock: Clock;
@@ -127,7 +142,7 @@ export class WorkerManager {
     const rt: Rt = {
       id: i.task, workspace: i.workspace, repoId: repo?.id, title: i.title, brief: i.brief,
       criteria: i.criteria ?? [], provider, started: false, active: false, failures: 0, retrying: false,
-      sessions: 1, summary: "", notes: [],
+      sessions: 1, summary: "", notes: [], ...(i.branch ? { wantBranch: i.branch } : {}),
     };
     this.rts.set(rt.id, rt);
     const task: Task = {
@@ -227,6 +242,30 @@ export class WorkerManager {
     this.pump();
   }
 
+  /** The lead adds to the acceptance criteria. */
+  addCriteria(task: number, criteria: string[]): void {
+    const rt = this.rt(task);
+    rt.criteria.push(...criteria);
+    this.deps.store.transaction((tx) => {
+      const t = tx.get<Task>("tasks", String(task));
+      if (!t) return;
+      const next: Task = { ...t, criteria: [...t.criteria, ...criteria.map((text) => ({ text, done: false }))] };
+      tx.upsert("tasks", String(task), next, t.workspace);
+      this.emitTask(tx, next);
+    });
+  }
+
+  /** The lead's `run_check`: run the repo check in the task's worktree now, and log it. */
+  async checkNow(task: number): Promise<{ command: string | null; ok: boolean; output: string }> {
+    const rt = this.rt(task);
+    const command = this.repoOf(this.workspace(rt.workspace), rt.repoId)?.check ?? null;
+    if (!command || command.trim() === "") return { command: null, ok: true, output: "" };
+    const r = await runToEnd(this.run, { cmd: "/bin/sh", args: ["-c", command], cwd: this.worktreeOf(task) });
+    const ok = r.code === 0;
+    this.log(task, { type: "check", command, ok, summary: ok ? "passed" : `failed (exit ${r.code ?? "?"})`, ...(r.output ? { output: truncate(r.output) } : {}) });
+    return { command, ok, output: r.output };
+  }
+
   /** A new session on the same branch with another provider. Shows as "Session 2 · Codex". */
   async handoff(task: number, to: WorkerProvider, note?: string): Promise<void> {
     const rt = this.rts.get(task) ?? this.load(task);
@@ -264,9 +303,11 @@ export class WorkerManager {
   }
 
   /** A merge made this task's branch conflict (stream F's `autoRebase` reports it). Back to the worker. */
-  onRebaseConflict(r: { task: number; branch: string; detail?: string }): void {
+  onRebaseConflict(r: { task: number; branch: string; pr?: number; detail?: string }): void {
     const rt = this.rts.get(r.task) ?? this.load(r.task);
     if (!rt) return;
+    const pr = r.pr ?? rt.pr;
+    if (pr !== undefined) this.setStatus(r.task, { kind: "changesRequested", pr });
     const base = rt.base ?? "the default branch";
     this.log(r.task, { type: "message", role: "user", text: `Rebase onto ${base} conflicted: ${firstLines(r.detail ?? "", 5)}` });
     this.resume(r.task, `Another PR merged and your branch now conflicts with ${base}. Run \`git fetch origin && git rebase origin/${base}\`, resolve the conflicts, finish the rebase, then stop.`);
@@ -287,9 +328,27 @@ export class WorkerManager {
     return rt.worktree;
   }
 
-  /** Runs the one command in the worktree (outside any vendor sandbox: the user allowed it). */
-  async runAllowed(task: number, command: string): Promise<{ code: number | null; output: string }> {
-    return runToEnd(this.run, { cmd: "/bin/sh", args: ["-c", command], cwd: this.worktreeOf(task) });
+  /**
+   * Runs the one command in the worktree (outside any vendor sandbox: the user allowed it).
+   * Runs exactly the string the approval card showed: its hash was stored when the card was made.
+   * Environment is the allowlist only. A timeout kills the whole process group.
+   */
+  async runAllowed(task: number, command: string, call?: string): Promise<{ code: number | null; output: string }> {
+    if (call !== undefined) {
+      const stored = this.approvals.get(`${task}:${call}`);
+      if (!stored) throw new Error(`approval ${call} on task ${task} is no longer valid; ask the worker to try again`);
+      if (stored !== hashCommand(command)) throw new Error(`the command of approval ${call} changed since the card was shown; refusing to run it`);
+    }
+    const p = this.run({ cmd: "/bin/sh", args: ["-c", command], cwd: this.worktreeOf(task), killGraceMs: 2000 });
+    const timer = setTimeout(() => p.kill(), this.deps.allowTimeoutMs ?? ALLOW_TIMEOUT_MS);
+    try {
+      let out = "";
+      for await (const line of p.lines) if (out.length < 200_000) out += line + "\n";
+      const exit = await p.exited;
+      return { code: exit.code, output: (out + p.stderr()).slice(0, 200_000) };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** Tx-side of an answer: log the message, mark the task running again. The worker resumes after commit. */
@@ -350,6 +409,7 @@ export class WorkerManager {
     if (!rt.worktree) {
       const wt = await createWorktree({
         repoPath: repo.path, workspaceFolder: ws.folder, task: rt.id, title: rt.title, defaultBranch: repo.default_branch,
+        ...(rt.wantBranch ? { branch: rt.wantBranch } : {}),
       });
       rt.worktree = wt.path;
       rt.branch = wt.branch;
@@ -396,6 +456,7 @@ export class WorkerManager {
   /** One worker event into the log, and the task's phase when the stream shows it. */
   private record(rt: Rt, ev: WorkerEvent): void {
     this.log(rt.id, ev);
+    if (ev.type === "approval_needed") this.approvals.set(`${rt.id}:${ev.call}`, hashCommand(ev.command));
     if (ev.type === "usage") {
       this.deps.store.addUsage(`worker:${rt.id}`, { provider: rt.provider, tokens_in: ev.tokens_in, tokens_out: ev.tokens_out, limit_state: ev.limit_state });
     }
