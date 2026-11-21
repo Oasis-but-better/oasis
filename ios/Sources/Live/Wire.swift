@@ -91,7 +91,7 @@ enum ServerFrame {
     case snapshot(JSON)
     case event(LogEvent)
     case state(entity: String, id: String, value: JSON?)
-    case ack(id: String, ok: Bool, error: String?)
+    case ack(id: String, ok: Bool, error: String?, result: JSON?)
     case dictation(JSON)
     case paired(token: String, machine: JSON)
     case error(code: String, message: String?)
@@ -109,7 +109,7 @@ enum ServerFrame {
                           id: json["id"]?.string ?? json["id"]?.int.map(String.init) ?? "",
                           value: json["value"])
         case "ack":
-            self = .ack(id: json["id"]?.string ?? "", ok: json["ok"]?.bool ?? false, error: json["error"]?.string)
+            self = .ack(id: json["id"]?.string ?? "", ok: json["ok"]?.bool ?? false, error: json["error"]?.string, result: json["result"])
         case "dictation":
             self = .dictation(json)
         case "paired":
