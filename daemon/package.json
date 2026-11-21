@@ -3,7 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=25" },
+  "engines": {
+    "node": ">=25"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json",
@@ -11,7 +13,9 @@
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.6.0",
-    "@earendil-works/pi-ai": "1.6.0"
+    "@earendil-works/pi-ai": "1.6.0",
+    "@types/ws": "8.18.2",
+    "ws": "8.23.0"
   },
   "devDependencies": {
     "@types/node": "25.9.9",
