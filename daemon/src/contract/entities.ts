@@ -66,6 +66,8 @@ export interface PullRequest {
   workspace: string;
   task: number;
   repo?: string;
+  /** GitHub's PR number in `repo`. Falls back to `id` when absent. */
+  number?: number;
   title: string;
   branch: string;
   summary: string;

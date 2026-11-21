@@ -1,0 +1,177 @@
+// Command handlers: workspace.create/update/archive/restore/delete, repo.add/remove.
+// Clones, folder work and the unpushed-work check run in `prepare`; `apply` writes state only.
+
+import type { CommandArgs, CommandName, PullRequest, Repo, Task, Workspace } from "../contract/index.ts";
+import type { CommandContext, CommandHandler } from "../core/index.ts";
+import type { UnpushedWork } from "../github/git.ts";
+import type { Tx } from "../store/index.ts";
+import { slugify, type WorkspaceManager } from "./manager.ts";
+
+type Ctx = Omit<CommandContext, "tx">;
+
+/** Hook into stream E. Archive calls `stop` or `finish` before the flag flips. */
+export interface WorkerControl {
+  stop(workspace: string): Promise<void>;
+  finish(workspace: string): Promise<void>;
+}
+
+export const noWorkers: WorkerControl = { async stop() {}, async finish() {} };
+
+/** Repo rows are keyed by workspace too: the same repo can sit in two workspaces. */
+export const repoKey = (workspace: string, repo: string): string => `${workspace}/${repo}`;
+
+function getWs(get: (id: string) => Workspace | undefined, id: string): Workspace {
+  const ws = get(id);
+  if (!ws) throw new Error(`unknown workspace: ${id}`);
+  return ws;
+}
+
+function saveWs(tx: Tx, ctx: Ctx, ws: Workspace): void {
+  tx.upsert("workspaces", ws.id, ws, ws.id);
+  for (const r of ws.repos) tx.upsert("repos", repoKey(ws.id, r.id), r, ws.id);
+  ctx.bus.emit("state", { entity: "workspace", id: ws.id, value: ws });
+}
+
+export function createWorkspaceHandlers(deps: { manager: WorkspaceManager; workers?: WorkerControl }): CommandHandler<CommandName, never>[] {
+  const { manager } = deps;
+  const workers = deps.workers ?? noWorkers;
+
+  const create: CommandHandler<"workspace.create", Workspace> = {
+    cmd: "workspace.create",
+    async prepare(args: CommandArgs<"workspace.create">, ctx) {
+      const src = args.source;
+      const id = slugify(args.name);
+      if (ctx.store.get("workspaces", id)) throw new Error(`workspace already exists: ${id}`);
+      let folder: string;
+      let repos: Repo[] = [];
+      if (src.kind === "folder") {
+        folder = src.path;
+        repos = await manager.inspectFolder(id, src.path);
+      } else {
+        folder = manager.makeFolder(id);
+        try {
+          if (src.kind === "github") for (const slug of src.repos) repos.push(await manager.cloneRepo(id, folder, slug));
+          else repos.push(await manager.createRepo(id, folder, src.repo));
+        } catch (e) {
+          manager.removeManaged(folder);
+          throw e;
+        }
+      }
+      return {
+        id, name: args.name, folder, repos, memory: [],
+        agent_provider: args.agent_provider, worker_provider: args.worker_provider, archived: false,
+      };
+    },
+    apply(tx, _args, ws, ctx) {
+      if (tx.get("workspaces", ws.id)) throw new Error(`workspace already exists: ${ws.id}`);
+      saveWs(tx, ctx, ws);
+      return ws;
+    },
+  };
+
+  const update: CommandHandler<"workspace.update", undefined> = {
+    cmd: "workspace.update",
+    apply(tx, args, _p, ctx) {
+      const ws = getWs((i) => tx.get("workspaces", i), args.workspace);
+      const next: Workspace = { ...ws, repos: ws.repos.map((r) => ({ ...r })) };
+      if (args.memory !== undefined) next.memory = args.memory;
+      if (args.agent_provider !== undefined) next.agent_provider = args.agent_provider;
+      if (args.worker_provider !== undefined) next.worker_provider = args.worker_provider;
+      for (const [repoId, check] of Object.entries(args.checks ?? {})) {
+        const repo = next.repos.find((r) => r.id === repoId);
+        if (!repo) throw new Error(`unknown repo in ${ws.id}: ${repoId}`);
+        repo.check = check;
+      }
+      saveWs(tx, ctx, next);
+      return next;
+    },
+  };
+
+  const setArchived = (archived: boolean) => (tx: Tx, workspace: string, ctx: Ctx): Workspace => {
+    const ws = getWs((i) => tx.get("workspaces", i), workspace);
+    const next = { ...ws, archived };
+    saveWs(tx, ctx, next);
+    return next;
+  };
+
+  const archive: CommandHandler<"workspace.archive", undefined> = {
+    cmd: "workspace.archive",
+    async prepare(args: CommandArgs<"workspace.archive">, ctx) {
+      getWs((i) => ctx.store.get("workspaces", i), args.workspace);
+      if (args.workers === "stop") await workers.stop(args.workspace);
+      else await workers.finish(args.workspace);
+    },
+    apply: (tx, args, _p, ctx) => setArchived(true)(tx, args.workspace, ctx),
+  };
+
+  const restore: CommandHandler<"workspace.restore", undefined> = {
+    cmd: "workspace.restore",
+    apply: (tx, args, _p, ctx) => setArchived(false)(tx, args.workspace, ctx),
+  };
+
+  interface DeletePrepared {
+    blocked: UnpushedWork[];
+  }
+
+  const del: CommandHandler<"workspace.delete", DeletePrepared> = {
+    cmd: "workspace.delete",
+    async prepare(args: CommandArgs<"workspace.delete">, ctx) {
+      const ws = getWs((i) => ctx.store.get("workspaces", i), args.workspace);
+      const blocked = await manager.checkWork(ws.repos);
+      if (blocked.length === 0 || args.force) manager.removeManaged(ws.folder);
+      return { blocked: args.force ? [] : blocked };
+    },
+    apply(tx, args, p, ctx) {
+      if (p.blocked.length > 0) return { deleted: false, blocked: p.blocked };
+      const ws = getWs((i) => tx.get("workspaces", i), args.workspace);
+      for (const r of ws.repos) tx.remove("repos", repoKey(ws.id, r.id));
+      for (const t of ctx.store.list<Task>("tasks", ws.id)) tx.remove("tasks", String(t.id));
+      for (const pr of ctx.store.list<PullRequest>("prs", ws.id)) tx.remove("prs", String(pr.id));
+      tx.remove("workspaces", ws.id);
+      ctx.bus.emit("state", { entity: "workspace", id: ws.id, value: null });
+      return { deleted: true };
+    },
+  };
+
+  const addRepo: CommandHandler<"repo.add", Repo> = {
+    cmd: "repo.add",
+    async prepare(args: CommandArgs<"repo.add">, ctx) {
+      const ws = getWs((i) => ctx.store.get("workspaces", i), args.workspace);
+      if (ws.repos.some((r) => r.id === args.repo)) throw new Error(`${args.repo} is already in ${ws.id}`);
+      return manager.cloneRepo(ws.id, ws.folder, args.repo);
+    },
+    apply(tx, args, repo, ctx) {
+      const ws = getWs((i) => tx.get("workspaces", i), args.workspace);
+      saveWs(tx, ctx, { ...ws, repos: [...ws.repos, repo] });
+      tx.appendEvent(`agent:${ws.id}`, { type: "user_action", action: "add_repo", repo: repo.id, source: "ios" });
+      return repo;
+    },
+  };
+
+  interface RemovePrepared {
+    deleteCheckout: boolean;
+  }
+
+  const removeRepo: CommandHandler<"repo.remove", RemovePrepared> = {
+    cmd: "repo.remove",
+    async prepare(args: CommandArgs<"repo.remove">, ctx) {
+      const ws = getWs((i) => ctx.store.get("workspaces", i), args.workspace);
+      const repo = ws.repos.find((r) => r.id === args.repo);
+      if (!repo) throw new Error(`${args.repo} is not in ${ws.id}`);
+      // The checkout leaves disk only when nothing would be lost; otherwise it stays, unlinked.
+      const clean = (await manager.checkWork([repo])).length === 0;
+      if (clean && manager.isManaged(repo.path)) manager.removeManaged(repo.path);
+      return { deleteCheckout: clean };
+    },
+    apply(tx, args, p, ctx) {
+      const ws = getWs((i) => tx.get("workspaces", i), args.workspace);
+      if (!ws.repos.some((r) => r.id === args.repo)) throw new Error(`${args.repo} is not in ${ws.id}`);
+      tx.remove("repos", repoKey(ws.id, args.repo));
+      saveWs(tx, ctx, { ...ws, repos: ws.repos.filter((r) => r.id !== args.repo) });
+      tx.appendEvent(`agent:${ws.id}`, { type: "user_action", action: "remove_repo", repo: args.repo, source: "ios" });
+      return { removed: true, checkout_deleted: p.deleteCheckout };
+    },
+  };
+
+  return [create, update, archive, restore, del, addRepo, removeRepo] as unknown as CommandHandler<CommandName, never>[];
+}
