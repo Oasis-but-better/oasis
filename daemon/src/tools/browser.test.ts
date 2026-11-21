@@ -2,13 +2,16 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { BrowserTabs, createBrowserTools, findChromeBinary, type BrowserLauncher, type BrowserTab } from "./browser.ts";
+import { BrowserTabs, createBrowserTools, defaultBrowserPaths, findChromeBinary, publicUrlGuard, type BrowserLauncher, type BrowserTab, type UrlGuard } from "./browser.ts";
 import { kit, tmpDir, type Kit } from "./testkit.ts";
 
 let k: Kit;
 afterEach(() => k?.close());
 
 interface FakeTab extends BrowserTab {
+  allow: UrlGuard;
+  /** URLs the fake page "requests" while navigating: a redirect, a subresource. */
+  requests: string[];
   log: string[];
   page: string;
   closed: boolean;
@@ -17,11 +20,14 @@ interface FakeTab extends BrowserTab {
 function fakeLauncher() {
   const tabs: FakeTab[] = [];
   const launcher: BrowserLauncher = {
-    async open() {
+    async open(allow) {
       const t: FakeTab = {
+        allow, requests: [],
         log: [], page: "- heading \"Hello\" [ref=e1]\n- button \"Go\" [ref=e2]", closed: false,
         async navigate(url) {
           t.log.push(`nav ${url}`);
+          // Like the real launcher: each request goes through the guard first.
+          for (const r of [url, ...t.requests]) await t.allow(r);
           return { url, title: "Fake page" };
         },
         async snapshot() {
@@ -50,7 +56,7 @@ function fakeLauncher() {
 }
 
 function tools(launcher: BrowserLauncher) {
-  const bt = new BrowserTabs(launcher);
+  const bt = new BrowserTabs(launcher, publicUrlGuard(async () => ["93.184.216.34"]));
   const by = Object.fromEntries(createBrowserTools(bt).map((t) => [t.name, t]));
   return { bt, by };
 }
@@ -67,6 +73,40 @@ describe("browser tools (fake launcher)", () => {
     await by.browser_click?.run({ ref: "e2" }, k.ctx());
     await by.browser_type?.run({ ref: "e1", text: "hello", submit: true }, k.ctx());
     expect(f.tabs[0]?.log).toEqual(["nav https://example.com/", "click e2", "type e1 hello true"]);
+  });
+
+  it("blocks loopback, private, link-local, LAN and metadata targets before the browser is used", async () => {
+    k = kit();
+    const f = fakeLauncher();
+    const { by } = tools(f.launcher);
+    for (const url of [
+      "http://localhost:3000/", "http://127.0.0.1/", "http://[::1]/", "http://10.0.0.1/", "http://192.168.1.1/", "http://169.254.169.254/latest/meta-data",
+      "http://printer.local/", "http://2130706433/", "http://0.0.0.0/",
+    ]) {
+      const r = await by.browser_navigate?.run({ url }, k.ctx());
+      expect(r?.ok, url).toBe(false);
+      expect(r?.preview, url).toMatch(/blocked/);
+    }
+    expect(f.tabs).toHaveLength(0);
+  });
+
+  it("blocks a public name that resolves private", async () => {
+    k = kit();
+    const f = fakeLauncher();
+    const bt = new BrowserTabs(f.launcher, publicUrlGuard(async () => ["127.0.0.1"]));
+    const by = Object.fromEntries(createBrowserTools(bt).map((x) => [x.name, x]));
+    expect((await by.browser_navigate?.run({ url: "https://rebind.example/" }, k.ctx()))?.preview).toMatch(/private/);
+  });
+
+  it("aborts a redirect or subresource to a private address through the launcher's guard", async () => {
+    k = kit();
+    const f = fakeLauncher();
+    const { by } = tools(f.launcher);
+    await by.browser_snapshot?.run({}, k.ctx());
+    (f.tabs[0] as FakeTab).requests = ["http://169.254.169.254/latest"];
+    const r = await by.browser_navigate?.run({ url: "https://example.com/" }, k.ctx());
+    expect(r?.ok).toBe(false);
+    expect(r?.preview).toMatch(/blocked/);
   });
 
   it("refuses non-http URLs and bad refs before touching the browser", async () => {
@@ -130,11 +170,16 @@ describe("browser tools (fake launcher)", () => {
   it("reports a launch failure as a failed result and retries next time", async () => {
     k = kit();
     let n = 0;
-    const { by } = tools({ open: async () => { if (n++ === 0) throw new Error("Chrome for Testing is not installed. Run `oasis setup`."); return fakeLauncher().launcher.open(); } });
+    const { by } = tools({ open: async () => { if (n++ === 0) throw new Error("Chrome for Testing is not installed. Run `oasis setup`."); return fakeLauncher().launcher.open(async () => undefined); } });
     const first = await by.browser_snapshot?.run({}, k.ctx());
     expect(first).toMatchObject({ ok: false });
     expect(first?.preview).toMatch(/oasis setup/);
     expect((await by.browser_snapshot?.run({}, k.ctx()))?.ok).toBe(true);
+  });
+
+  it("defaultBrowserPaths is ~/.oasis/browser/{chrome,profile}", () => {
+    expect(defaultBrowserPaths("/Users/u")).toEqual({ chromeDir: "/Users/u/.oasis/browser/chrome", profileDir: "/Users/u/.oasis/browser/profile" });
+    expect(defaultBrowserPaths().chromeDir.endsWith(".oasis/browser/chrome")).toBe(true);
   });
 
   it("finds the Chrome for Testing binary under the chrome folder without launching it", () => {

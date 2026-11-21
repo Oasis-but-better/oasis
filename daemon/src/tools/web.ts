@@ -3,6 +3,8 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
+import { Agent, fetch as undiciFetch } from "undici";
+
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 
@@ -77,23 +79,42 @@ export interface FetchGuard {
   allowOrigin?: string;
 }
 
-/** Refuse a URL whose host is, or resolves to, a private or loopback address. */
-export async function assertPublicUrl(u: URL, g: FetchGuard): Promise<void> {
-  if (g.allowOrigin && u.origin === new URL(g.allowOrigin).origin) return;
+/**
+ * Refuse a URL whose host is, or resolves to, a private or loopback address.
+ * Returns the vetted addresses (empty for the allowed origin: connect normally there).
+ * A caller that fetches must connect to one of these, not resolve again (DNS rebinding).
+ */
+export async function assertPublicUrl(u: URL, g: FetchGuard): Promise<string[]> {
+  if (g.allowOrigin && u.origin === new URL(g.allowOrigin).origin) return [];
   const host = u.hostname.replace(/^\[|\]$/g, "");
   if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
     throw new InputError(`blocked: ${host} is a local address`);
   }
   if (isIP(host)) {
     if (isPrivateAddress(host)) throw new InputError(`blocked: ${host} is a private address`);
-    return;
+    return [host];
   }
   // Decimal, hex and octal IPv4 forms the URL parser already normalizes; any other numeric host is refused.
   if (/^[0-9.x]+$/i.test(host)) throw new InputError(`blocked: ${host} looks like a raw address`);
   const addrs = await g.resolve(host);
   if (addrs.length === 0) throw new InputError(`could not resolve ${host}`);
   for (const a of addrs) if (isPrivateAddress(a)) throw new InputError(`blocked: ${host} resolves to a private address (${a})`);
+  return addrs;
 }
+
+/** A `lookup` for undici's connector that answers only the vetted address. */
+export function pinnedLookup(address: string) {
+  const family = isIP(address) === 6 ? 6 : 4;
+  return (_host: string, opts: { all?: boolean } | undefined, cb: (err: Error | null, a: unknown, f?: number) => void): void => {
+    if (opts && opts.all) cb(null, [{ address, family }]);
+    else cb(null, address, family);
+  };
+}
+
+/** Makes the fetch dispatcher for one hop. Default: an undici Agent that can only connect to `address`. */
+export type Pin = (address: string) => unknown;
+
+export const defaultPin: Pin = (address) => new Agent({ connect: { lookup: pinnedLookup(address) as never } });
 
 // ---- HTML to Markdown ----
 
@@ -238,12 +259,15 @@ async function readCapped(res: Response, max: number): Promise<{ text: string; c
 
 export interface WebDeps {
   fetch?: Fetch;
+  /** Builds the per-hop dispatcher that pins the connection to the vetted IP. Tests inject a recorder. */
+  pin?: Pin;
   resolve?: Resolver;
   searxngUrl?: string;
 }
 
 export function createWebFetchTool(deps: WebDeps = {}): LeadTool {
-  const doFetch = deps.fetch ?? ((u, i) => fetch(u, i));
+  const doFetch: Fetch = deps.fetch ?? ((u, i) => undiciFetch(u, i as never) as unknown as Promise<Response>);
+  const pin = deps.pin ?? defaultPin;
   const guard: FetchGuard = { resolve: deps.resolve ?? defaultResolver, allowOrigin: deps.searxngUrl ?? DEFAULT_SEARXNG_URL };
   return {
     name: "web_fetch",
@@ -257,8 +281,11 @@ export function createWebFetchTool(deps: WebDeps = {}): LeadTool {
         let u = parseHttp(reqStr(asObj(input), "url", 2000));
         let res: Response | undefined;
         for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-          await assertPublicUrl(u, guard);
+          const vetted = await assertPublicUrl(u, guard);
+          // Connect only to the address we checked. A host that answers again with another IP gets nothing.
+          const dispatcher = vetted[0] ? pin(vetted[0]) : undefined;
           res = await doFetch(u.toString(), {
+            ...(dispatcher ? { dispatcher } : {}),
             redirect: "manual",
             signal: ctx.signal ?? AbortSignal.timeout(20_000),
             headers: { accept: "text/html,application/xhtml+xml,text/plain;q=0.8,*/*;q=0.1", "user-agent": "Mozilla/5.0 (compatible; Oasis/0.1)" },
@@ -296,7 +323,7 @@ interface SearxResult {
 }
 
 export function createWebSearchTool(deps: WebDeps = {}): LeadTool {
-  const doFetch = deps.fetch ?? ((u, i) => fetch(u, i));
+  const doFetch: Fetch = deps.fetch ?? ((u, i) => fetch(u, i));
   const base = (deps.searxngUrl ?? DEFAULT_SEARXNG_URL).replace(/\/+$/, "");
   return {
     name: "web_search",

@@ -191,7 +191,7 @@ const headTail = (bin: string): Check => (args, s) => {
 };
 
 // ---- rg ----
-const RG_DENY = ["--pre", "--pre-glob", "--hostname-bin", "--search-zip", "-z", "--follow", "-L", "--config-path", "--ignore-file", "--file", "-f", "--type-add", "--generate"];
+const RG_DENY = ["--type-list", "--pre", "--pre-glob", "--hostname-bin", "--search-zip", "-z", "--follow", "-L", "--config-path", "--ignore-file", "--file", "-f", "--type-add", "--generate"];
 const RG_VALUE = new Set([
   "-e", "-g", "-t", "-T", "-m", "-A", "-B", "-C", "-M", "-j", "-d", "-r", "--glob", "--iglob", "--type", "--type-not",
   "--max-count", "--after-context", "--before-context", "--context", "--max-depth", "--regexp", "--max-columns",
@@ -202,9 +202,11 @@ const rgCheck: Check = (args, s) => {
   const out: string[] = [];
   const positional: string[] = [];
   let havePattern = false;
+  let filesMode = false;
   let dashdash = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i] as string;
+    if (!dashdash && a === "--files") filesMode = true;
     if (!dashdash && a === "--") {
       dashdash = true;
       continue;
@@ -221,8 +223,9 @@ const rgCheck: Check = (args, s) => {
       }
     } else positional.push(a);
   }
-  if (!havePattern && positional.length === 0) deny("rg needs a pattern");
-  const paths = havePattern ? positional : positional.slice(1);
+  // `--files` lists files: every positional is a path, there is no pattern.
+  if (!filesMode && !havePattern && positional.length === 0) deny("rg needs a pattern");
+  const paths = filesMode || havePattern ? positional : positional.slice(1);
   scopedArgs(paths, s);
   return ["rg", "--no-config", "--no-follow", ...out, "--", ...positional];
 };
@@ -230,7 +233,7 @@ const rgCheck: Check = (args, s) => {
 const PROGRAMS: Record<string, Check> = {
   git: gitCheck,
   gh: ghCheck,
-  ls: simplePaths("ls", /^-[A-Za-z1]+$/),
+  ls: simplePaths("ls", /^-[A-GI-KM-QS-Za-z1]+$/),  // no -L, -H, -R: they follow links or recurse
   cat: simplePaths("cat", /^-[nbsAET]+$/),
   wc: simplePaths("wc", /^-[lwcmL]+$/),
   head: headTail("head"),

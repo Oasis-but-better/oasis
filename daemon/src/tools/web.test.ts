@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { planSearxng, searxngSettings } from "./searxng.ts";
 import { kit, type Kit } from "./testkit.ts";
-import { assertPublicUrl, createWebFetchTool, createWebSearchTool, htmlToMarkdown, isPrivateAddress, readablePage, type Fetch } from "./web.ts";
+import { assertPublicUrl, createWebFetchTool, pinnedLookup, createWebSearchTool, htmlToMarkdown, isPrivateAddress, readablePage, type Fetch } from "./web.ts";
 
 let k: Kit;
 afterEach(() => k?.close());
@@ -54,8 +54,8 @@ describe("assertPublicUrl", () => {
   });
 
   it("allows public hosts and the SearXNG origin only", async () => {
-    await expect(assertPublicUrl(new URL("https://example.com/a"), g)).resolves.toBeUndefined();
-    await expect(assertPublicUrl(new URL("http://127.0.0.1:8888/search?q=x"), { ...g, allowOrigin: "http://127.0.0.1:8888" })).resolves.toBeUndefined();
+    await expect(assertPublicUrl(new URL("https://example.com/a"), g)).resolves.toEqual(["93.184.216.34"]);
+    await expect(assertPublicUrl(new URL("http://127.0.0.1:8888/search?q=x"), { ...g, allowOrigin: "http://127.0.0.1:8888" })).resolves.toEqual([]);
     await expect(assertPublicUrl(new URL("http://127.0.0.1:9999/"), { ...g, allowOrigin: "http://127.0.0.1:8888" })).rejects.toThrow(/blocked/);
   });
 });
@@ -164,6 +164,62 @@ describe("web_fetch", () => {
     expect((await t.run({ url: "https://example.com/huge" }, k.ctx())).preview).toMatch(/too large/);
     expect((await t.run({ url: "https://example.com/js" }, k.ctx())).output).toContain("browser_navigate");
     expect((await t.run({ url: "https://example.com/api" }, k.ctx())).output).toBe(`{"a":1}`);
+  });
+
+  it("pins each hop to the vetted IP even if DNS answers differently the second time", async () => {
+    k = kit();
+    const answers = new Map<string, string[]>([["rebind.example", ["93.184.216.34", "127.0.0.1"]]]);
+    const resolved: string[] = [];
+    // Public on the first lookup, loopback on every later one: the classic rebinding trick.
+    const flip = new Map<string, number>();
+    const resolve = async (host: string) => {
+      resolved.push(host);
+      const n = flip.get(host) ?? 0;
+      flip.set(host, n + 1);
+      return n === 0 ? ["93.184.216.34"] : (answers.get(host) ?? ["127.0.0.1"]).slice(1);
+    };
+    const pinned: string[] = [];
+    const dispatchers: unknown[] = [];
+    const t = createWebFetchTool({
+      resolve,
+      pin: (addr) => (pinned.push(addr), { pinnedTo: addr }),
+      fetch: async (u, init) => {
+        dispatchers.push((init as { dispatcher?: unknown } | undefined)?.dispatcher);
+        if (u === "https://rebind.example/a") return new Response(null, { status: 302, headers: { location: "https://rebind.example/b" } });
+        return new Response(ARTICLE, { headers: { "content-type": "text/html" } });
+      },
+    });
+    // Hop 1 resolves public and connects to 93.184.216.34. Hop 2 asks DNS again, gets 127.0.0.1, and is blocked.
+    const r = await t.run({ url: "https://rebind.example/a" }, k.ctx());
+    expect(pinned).toEqual(["93.184.216.34"]);
+    expect(dispatchers).toEqual([{ pinnedTo: "93.184.216.34" }]);
+    expect(r.ok).toBe(false);
+    expect(r.preview).toMatch(/private/);
+  });
+
+  it("pins a public hop: the fetch carries a dispatcher bound to the vetted address", async () => {
+    k = kit();
+    const seen: unknown[] = [];
+    const t = createWebFetchTool({
+      resolve: async () => ["93.184.216.34"],
+      pin: (addr) => ({ pinnedTo: addr }),
+      fetch: async (_u, init) => (seen.push((init as { dispatcher?: unknown }).dispatcher), new Response(ARTICLE, { headers: { "content-type": "text/html" } })),
+    });
+    expect((await t.run({ url: "https://example.com/" }, k.ctx())).ok).toBe(true);
+    expect(seen).toEqual([{ pinnedTo: "93.184.216.34" }]);
+  });
+
+  it("pinnedLookup answers only the vetted address, whatever name is asked", () => {
+    const lk = pinnedLookup("93.184.216.34");
+    let got: unknown;
+    lk("anything.example", { all: true }, (_e, a) => (got = a));
+    expect(got).toEqual([{ address: "93.184.216.34", family: 4 }]);
+    let single: unknown[] = [];
+    lk("anything.example", {}, (_e, a, f) => (single = [a, f]));
+    expect(single).toEqual(["93.184.216.34", 4]);
+    let v6: unknown;
+    pinnedLookup("2606:4700:4700::1111")("x", { all: true }, (_e, a) => (v6 = a));
+    expect(v6).toEqual([{ address: "2606:4700:4700::1111", family: 6 }]);
   });
 
   it("may reach the SearXNG origin but no other local address", async () => {

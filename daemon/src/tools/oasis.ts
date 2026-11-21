@@ -277,7 +277,7 @@ export function createOasisTools(deps: OasisDeps): LeadTool[] {
     effect: "changesState",
     schema: {
       type: "object",
-      properties: { pr: { type: "integer" }, method: { type: "string", enum: METHODS }, delete_branch: { type: "boolean" } },
+      properties: { pr: { type: "integer" }, method: { type: "string", enum: METHODS } },
       required: ["pr"],
     },
     run: (input, ctx) =>

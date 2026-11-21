@@ -71,7 +71,7 @@ describe("allowlist", () => {
       "git status", "git diff HEAD~1 --stat", "git log main..HEAD~2", "git show HEAD:a.txt", "git branch", "git branch -a", "git branch --list 'feat*'", "git branch --contains abc123",
       "gh pr view 12", "gh pr diff 12", "gh pr list --state open", "gh pr checks 12", "gh pr status",
       "ls", "ls -la src", "cat a.txt", "wc -l a.txt", "head -n 5 a.txt", "tail -5 a.txt",
-      "rg needle", "rg -n needle src", "rg -e needle -g '*.ts'", "rg needle a.txt",
+      "rg --files", "rg --files src", "rg --files -g '*.ts'", "rg needle", "rg -n needle src", "rg -e needle -g '*.ts'", "rg needle a.txt",
     ]) {
       expect(() => checkCommand(ok, s), ok).not.toThrow();
     }
@@ -98,6 +98,7 @@ describe("allowlist", () => {
     "ls -R --color=always",
     "tail -f a.txt", "tail --follow a.txt", "head", "cat", "wc",
     "rg --pre sh needle", "rg --pre=sh needle", "rg -z needle", "rg --search-zip needle", "rg -L needle", "rg --follow needle", "rg -f pats.txt", "rg --file=pats.txt",
+    "rg --files /etc", "rg --files -- /etc", "rg --files ..", "rg --files src /etc", "rg --files -g '*.ts' /", "rg --type-list", "ls -RL .", "ls -R", "ls -L .", "ls -H .", "ls -laR", "ls -lL /",
     "rg --hostname-bin=sh x", "rg --type-add=x:y needle", "rg --ignore-file=/etc/x needle", "rg -uzn needle",
   ])("refuses %s", (line) => {
     expect(() => checkCommand(line, scope()), line).toThrow();

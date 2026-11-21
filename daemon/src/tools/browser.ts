@@ -3,9 +3,11 @@
 // browser unless `playwrightLauncher` is used by the daemon.
 
 import { existsSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 import type { LeadTool } from "../core/index.ts";
+import { assertPublicUrl, defaultResolver, type Resolver } from "./web.ts";
 import { asObj, clip, fail, guarded, InputError, ok, reqStr, str } from "./util.ts";
 
 export interface BrowserTab {
@@ -19,20 +21,43 @@ export interface BrowserTab {
   close(): Promise<void>;
 }
 
+/** Rejects (throws) for a URL the browser must not load: non-http(s), loopback, private, link-local, metadata. */
+export type UrlGuard = (url: string) => Promise<void>;
+
+export function publicUrlGuard(resolve: Resolver = defaultResolver): UrlGuard {
+  const cache = new Map<string, Promise<void>>();
+  return async (raw) => {
+    const u = new URL(httpUrl(raw));
+    let p = cache.get(u.host);
+    if (!p) {
+      p = assertPublicUrl(u, { resolve }).then(() => undefined);
+      cache.set(u.host, p);
+      p.catch(() => cache.delete(u.host));
+    }
+    await p;
+  };
+}
+
 export interface BrowserLauncher {
-  /** Open a fresh tab in the dedicated browser. */
-  open(): Promise<BrowserTab>;
+  /**
+   * Open a fresh tab in the dedicated browser. `allow` must be called with the URL of every request the
+   * tab makes (navigations, redirects, subresources); the request is aborted when it rejects.
+   */
+  open(allow: UrlGuard): Promise<BrowserTab>;
 }
 
 /** One tab per workspace, opened on first use. The loop (or the daemon) calls `closeTurn` when a turn ends. */
 export class BrowserTabs {
   private readonly tabs = new Map<string, Promise<BrowserTab>>();
-  constructor(private readonly launcher: BrowserLauncher) {}
+  constructor(
+    private readonly launcher: BrowserLauncher,
+    readonly guard: UrlGuard = publicUrlGuard(),
+  ) {}
 
   tab(workspace: string): Promise<BrowserTab> {
     let t = this.tabs.get(workspace);
     if (!t) {
-      t = this.launcher.open();
+      t = this.launcher.open(this.guard);
       t.catch(() => this.tabs.delete(workspace));
       this.tabs.set(workspace, t);
     }
@@ -90,8 +115,11 @@ export function createBrowserTools(tabs: BrowserTabs): LeadTool[] {
     run: (input, ctx) =>
       guarded(async () => {
         const url = httpUrl(reqStr(asObj(input), "url", 2000));
+        await tabs.guard(url);
         const tab = await tabs.tab(ctx.workspace);
         const nav = await tab.navigate(url);
+        // A redirect the launcher's request guard missed still must not leave the page on a private host.
+        await tabs.guard(nav.url);
         const snap = await tab.snapshot();
         return ok(`Opened ${nav.title || nav.url}`, `${needsYouNote(snap)}URL: ${nav.url}\nTitle: ${nav.title}\n\n${clip(snap, MAX_SNAPSHOT)}`);
       }),
@@ -175,6 +203,11 @@ export interface PlaywrightOptions {
   profileDir: string;
 }
 
+/** The dedicated browser's folders under a home directory. Never the user's Chrome. */
+export function defaultBrowserPaths(home: string = homedir()): PlaywrightOptions {
+  return { chromeDir: join(home, ".oasis", "browser", "chrome"), profileDir: join(home, ".oasis", "browser", "profile") };
+}
+
 /** Find the Chrome for Testing binary under `chromeDir` (macOS app bundle layout). */
 export function findChromeBinary(chromeDir: string): string | undefined {
   const stack = [chromeDir];
@@ -195,7 +228,7 @@ export function findChromeBinary(chromeDir: string): string | undefined {
   return undefined;
 }
 
-export function playwrightLauncher(opts: PlaywrightOptions): BrowserLauncher {
+export function playwrightLauncher(opts: PlaywrightOptions = defaultBrowserPaths()): BrowserLauncher {
   let ctxPromise: Promise<import("playwright-core").BrowserContext> | undefined;
   const context = () => {
     ctxPromise ??= (async () => {
@@ -220,8 +253,19 @@ export function playwrightLauncher(opts: PlaywrightOptions): BrowserLauncher {
     return ctxPromise;
   };
   return {
-    async open() {
+    async open(allow) {
       const page = await (await context()).newPage();
+      // Every request the page makes (navigation, redirect hop, subresource) passes the guard, or is aborted.
+      // Chrome resolves DNS itself, so this checks the name, not the connection.
+      await page.route("**/*", async (route) => {
+        try {
+          await allow(route.request().url());
+        } catch {
+          await route.abort("blockedbyclient");
+          return;
+        }
+        await route.continue();
+      });
       const loc = (ref: string) => page.locator(`aria-ref=${ref}`);
       return {
         async navigate(url) {
