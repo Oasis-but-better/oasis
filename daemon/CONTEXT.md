@@ -61,4 +61,12 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/dictation/wav.ts` | `encodeWav`: 16 kHz mono 16-bit WAV header around PCM |
 | `src/dictation/index.ts` | Stream G exports |
 | `src/dictation/*.test.ts` | Stream G tests: pool rotation and cool-down, draft cadence, final, WAV header (fake fetch and clock, no network) |
-| `src/tools/` `workers/` | Empty stubs, one per build stream (D, E) |
+| `src/tools/index.ts` | Stream D: `createLeadTools` builds the `LeadTool[]` registry for `LeadAgent`; `closeTurn` closes the workspace's browser tab |
+| `src/tools/util.ts`, `scope.ts` | Input checks, result builders; `scopedPath` (real-path check inside workspace repos, symlinks followed) |
+| `src/tools/repo.ts` | `Read`, `Glob`, `Grep` (pure Node, repo-scoped) |
+| `src/tools/bash.ts` | Read-only `Bash`: own argv parser, no shell, per-program allowlist (git, gh pr, ls, cat, wc, head, tail, rg), injectable `ArgvRunner` |
+| `src/tools/oasis.ts`, `workerService.ts` | `oasis.*` tools; `WorkerService` is the interface stream E implements; `merge_pr` and `set_check` run F's handlers |
+| `src/tools/web.ts`, `searxng.ts` | `web_search` (SearXNG JSON), `web_fetch` (Readability to Markdown, private IPs blocked, per-hop redirect check); SearXNG setup plan (commands only) |
+| `src/tools/browser.ts` | `browser_*` tools over an injectable `BrowserLauncher`; `playwrightLauncher` for the dedicated Chrome for Testing (untested live) |
+| `src/tools/testkit.ts`, `*.test.ts` | Test only: workspace store kit; repo, bash, oasis, web, browser tests (no network, no browser) |
+| `src/workers/` | Empty stub for build stream E |
