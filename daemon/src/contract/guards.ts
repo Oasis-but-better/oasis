@@ -262,10 +262,12 @@ export function parseServerFrame(input: unknown): Result<ServerFrame> {
     case "state":
       return ok(shape({ entity: isEntity, id: str, value: any })(x) && "value" in x, "state");
     case "ack":
-      return ok(shape({ id: str, ok: bool, error: opt(str) })(x), "ack");
+      return ok(shape({ id: str, ok: bool, error: opt(str), result: opt(any) })(x), "ack");
     case "dictation":
       return ok(
-        shape({ id: str })(x) && ((str(x.draft) && x.final === undefined) || (str(x.final) && x.draft === undefined)),
+        shape({ id: str })(x) &&
+          [x.draft, x.final, x.error].filter((v) => v !== undefined).length === 1 &&
+          (str(x.draft) || str(x.final) || str(x.error)),
         "dictation",
       );
     case "paired":

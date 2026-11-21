@@ -21,7 +21,7 @@ The messages between the app and a daemon. One WebSocket per Mac, at `wss://<Mag
 | `event` | One session-log line, exactly as stored (`seq`, `ts`, `session`, `type`, …) |
 | `state` | `{entity, id, value}`: an upsert of one workspace, task, PR, plan, plan limit or setting. `value: null` removes it. Each plan version is its own entity, id `<plan id>:<version>` |
 | `ack` | `{id, ok, error, result}` for a command. `result` is command-specific: `workspace.create` returns `{workspace}` (the new id, a slug of the name) |
-| `dictation` | `{id, draft│final, text}` |
+| `dictation` | `{id, draft│final, text}`, or `{id, error}` when transcription fails |
 | `delta` | `{session, turn, text}`: streamed text of the lead's reply while it is being written. Not stored and not replayed; the `assistant_text` event that follows replaces it |
 
 State is held as entities, not rebuilt from events, because the app holds it that way. Entity fields follow the app's model types in `ios/Sources/Model.swift`; the TypeScript types in `daemon/src/contract/entities.ts` are the source both sides follow.

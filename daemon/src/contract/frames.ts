@@ -70,7 +70,8 @@ export interface AckFrame {
 
 export type DictationFrame =
   | { type: "dictation"; id: string; draft: string }
-  | { type: "dictation"; id: string; final: string };
+  | { type: "dictation"; id: string; final: string }
+  | { type: "dictation"; id: string; error: string };
 
 export interface PairedFrame {
   type: "paired";
