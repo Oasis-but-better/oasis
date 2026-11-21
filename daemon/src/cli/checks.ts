@@ -69,6 +69,8 @@ interface WorkerCli {
   version: string[];
   /** Command that exits 0 only when logged in. Null when the CLI has no known login check. */
   login: string[] | null;
+  /** When set, login also needs this to accept stdout (for CLIs that exit 0 when signed out). */
+  loginOk?: (stdout: string) => boolean;
   loginHint: string;
   installHint: string;
 }
@@ -76,8 +78,24 @@ interface WorkerCli {
 export const WORKER_CLIS: readonly WorkerCli[] = [
   { id: "claude", label: "Claude Code", version: ["--version"], login: ["auth", "status"], loginHint: "Run: claude auth login", installHint: "Run: npm i -g @anthropic-ai/claude-code" },
   { id: "codex", label: "Codex", version: ["--version"], login: ["login", "status"], loginHint: "Run: codex login", installHint: "Run: npm i -g @openai/codex" },
-  { id: "agy", label: "Antigravity", version: ["--version"], login: null, loginHint: "Run: agy, and sign in", installHint: "Install Antigravity from antigravity.google" },
+  {
+    id: "agy",
+    label: "Antigravity",
+    version: ["--version"],
+    // `/usage` is a local command: no model call. It reports quota only when signed in.
+    login: ["-p", "/usage", "--output-format", "json"],
+    loginOk: agyUsageOk,
+    loginHint: "Run: agy, and sign in", installHint: "Install Antigravity from antigravity.google" },
 ];
+
+export function agyUsageOk(stdout: string): boolean {
+  try {
+    const j = JSON.parse(stdout) as { status?: string; response?: string };
+    return j.status === "SUCCESS" && /Limit Remaining/i.test(j.response ?? "");
+  } catch {
+    return false;
+  }
+}
 
 export async function checkWorkerCli(runner: Runner, cli: WorkerCli): Promise<CheckResult> {
   const base = { id: cli.id, label: cli.label, required: false } as const;
@@ -87,7 +105,7 @@ export async function checkWorkerCli(runner: Runner, cli: WorkerCli): Promise<Ch
     return { ...base, status: "unknown", detail: `${v.stdout.trim().split("\n")[0] ?? ""} (login not checkable)`.trim(), hint: cli.loginHint };
   }
   const l = await runner.run(cli.id, cli.login, { timeoutMs: 20_000 });
-  return l.code === 0
+  return l.code === 0 && (cli.loginOk?.(l.stdout) ?? true)
     ? { ...base, status: "ok", detail: "installed, logged in" }
     : { ...base, status: "warn", detail: "installed, not logged in", hint: cli.loginHint };
 }

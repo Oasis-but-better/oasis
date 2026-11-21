@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fixedClock } from "../core/clock.ts";
 import { consumePairCode } from "../server/pairing.ts";
 import { Store } from "../store/index.ts";
-import { blockingFailures, checkNode, runChecks } from "./checks.ts";
+import { agyUsageOk, blockingFailures, checkNode, runChecks } from "./checks.ts";
 import type { CliContext, Io } from "./context.ts";
 import { hasKey, setKey } from "./keychain.ts";
 import { autostartOff, autostartOn, plistContent } from "./launchd.ts";
@@ -143,7 +143,16 @@ describe("onboarding checks", () => {
     expect(by.codex?.status).toBe("missing");
     expect(by.docker?.status).toBe("missing");
     expect(by.docker?.required).toBe(false);
-    expect(by.agy?.status).toBe("unknown");
+    expect(by.agy?.status).toBe("warn");
+  });
+
+  it("reads Antigravity sign-in from /usage", async () => {
+    const usage = JSON.stringify({ status: "SUCCESS", response: "Gemini Models\tWeekly Limit Remaining\t100%\t2026-11-28T13:41:57Z\n" });
+    const runner = fakeRunner((cmd, args) => (cmd === "agy" && args[0] === "-p" ? ok(usage) : undefined));
+    const by = Object.fromEntries((await runChecks(runner, "v25.0.0")).map((r) => [r.id, r]));
+    expect(by.agy?.status).toBe("ok");
+    expect(agyUsageOk("not json")).toBe(false);
+    expect(agyUsageOk(JSON.stringify({ status: "ERROR", response: "" }))).toBe(false);
   });
 
   it("falls back to the Tailscale app binary", async () => {
