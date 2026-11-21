@@ -1,5 +1,6 @@
 // All CLI paths, rooted at a configurable home so tests never touch the real `~`.
-//   OASIS_HOME       the data dir (default ~/.oasis). The Store reads the same variable.
+//   OASIS_HOME       the Oasis root (default ~/.oasis). The Store's own default dir is OASIS_HOME itself,
+//                    but the CLI always passes `<root>/data`, so the database lives in `data/`.
 //   OASIS_USER_HOME  stands in for `~` (workspaces, LaunchAgents, ~/.local/bin).
 //                    When OASIS_HOME is set and this is not, it is `<OASIS_HOME>/home`, never the real `~`.
 
@@ -21,7 +22,7 @@ export interface Paths {
   pidFile: string;
   setupFile: string;
   /** Two-slot install: slots/a, slots/b, current symlink, state.json, logs/ */
-  app: { dir: string; slots: string; current: string; state: string; logs: string };
+  app: { dir: string; lock: string; slots: string; current: string; state: string; logs: string };
   launchAgents: string;
   plist: string;
   binDir: string;
@@ -42,6 +43,7 @@ export function resolvePaths(env: NodeJS.ProcessEnv = process.env): Paths {
     setupFile: join(root, "setup.json"),
     app: {
       dir: appDir,
+      lock: join(appDir, "update.lock"),
       slots: join(appDir, "slots"),
       current: join(appDir, "current"),
       state: join(appDir, "state.json"),

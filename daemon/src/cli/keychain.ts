@@ -29,7 +29,9 @@ export async function setKey(runner: Runner, account: string, value: string): Pr
   if (/[\r\n]/.test(value)) return false;
   const line = `add-generic-password -U -s ${quote(KEYCHAIN_SERVICE)} -a ${quote(account)} -w ${quote(value)}\n`;
   const r = await runner.run("security", ["-i"], { input: line });
-  return r.code === 0;
+  // `security -i` can exit 0 after a failed command; confirm the item exists.
+  if (r.code !== 0 || r.stderr.trim() !== "") return false;
+  return hasKey(runner, account);
 }
 
 export async function deleteKey(runner: Runner, account: string): Promise<boolean> {

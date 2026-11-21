@@ -2,7 +2,7 @@
 // A failed build or verify leaves the running daemon alone. A failed restart rolls the symlink back.
 // Design follows the old fork's scripts/app-channel.mjs (two slots, staged build, swap); the code is new.
 
-import { appendFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CliContext } from "./context.ts";
 import type { RunResult } from "./runner.ts";
@@ -40,7 +40,43 @@ export function sourceFromEntry(entry: string): string {
 const fail = (message: string, extra: Partial<UpdateResult> = {}): UpdateResult => ({ ok: false, outcome: "failed", message, ...extra });
 const tail = (r: RunResult) => (r.stderr.trim() || r.stdout.trim()).split("\n").slice(-3).join(" | ");
 
+export const LOCK_STALE_MS = 10 * 60_000;
+
+/** O_EXCL lock so two updates cannot run at once. A lock older than LOCK_STALE_MS is taken over. */
+function acquireLock(ctx: CliContext): boolean {
+  const file = ctx.paths.app.lock;
+  mkdirSync(dirname(file), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(file, "wx");
+      writeSync(fd, JSON.stringify({ pid: process.pid, at: ctx.clock.now().toISOString() }));
+      closeSync(fd);
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      let at = 0;
+      try {
+        at = Date.parse((JSON.parse(readFileSync(file, "utf8")) as { at: string }).at);
+      } catch {
+        // unreadable lock counts as stale
+      }
+      if (ctx.clock.now().getTime() - at < LOCK_STALE_MS) return false;
+      rmSync(file, { force: true });
+    }
+  }
+  return false;
+}
+
 export async function updateDaemon(ctx: CliContext, opts: UpdateOptions): Promise<UpdateResult> {
+  if (!acquireLock(ctx)) return fail(`another update is running (lock ${ctx.paths.app.lock})`);
+  try {
+    return await updateLocked(ctx, opts);
+  } finally {
+    rmSync(ctx.paths.app.lock, { force: true });
+  }
+}
+
+async function updateLocked(ctx: CliContext, opts: UpdateOptions): Promise<UpdateResult> {
   const { paths, runner } = ctx;
   const state = readState(paths);
   // install.sh's shim exports OASIS_SOURCE (the clone), because a slot's own path is not the clone.

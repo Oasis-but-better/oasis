@@ -48,6 +48,20 @@ const healthyMac: Handler = (cmd, args) => {
   return undefined;
 };
 
+/** healthyMac with a working Keychain: `security -i` stores, find-generic-password finds. */
+function keychainMac(): Handler {
+  const stored = new Set<string>();
+  return (cmd, args, opts) => {
+    if (cmd === "security" && args[0] === "-i") {
+      const m = /-a "([^"]+)"/.exec(opts.input ?? "");
+      if (m) stored.add(m[1]!);
+      return ok();
+    }
+    if (cmd === "security" && args[0] === "find-generic-password") return stored.has(args[args.indexOf("-a") + 1]!) ? ok() : bad("not found", 44);
+    return healthyMac(cmd, args, opts);
+  };
+}
+
 function scriptedIo(answers: { secrets?: string[]; confirms?: boolean[] } = {}): Io & { out: string[] } {
   const out: string[] = [];
   const secrets = [...(answers.secrets ?? [])];
@@ -158,6 +172,17 @@ describe("keychain", () => {
     expect(probe).not.toContain("-g");
   });
 
+  it("reports failure when security exits 0 but stored nothing", async () => {
+    const runner = fakeRunner(() => bad("not found", 44)); // `security -i` ok? no: every call fails the probe
+    const liar = fakeRunner((_c, args) => (args[0] === "-i" ? ok() : bad("not found", 44)));
+    expect(await setKey(liar, "deepseek", "v")).toBe(false);
+    expect(await setKey(runner, "deepseek", "v")).toBe(false);
+    const stderrLiar = fakeRunner((_c, args) => (args[0] === "-i" ? { code: 0, stdout: "", stderr: "SecKeychainItemCreate failed" } : ok()));
+    expect(await setKey(stderrLiar, "deepseek", "v")).toBe(false);
+    const honest = fakeRunner(() => ok());
+    expect(await setKey(honest, "deepseek", "v")).toBe(true);
+  });
+
   it("refuses a multi-line value", async () => {
     expect(await setKey(fakeRunner(() => ok()), "x", "a\nb")).toBe(false);
   });
@@ -167,7 +192,7 @@ describe("keychain", () => {
 
 describe("onboarding", () => {
   it("runs end to end, never prints a key, writes folders, plist and setup marker", async () => {
-    const runner = fakeRunner(healthyMac);
+    const runner = fakeRunner(keychainMac());
     const io = scriptedIo({ secrets: ["sk-test-SECRET-123", ""], confirms: [true, true] });
     const ctx = makeCtx(runner, io);
     expect(isSetUp(ctx)).toBe(false);
@@ -387,6 +412,20 @@ describe("update", () => {
     const r = await updateDaemon(ctx, { restart: okRestart, isRunning: () => false });
     expect(r.ok).toBe(true);
     expect(restarts).toHaveLength(0);
+  });
+
+  it("a held lock blocks a second update; a stale lock is taken over; the lock is released", async () => {
+    const { ctx } = setup();
+    mkdirSync(ctx.paths.app.dir, { recursive: true });
+    writeFileSync(ctx.paths.app.lock, JSON.stringify({ pid: 1, at: ctx.clock.now().toISOString() }));
+    const blocked = await updateDaemon(ctx, { restart: okRestart, isRunning: () => true });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.message).toContain("another update is running");
+    expect(existsSync(ctx.paths.app.lock)).toBe(true); // not ours: left alone
+    (ctx.clock as unknown as { advance(ms: number): void }).advance(11 * 60_000);
+    const r = await updateDaemon(ctx, { restart: okRestart, isRunning: () => true });
+    expect(r.ok).toBe(true);
+    expect(existsSync(ctx.paths.app.lock)).toBe(false);
   });
 
   it("a failed fetch changes nothing", async () => {
