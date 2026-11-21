@@ -107,3 +107,19 @@ describe("recorder", () => {
     expect(responses).toEqual([{ content: [{ type: "text", text: "recorded" }], stopReason: "stop" }]);
   });
 });
+
+describe("recorder redaction", () => {
+  it("redacts model text and tool arguments before writing responses", () => {
+    const out = join(dir, "rec2");
+    const rec = new Recorder(out, () => "2026-11-21T08:32:04.000Z", () => ["hunter2-known-secret"]);
+    rec.response(S, fauxAssistantMessage([
+      fauxText("the key is hunter2-known-secret and sk-abcdef123456789012345"),
+      fauxToolCall("oasis_echo", { token: "hunter2-known-secret", nested: { k: "sk-abcdef123456789012345" } }, { id: "c1" }),
+    ]));
+    const file = readdirSync(out).find((f) => f.endsWith(".responses.json"))!;
+    const raw = readFileSync(join(out, file), "utf8");
+    expect(raw).not.toContain("hunter2-known-secret");
+    expect(raw).not.toContain("sk-abcdef123456789012345");
+    expect(raw).toContain("[redacted]");
+  });
+});

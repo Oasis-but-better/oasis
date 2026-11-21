@@ -3,7 +3,7 @@
 // Agent sessions and worker sessions both use `tool_call`, `tool_result` and `thinking`
 // with different fields: pick the union by the session prefix (see guards.ts).
 
-import type { Billing, Phase, SessionId, Source, ThinkingVisibility, ToolKind, WorkerProvider } from "./common.ts";
+import type { Billing, Phase, Pushback, SessionId, Source, ThinkingVisibility, ToolKind, WorkerProvider } from "./common.ts";
 
 /** Fields the store adds to every line. */
 export interface Envelope {
@@ -125,6 +125,8 @@ export interface ContextEvent {
   plan_limits: { provider: WorkerProvider; used?: number; resets_at?: string }[];
   /** Open asks, approvals and memory proposals, by call id. */
   pending: { asks: string[]; approvals: string[]; memory: string[] };
+  /** Pushback level the system prompt of this request was built with. */
+  pushback?: Pushback;
 }
 
 export interface WorkerReportEvent {

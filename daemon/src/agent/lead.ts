@@ -19,6 +19,7 @@ import type { Bus, Clock, LeadTool } from "../core/index.ts";
 import type { Store } from "../store/index.ts";
 import { COMPACTION_PROMPT, contextLimit, idleMinutes, overSizeLimit, IDLE_MS, MIN_IDLE_TOKENS } from "./compaction.ts";
 import { promptSnapshot, systemPrompt } from "./prompt.ts";
+import { failureCode, parseResetsAt } from "./errors.ts";
 import { usageRecord, type UsageRecord } from "./pricing.ts";
 import type { Recorder } from "./recorder.ts";
 import { buildRequest, INTERRUPTED_TEXT, LIMIT_NOTE, type BuildOptions, type BuiltRequest, type ContextBody, type TurnLimits } from "./request.ts";
@@ -53,8 +54,6 @@ export interface LeadDeps {
   /** Polled after each turn. */
   balance?: { poll(): Promise<unknown> };
   recorder?: Recorder;
-  /** Ephemeral token stream for the server; deltas are never logged. */
-  onDelta?: (workspace: string, d: { kind: "text" | "thinking"; delta: string }) => void;
 }
 
 export const MAX_TOOL_CALLS = 40;
@@ -95,6 +94,10 @@ interface TurnState {
   requests: number;
   failed?: string;
   args: Map<string, unknown>;
+  /** Seq of this turn's `turn_started` line: ids the turn's `delta` frames. */
+  turn: number;
+  /** Clock time when the current request was sent: DeepSeek bills by request start. */
+  reqStart?: Date;
   /** A size compaction failed this turn: do not try again before every request. */
   compactFailed?: boolean;
 }
@@ -190,7 +193,7 @@ export class LeadAgent {
   /**
    * Crash recovery, on daemon start. A turn left open (no `turn_ended`) is closed: calls with no result get an
    * "interrupted" result, then `turn_ended` marked `interrupted`. A paused turn stays paused. With `resume`, a session
-   * that was cut off mid-work, or has an unanswered trigger, starts a new turn. Returns the sessions it touched.
+   * that was cut off mid-work, whose paused turn was answered but never resumed, or that has an unanswered trigger, starts a new turn. Returns the sessions it touched.
    */
   async recover(opts: { resume?: boolean } = {}): Promise<SessionId[]> {
     const touched: SessionId[] = [];
@@ -212,9 +215,10 @@ export class LeadAgent {
         cut = interrupted && this.openPauses(this.events(s)).length === 0;
         touched.push(s);
       }
-      if (opts.resume && (cut || this.wantsTurn(ws))) starts.push(ws);
+      // `cut`: work was cut off. `answeredResume`: the answer's result was logged but the next turn never started.
+      if (opts.resume && (cut || this.answeredResume(this.events(s)) || this.wantsTurn(ws))) starts.push(ws);
     }
-    await Promise.all(starts.map((ws) => this.notify(ws).then(() => (this.queueTurnIfCut(ws)))));
+    await Promise.all(starts.map((ws) => this.enqueue(ws, () => this.runTurn(ws))));
     return touched;
   }
 
@@ -256,15 +260,19 @@ export class LeadAgent {
     return p;
   }
 
-  /** After `recover({resume})` closed a cut-off turn: run it once if drain found no trigger. */
-  private queueTurnIfCut(workspace: string): Promise<void> {
-    const evs = this.events(this.session(workspace));
-    const last = [...evs].reverse().find((e) => e.type === "turn_ended");
-    if (last?.type === "turn_ended" && last.interrupted && !this.openPauses(evs).length) {
-      const afterCut = evs.slice(evs.indexOf(last) + 1).some((e) => e.type === "turn_started");
-      if (!afterCut) return this.enqueue(workspace, () => this.runTurn(workspace));
+  /** A paused turn ended, every pause got its result, and no turn started after: the crash hit between the two. */
+  private answeredResume(evs: AgentLogEvent[]): boolean {
+    let end = -1;
+    for (let i = evs.length - 1; i >= 0; i--) {
+      if (evs[i]!.type === "turn_ended") {
+        end = i;
+        break;
+      }
     }
-    return Promise.resolve();
+    if (end < 0) return false;
+    const after = evs.slice(end + 1);
+    if (after.some((e) => e.type === "turn_started") || !after.some((e) => e.type === "tool_result")) return false;
+    return this.openPauses(evs).length === 0;
   }
 
   // ---- Log helpers ----
@@ -370,11 +378,11 @@ export class LeadAgent {
     return contextLimit(this.d.contextLimit?.(workspace) ?? ws?.context_limit, this.d.model.contextWindow);
   }
 
-  private buildOptions(workspace: string): BuildOptions {
+  private buildOptions(workspace: string, pushback: Pushback): BuildOptions {
     const snap = promptSnapshot(this.d.store, this.d.clock, workspace);
     const m = this.d.model;
     return {
-      system: systemPrompt(this.pushback(), snap.layer),
+      system: systemPrompt(pushback, snap.layer),
       tools: this.decls,
       model: { api: m.api, provider: m.provider, id: m.id },
       wire: wireName,
@@ -383,8 +391,14 @@ export class LeadAgent {
     };
   }
 
+  /** The prompt's pushback comes from the logged `context` line, so a request rebuilds from the log alone. */
   private build(workspace: string, evs: AgentLogEvent[], extra: Partial<BuildOptions> = {}): BuiltRequest {
-    return buildRequest(evs, { ...this.buildOptions(workspace), ...extra });
+    let level: Pushback | undefined = extra.context?.pushback;
+    for (let i = evs.length - 1; level === undefined && i >= 0; i--) {
+      const e = evs[i]!;
+      if (e.type === "context") level = e.pushback;
+    }
+    return buildRequest(evs, { ...this.buildOptions(workspace, level ?? this.pushback()), ...extra });
   }
 
   /** Live state for the `context` event: tasks, PRs, plan, plan limits, and what waits on the user. */
@@ -406,6 +420,7 @@ export class LeadAgent {
         return { provider: l.provider, ...(w ? { used: w.used, resets_at: w.resets_at } : {}) };
       }),
       pending,
+      pushback: this.pushback(),
     };
   }
 
@@ -413,7 +428,7 @@ export class LeadAgent {
 
   private async runTurn(workspace: string): Promise<void> {
     const session = this.session(workspace);
-    const st: TurnState = { tokensIn: 0, tokensOut: 0, cost: 0, priced: false, paused: false, limitFinal: false, requests: 0, args: new Map() };
+    const st: TurnState = { tokensIn: 0, tokensOut: 0, cost: 0, priced: false, paused: false, limitFinal: false, requests: 0, args: new Map(), turn: 0 };
     let crash: string | undefined;
     try {
       await this.compactBySize(workspace, st);
@@ -425,10 +440,11 @@ export class LeadAgent {
         evs = this.events(session);
       }
       const dry = this.build(workspace, evs, { context: this.contextBody(workspace, evs) });
-      this.append(session, {
+      const started = this.append(session, {
         type: "turn_started", runtime: "oasis", model: this.d.model.id, billing: this.billing,
         context_tokens: estimateMessagesTokens(dry.messages),
       });
+      st.turn = started.seq;
       const tools = this.agentTools(workspace, session);
       const context: AgentContext = { messages: dry.messages, tools };
       const level = this.d.thinking ?? (this.d.model.reasoning ? "high" : "off");
@@ -451,16 +467,21 @@ export class LeadAgent {
     }
     try {
       const failure = crash ?? st.failed;
-      this.closeTurn(session, st, failure, crash !== undefined ? "internal_error" : "provider_error");
+      this.closeTurn(session, st, failure, crash !== undefined);
     } catch {
       // The store is gone (daemon stopping): recovery closes this turn on the next start.
     }
     if (this.d.balance) void Promise.resolve(this.d.balance.poll()).catch(() => undefined);
   }
 
-  private closeTurn(session: SessionId, st: TurnState, failure: string | undefined, code: string): void {
+  private closeTurn(session: SessionId, st: TurnState, failure: string | undefined, crashed: boolean): void {
     for (const c of this.dangling(this.events(session))) this.appendResult(session, c.call, false, INTERRUPTED_TEXT);
-    if (failure !== undefined) this.append(session, { type: "error", code, message: failure });
+    if (failure !== undefined) {
+      const resets = crashed ? undefined : parseResetsAt(failure, this.d.clock.now());
+      this.append(session, {
+        type: "error", code: crashed ? "internal_error" : failureCode(failure), message: failure, ...(resets ? { resets_at: resets } : {}),
+      });
+    }
     this.append(session, {
       type: "turn_ended", tokens_in: st.tokensIn, tokens_out: st.tokensOut, ...(st.priced ? { cost: st.cost } : {}),
     });
@@ -475,6 +496,7 @@ export class LeadAgent {
     const built = this.build(workspace, [...evs, ctx]);
     st.limitFinal = built.limitFinal;
     st.requests++;
+    st.reqStart = this.d.clock.now();
     return built.messages;
   }
 
@@ -509,8 +531,7 @@ export class LeadAgent {
     switch (ev.type) {
       case "message_update": {
         const a = ev.assistantMessageEvent;
-        if (a.type === "text_delta") this.d.onDelta?.(workspace, { kind: "text", delta: a.delta });
-        else if (a.type === "thinking_delta") this.d.onDelta?.(workspace, { kind: "thinking", delta: a.delta });
+        if (a.type === "text_delta" && a.delta) this.d.bus?.emit("delta", { session, turn: st.turn, text: a.delta });
         break;
       }
       case "message_end":
@@ -545,7 +566,7 @@ export class LeadAgent {
     this.d.recorder?.response(session, m);
     const failed = m.stopReason === "error" || m.stopReason === "aborted";
     if (!failed || m.usage.totalTokens > 0) {
-      const rec = usageRecord("request", this.d.model, this.billing, m.usage, this.d.clock.now());
+      const rec = usageRecord("request", this.d.model, this.billing, m.usage, st.reqStart ?? this.d.clock.now());
       this.d.store.addUsage(session, rec);
       st.tokensIn += rec.context_tokens;
       st.tokensOut += rec.output;
@@ -610,12 +631,13 @@ export class LeadAgent {
     const input = this.build(workspace, evs).messages;
     const before = estimateMessagesTokens(input);
     const ask: UserMessage = { role: "user", content: COMPACTION_PROMPT, timestamp: this.d.clock.now().getTime() };
+    const startedAt = this.d.clock.now();
     const apiKey = await this.d.getApiKey?.(this.d.model.provider);
     const reply = await (await this.streamFn(this.d.model, normalizeContext({ messages: [...input, ask] }), {
       toolChoice: "none", sessionId: session, ...(apiKey ? { apiKey } : {}),
     })).result();
     if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new Error(reply.errorMessage ?? "compaction failed");
-    this.d.store.addUsage(session, usageRecord("compaction", this.d.model, this.billing, reply.usage, this.d.clock.now()));
+    this.d.store.addUsage(session, usageRecord("compaction", this.d.model, this.billing, reply.usage, startedAt));
     const summary = reply.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n").trim();
     if (!summary) throw new Error("compaction returned no summary");
     const probe = { seq: Number.MAX_SAFE_INTEGER, ts: this.d.clock.now().toISOString(), session, type: "compacted", reason, tokens_before: before, tokens_after: 0, summary } as AgentLogEvent;
