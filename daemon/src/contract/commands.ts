@@ -74,6 +74,7 @@ export type Command =
   | { cmd: "task.transcript"; args: { task: number } }
   | { cmd: "evidence.get"; args: { pr: number; item?: string } }
   | { cmd: "attachment.upload"; args: { id: string; name: string; type: string } }
+  | { cmd: "device.revoke"; args: { device: string } }
   | { cmd: "dictation.start"; args: { id: string } }
   | { cmd: "dictation.stop"; args: { id: string } };
 
@@ -87,7 +88,7 @@ export const COMMAND_NAMES = [
   "workspace.create", "workspace.update", "workspace.archive", "workspace.restore", "workspace.delete",
   "repo.add", "repo.remove", "settings.update", "provider.connect", "provider.disconnect",
   "apikey.set", "apikey.remove", "pr.diff", "task.transcript", "evidence.get",
-  "attachment.upload", "dictation.start", "dictation.stop",
+  "attachment.upload", "device.revoke", "dictation.start", "dictation.stop",
 ] as const satisfies readonly CommandName[];
 
 /** protocol.md "Queues while away" = Yes. `attachment.upload` queues with its message. */

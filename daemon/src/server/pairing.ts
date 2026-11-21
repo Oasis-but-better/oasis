@@ -44,10 +44,6 @@ export function consumePairCode(store: Store, code: string, clock: Clock = syste
   });
 }
 
-export function clearPairCodes(store: Store): void {
-  store.db.prepare("DELETE FROM settings WHERE id LIKE 'pair:%'").run();
-}
-
 /** Mint a token for a device and store its hash. The token is returned once and never stored. */
 export function issueToken(store: Store, device: string): string {
   const token = newToken();

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -134,6 +134,32 @@ describe("pairing", () => {
     await c.until(() => c.closed, "close");
   });
 
+  it("many bad codes across connections do not void a valid code", async () => {
+    await start();
+    const { code } = createPairCode(store, { clock });
+    for (let i = 0; i < 4; i++) {
+      const bad = await connect();
+      bad.send({ type: "pair", code: `00000${i}`, device: "x" });
+      bad.send({ type: "pair", code: `10000${i}`, device: "x" });
+      await bad.waitType("error", 2);
+    }
+    const c = await connect();
+    c.send({ type: "pair", code, device: "iPhone" });
+    await c.waitType("paired");
+  });
+
+  it("refuses a WebSocket upgrade that carries an Origin header", async () => {
+    await start();
+    const err = await new Promise<Error>((res) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}`, { origin: "http://evil.example" });
+      ws.on("error", res);
+      ws.on("open", () => res(new Error("opened")));
+    });
+    expect(err.message).not.toBe("opened");
+    const ok = await connect();
+    expect(ok.ws.readyState).toBe(WebSocket.OPEN);
+  });
+
   it("revoke by prefix drops the token and live sockets", async () => {
     await start();
     const token = issueToken(store, "iPhone");
@@ -145,6 +171,30 @@ describe("pairing", () => {
     const c2 = await hello(token);
     await c2.waitType("error");
     expect(c2.ofType("error")[0]).toMatchObject({ code: "unpaired" });
+  });
+});
+
+describe("device.revoke", () => {
+  it("revokes the caller's token, acks, and closes all its connections", async () => {
+    await start();
+    const token = issueToken(store, "iPhone");
+    const other = issueToken(store, "iPad");
+    const a = await hello(token);
+    const b = await hello(token);
+    const o = await hello(other);
+    await a.waitType("snapshot");
+    await b.waitType("snapshot");
+    await o.waitType("snapshot");
+    a.send({ type: "command", id: "rv1", cmd: "device.revoke", args: { device: "iPhone" } });
+    await a.waitType("ack");
+    expect(a.ofType("ack")[0]).toEqual({ type: "ack", id: "rv1", ok: true });
+    await a.until(() => a.closed, "close a");
+    await b.until(() => b.closed, "close b");
+    expect(o.closed).toBe(false);
+    expect(listDevices(store).filter((d) => d.revoked_at === null)).toHaveLength(1);
+    const again = await hello(token);
+    await again.waitType("error");
+    expect(again.ofType("error")[0]).toMatchObject({ code: "unpaired" });
   });
 });
 
@@ -375,5 +425,45 @@ describe("attachment.upload", () => {
     c.bin(new Uint8Array(0));
     await c.waitType("ack");
     expect(c.ofType("ack")[0]).toMatchObject({ ok: false, error: "attachment too large" });
+  });
+
+  it("refuses an id that already exists and keeps the first file", async () => {
+    await start();
+    const c = await hello(issueToken(store, "d"));
+    await c.waitType("snapshot");
+    c.send(up("dupfile"));
+    c.bin(Buffer.from("one"));
+    c.bin(new Uint8Array(0));
+    await c.waitType("ack");
+    c.send({ ...up("dupfile"), id: "cmd-other" });
+    await c.waitType("ack", 2);
+    expect(c.ofType("ack")[1]).toMatchObject({ id: "cmd-other", ok: false, error: "attachment id already exists" });
+    expect(readFileSync(join(dir, "attachments", "dupfile"), "utf8")).toBe("one");
+  });
+
+  it("over the cap: ack ok:false and no temp file left", async () => {
+    await start({ maxAttachmentBytes: 4 });
+    const c = await hello(issueToken(store, "d"));
+    await c.waitType("snapshot");
+    c.send(up("cap"));
+    c.bin(Buffer.from("123"));
+    c.bin(Buffer.from("456"));
+    c.bin(new Uint8Array(0));
+    await c.waitType("ack");
+    expect(c.ofType("ack")[0]).toMatchObject({ ok: false, error: "attachment too large" });
+    expect(existsSync(join(dir, "attachments", "cap"))).toBe(false);
+    expect(readdirSync(join(dir, "attachments"))).toEqual([]);
+  });
+
+  it("streams to a temp file that is gone after the rename", async () => {
+    await start();
+    const c = await hello(issueToken(store, "d"));
+    await c.waitType("snapshot");
+    c.send(up("tmpcheck"));
+    c.bin(Buffer.from("abc"));
+    await c.until(() => existsSync(join(dir, "attachments")) && readdirSync(join(dir, "attachments")).some((n) => n.endsWith(".part")), "temp file");
+    c.bin(new Uint8Array(0));
+    await c.waitType("ack");
+    expect(readdirSync(join(dir, "attachments")).sort()).toEqual(["tmpcheck", "tmpcheck.json"]);
   });
 });

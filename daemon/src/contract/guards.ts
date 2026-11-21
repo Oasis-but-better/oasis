@@ -183,6 +183,7 @@ const commandArgs: Record<Command["cmd"], V> = {
   "task.transcript": shape({ task: num }),
   "evidence.get": shape({ pr: num, item: opt(str) }),
   "attachment.upload": shape({ id: str, name: str, type: str }),
+  "device.revoke": shape({ device: str }),
   "dictation.start": shape({ id: str }),
   "dictation.stop": shape({ id: str }),
 };

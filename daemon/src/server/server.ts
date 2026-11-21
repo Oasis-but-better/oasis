@@ -6,8 +6,11 @@
 //   2. binary frames: the file bytes, in any chunk size
 //   3. the upload ends at an empty binary frame, or at the next text frame from the app
 //   The `ack` is sent when the upload ends. A repeated command id gets the first ack and its bytes are dropped.
+//   Chunks stream to a temp file in the attachments dir; the end marker renames it into place.
+//   An attachment id that already exists is refused.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
@@ -19,7 +22,7 @@ import { parseClientFrame } from "../contract/index.ts";
 import { systemClock } from "../core/clock.ts";
 import type { Bus, Clock, CommandContext, CommandHandler } from "../core/interfaces.ts";
 import type { Store } from "../store/index.ts";
-import { clearPairCodes, consumePairCode, hashToken, issueToken } from "./pairing.ts";
+import { consumePairCode, hashToken, issueToken, revokeDevice } from "./pairing.ts";
 import { buildSnapshot } from "./snapshot.ts";
 import type { MachineInfo } from "./snapshot.ts";
 
@@ -49,8 +52,6 @@ export interface ServerOptions {
   usage?: () => UsageSummary;
   /** Bad pairing attempts before a connection is closed. Default 3. */
   maxBadCodesPerConnection?: number;
-  /** Bad pairing attempts across all connections before every code is voided. Default 5. */
-  maxBadCodesTotal?: number;
 }
 
 export interface OasisServer {
@@ -68,7 +69,9 @@ interface Upload {
   type: string;
   cmdId: string;
   skip: boolean;
-  chunks: Buffer[];
+  /** Temp file path and open fd; null when skipped, refused or aborted. */
+  tmp: string | null;
+  fd: number | null;
   bytes: number;
   tooBig: boolean;
 }
@@ -88,12 +91,10 @@ export function createServer(opts: ServerOptions): OasisServer {
   const attachmentsDir = opts.attachmentsDir ?? join(store.dataDir, "attachments");
   const maxAttachment = opts.maxAttachmentBytes ?? 100 * 1024 * 1024;
   const maxBadPer = opts.maxBadCodesPerConnection ?? 3;
-  const maxBadTotal = opts.maxBadCodesTotal ?? 5;
   const handlers = new Map<string, CommandHandler<CommandName, never>>();
   for (const h of opts.handlers ?? []) handlers.set(h.cmd, h);
   const inflight = new Map<string, Promise<AckFrame>>();
   const conns = new Set<Conn>();
-  let badCodesTotal = 0;
   let wss: WebSocketServer | null = null;
   let unsubs: (() => void)[] = [];
 
@@ -121,14 +122,8 @@ export function createServer(opts: ServerOptions): OasisServer {
   function onPair(c: Conn, code: string, device: string) {
     if (!consumePairCode(store, code, clock)) {
       c.badCodes++;
-      badCodesTotal++;
-      if (badCodesTotal >= maxBadTotal) {
-        clearPairCodes(store);
-        badCodesTotal = 0;
-      }
       return fail(c, "bad_code", undefined, c.badCodes >= maxBadPer);
     }
-    badCodesTotal = 0;
     const token = issueToken(store, device);
     const { id, model, version } = opts.machine;
     send(c, { type: "paired", token, machine: { id, model, version } });
@@ -149,6 +144,7 @@ export function createServer(opts: ServerOptions): OasisServer {
 
   function dispatch(f: TypedCommandFrame): Promise<AckFrame> {
     // A repeat id returns the first result and skips prepare and apply.
+    // Repeats return ok:true only because failed commands are never recorded (store.runCommand rolls back on throw).
     if (store.getCommandResult(f.id).found) return Promise.resolve({ type: "ack", id: f.id, ok: true });
     const running = inflight.get(f.id);
     if (running) return running;
@@ -172,13 +168,37 @@ export function createServer(opts: ServerOptions): OasisServer {
   }
 
   // ---- attachments ----
+  const abortUpload = (u: Upload) => {
+    if (u.fd !== null) {
+      try { closeSync(u.fd); } catch { /* already closed */ }
+      u.fd = null;
+    }
+    if (u.tmp) rmSync(u.tmp, { force: true });
+    u.tmp = null;
+  };
+
   function beginUpload(c: Conn, f: Extract<TypedCommandFrame, { cmd: "attachment.upload" }>) {
     const { id, name, type } = f.args;
     if (!SAFE_ID.test(id) || id === "." || id === "..") {
       return send(c, { type: "ack", id: f.id, ok: false, error: "invalid attachment id" });
     }
-    c.upload = { id, name, type, cmdId: f.id, skip: store.getCommandResult(f.id).found, chunks: [], bytes: 0, tooBig: false };
-    if (c.upload.skip) send(c, { type: "ack", id: f.id, ok: true });
+    const u: Upload = { id, name, type, cmdId: f.id, skip: store.getCommandResult(f.id).found, tmp: null, fd: null, bytes: 0, tooBig: false };
+    if (u.skip) {
+      c.upload = u;
+      return send(c, { type: "ack", id: f.id, ok: true });
+    }
+    if (existsSync(join(attachmentsDir, id))) {
+      return send(c, { type: "ack", id: f.id, ok: false, error: "attachment id already exists" });
+    }
+    try {
+      mkdirSync(attachmentsDir, { recursive: true });
+      u.tmp = join(attachmentsDir, `.${id}.${randomBytes(6).toString("hex")}.part`);
+      u.fd = openSync(u.tmp, "wx");
+    } catch (e) {
+      abortUpload(u);
+      return send(c, { type: "ack", id: f.id, ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+    c.upload = u;
   }
 
   function endUpload(c: Conn) {
@@ -187,12 +207,17 @@ export function createServer(opts: ServerOptions): OasisServer {
     if (!u || u.skip) return;
     if (u.tooBig) return send(c, { type: "ack", id: u.cmdId, ok: false, error: "attachment too large" });
     try {
-      mkdirSync(attachmentsDir, { recursive: true });
-      writeFileSync(join(attachmentsDir, u.id), Buffer.concat(u.chunks));
-      writeFileSync(join(attachmentsDir, `${u.id}.json`), JSON.stringify({ id: u.id, name: u.name, type: u.type, bytes: u.bytes }));
+      if (u.fd !== null) closeSync(u.fd);
+      u.fd = null;
+      const dest = join(attachmentsDir, u.id);
+      if (existsSync(dest)) throw new Error("attachment id already exists");
+      renameSync(u.tmp!, dest);
+      u.tmp = null;
+      writeFileSync(`${dest}.json`, JSON.stringify({ id: u.id, name: u.name, type: u.type, bytes: u.bytes }));
       store.runCommand(u.cmdId, () => ({ attachment: u.id, bytes: u.bytes }));
       send(c, { type: "ack", id: u.cmdId, ok: true });
     } catch (e) {
+      abortUpload(u);
       send(c, { type: "ack", id: u.cmdId, ok: false, error: e instanceof Error ? e.message : String(e) });
     }
   }
@@ -201,12 +226,29 @@ export function createServer(opts: ServerOptions): OasisServer {
     const u = c.upload;
     if (!c.tokenHash || !u) return;
     if (data.length === 0) return endUpload(c);
-    if (u.skip || u.tooBig) return;
+    if (u.skip || u.tooBig || u.fd === null) return;
     u.bytes += data.length;
-    if (u.bytes > maxAttachment) {
-      u.tooBig = true;
-      u.chunks = [];
-    } else u.chunks.push(data);
+    try {
+      if (u.bytes > maxAttachment) {
+        u.tooBig = true;
+        abortUpload(u);
+      } else writeSync(u.fd, data);
+    } catch (e) {
+      // Disk error: end the upload now with a failed ack.
+      c.upload = null;
+      abortUpload(u);
+      send(c, { type: "ack", id: u.cmdId, ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  function onRevoke(c: Conn, f: TypedCommandFrame) {
+    try {
+      const hash = revokeDevice(store, c.tokenHash!);
+      send(c, { type: "ack", id: f.id, ok: true });
+      for (const o of [...conns]) if (o.tokenHash === hash) o.ws.close(4401, "unpaired");
+    } catch (e) {
+      send(c, { type: "ack", id: f.id, ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
   }
 
   // ---- frame loop ----
@@ -227,6 +269,7 @@ export function createServer(opts: ServerOptions): OasisServer {
     if (f.type === "hello") return onHello(c, f);
     if (!c.tokenHash || !store.isTokenValid(c.tokenHash)) return fail(c, "unpaired", undefined, true);
     if ((READ_COMMANDS as readonly string[]).includes(f.cmd)) return void onRead(c, f);
+    if (f.cmd === "device.revoke") return onRevoke(c, f);
     if (f.cmd === "attachment.upload") return beginUpload(c, f as Extract<TypedCommandFrame, { cmd: "attachment.upload" }>);
     void dispatch(f).then((ack) => send(c, ack));
   }
@@ -239,14 +282,24 @@ export function createServer(opts: ServerOptions): OasisServer {
       if (isBinary) onBinary(c, buf);
       else onText(c, buf.toString("utf8"));
     });
-    ws.on("close", () => conns.delete(c));
+    ws.on("close", () => {
+      conns.delete(c);
+      if (c.upload) abortUpload(c.upload);
+      c.upload = null;
+    });
     ws.on("error", () => ws.terminate());
   }
 
   return {
     listen() {
       return new Promise((resolve, reject) => {
-        const s = new WebSocketServer({ host: "127.0.0.1", port: opts.port ?? 7878, maxPayload: 16 * 1024 * 1024 });
+        const s = new WebSocketServer({
+          host: "127.0.0.1",
+          port: opts.port ?? 7878,
+          maxPayload: 16 * 1024 * 1024,
+          // Browsers always send Origin; the iOS app's URLSession does not. Refuse pages on the Mac.
+          verifyClient: (info: { origin: string }) => !info.origin,
+        });
         wss = s;
         s.on("connection", onConnection);
         s.once("error", reject);
