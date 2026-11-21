@@ -13,7 +13,7 @@ How the session log on mac-mini becomes what the app shows. The example log is [
 |---|---|---|
 | `user_message` | Your bubble | Your words |
 | `turn_started`, `turn_ended` | Nothing; "Thinking" shows between them | Token counts go to the usage ring |
-| `thinking` | Nothing | The model's private reasoning |
+| `thinking` | Nothing | The model's private reasoning. Its fields are under "Thinking" below |
 | `tool_call` + `tool_result`, read-only (`Read`, `Bash` grep, `gh pr diff`, `oasis.read_evidence`) | One collapsed tools row per turn | Shows the agent looked at something. Detail is one tap away |
 | `assistant_text` | Agent text, streamed | The answer |
 | `oasis.ask_user` | Ask card above the composer: 1 to 3 questions, one page each, with Back, Skip and Next; Send on the last page | Blocks the turn. Leaves the chat when you answer. Pushback on a plan is also an `ask_user` |
@@ -24,12 +24,33 @@ How the session log on mac-mini becomes what the app shows. The example log is [
 | `oasis.message_worker` | Action row "Messaged task N" | Changes a worker's brief, so it gets a row |
 | `oasis.merge_pr` | Action row "Merged PR #N into main" | Changes main. Opens to show the call and result |
 | `oasis.handoff` | Action row "Handed task N to Codex" | Changes who runs the branch |
+| `oasis.propose_memory` | Memory card above the composer: the note as editable text, a one-line reason, Discard and Save to memory. Then a "Saved to memory" row that opens to the saved note, or a quiet "Memory not saved" row | Changes what the agent reads every session, so you decide and can edit the wording |
 | `user_action` (from the app) | Centred status: "You merged PR #62", "You merged PR #62 with squash" for a non-default method, "You closed PR #62", "You added you/pebble-api", "You removed …" | Done by you, not the agent |
 | `worker_report` | Nothing | Wakes the agent. The card shows the result |
-| `compacted` | "Compacted after 15 min idle" row; opens to the summary as Markdown, capped at 240 pt | Runs after 10 to 15 minutes without a message, while the prompt cache is still warm, so the summary reuses the cached prefix. The next message starts on the summary |
+| `compacted` | "Compacted after 1 h idle" (or "Compacted at 80% of context") row; opens to the summary as Markdown, capped at 240 pt | Runs when the context passes 80% of its limit, or after 1 hour idle while the cache is still warm, so the summary reuses the cached prefix. Rules in [../daemon/agent-loop.md](../daemon/agent-loop.md). The next message starts on the summary |
 | Day boundary (derived) | Divider from the first message's time: today `2:02 PM`, yesterday `Yesterday 8:47 AM`, within 6 days `Thursday 8:47 AM`, older `3 Nov` | The time matters less as the day ages |
 
 **The rule:** a call that only reads collapses into the turn's tools row. A call that changes state (main, a branch, a brief, a provider) gets its own row with the call and its result. A call that needs you takes the composer.
+
+## Thinking
+
+Providers give different amounts of reasoning, and it can change between versions. Some send full text, many send only a summary, some send an encrypted copy, and some send only a token count. One `thinking` event covers every case, in agent and worker sessions alike:
+
+```
+thinking   visibility: full | summary | hidden | none
+           text         present for full and summary
+           tokens       when the provider reports them
+           duration_ms  when known
+           replay       id of a file holding the provider's signed or encrypted copy
+```
+
+- **Replay is exact.** The `replay` file holds whatever the provider needs back on the next request (a signature, encrypted content, a reasoning field). The daemon sends it unchanged. It is never shown. This keeps the model's input rebuildable from the log when the provider hides its reasoning.
+- **The agent chat shows no thinking,** as in the table above.
+- **The task transcript shows one row per `thinking` event:**
+  - Text present: a collapsed "Thought for 4s" row that opens to the text, marked "Summary" when `visibility` is `summary`.
+  - Tokens or time only: the same row, which does not open.
+  - `none`: no row.
+- **Nothing depends on thinking.** When a vendor starts sending text, only its adapter changes. When it stops, the row goes away.
 
 ## Worker approvals
 
@@ -55,6 +76,7 @@ Each vendor CLI writes a different log. The app does not read those logs. The da
 
 ```
 message      role, text
+thinking     visibility, text, tokens, duration_ms, replay (see "Thinking")
 tool_call    kind: read | edit | bash | search | web | other, target, vendor_tool
 tool_result  ok, summary, output (truncated, full copy in spill)
 check        command, ok, summary, output
@@ -69,4 +91,4 @@ error        code, resets_at
 - **A handoff starts a new session in the same transcript.** It shows as a divider, "Session 2 · Codex", with the brief, the diff and the summary passed over.
 - **The adapter owns the version risk.** When a CLI changes its output format, only that vendor's adapter changes. Golden-file tests against recorded vendor logs catch the break.
 
-What each vendor gives us is not verified yet; the daemon work needs to check it. Claude Code has a JSON stream output mode, and Codex has a JSON exec mode and writes session logs. We have not found a headless JSON output for Antigravity. If it has none, its adapter can report only phases and checks that the daemon runs itself.
+All three vendors have a headless JSON stream: Claude Code `-p --output-format stream-json`, Codex `exec --json`, and Antigravity `agy -p --output-format stream-json`. The flags, events and gaps checked on 2026-11-21 are in [../daemon/README.md](../daemon/README.md), decision 6.

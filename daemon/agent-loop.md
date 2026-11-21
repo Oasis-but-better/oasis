@@ -1,0 +1,133 @@
+# Lead agent loop
+
+The workspace agent (`agent:<workspace>`) is the one agent Oasis owns. Workers are vendor CLIs that change often; this loop does not. It is an orchestrator, not a coding agent: it reads, plans, asks, delegates, reviews and merges. It never edits code.
+
+
+## Building blocks
+
+| Piece | Choice |
+|---|---|
+| Provider calls | `@earendil-works/pi-ai` (MIT). One API over many providers; streams text, thinking and tool calls; reports usage and cost per response |
+| Loop | `@earendil-works/pi-agent-core` (MIT, same repo), as an exact pinned dependency; MIT lets us fork it whenever we need a change. Tool-call loop with hooks: `transformContext` (compaction, state injection), `beforeToolCall` (gating), `steer` / `followUp` (messages that arrive mid-turn), `finishTurn` |
+| Persistence | Ours. Every message, tool call, result and usage record is an event in SQLite before the next step runs |
+| First model | DeepSeek official API, `deepseek-flash` (DeepSeek-V4.1-Flash): 1M-token window, 384K max output. Per million tokens at peak: $0.30 cache miss, $0.006 cache hit, $1.20 output. Off-peak is half price. Peak is 01:00–04:00 and 06:00–10:00 UTC, Monday to Friday (DeepSeek pricing page, 2026-11-21) |
+
+## One turn
+
+1. A trigger arrives: `user_message`, `user_answer`, `worker_report`, or a `user_action` the agent should know about.
+2. The daemon builds the request **only from the log and the database**:
+   - the system prompt (fixed per workspace, so the provider caches it),
+   - the latest `compacted` summary, then every event after it,
+   - a `context` event with live state (below), appended last.
+3. pi-agent-core streams the reply through pi-ai. Each part is written as an event as it arrives: `thinking`, `assistant_text`, `tool_call`.
+4. Tools run; each result is logged as `tool_result`. The loop calls the model again.
+5. The turn ends when the model stops calling tools, or at the turn cap. `turn_ended` records usage and cost.
+
+**Pausing tools.** `oasis.ask_user`, `oasis.request_approval`, `oasis.propose_plan` and `oasis.propose_memory` end the turn with the call open (`turn_paused`). The answer arrives later as a command; it becomes the tool's result and a new turn starts. A pause can last days, because nothing waits in memory.
+
+**Messages during a turn.** A new `user_message` while a turn runs is queued with `steer`, so the model sees it at the next tool boundary, not after the turn.
+
+**Crash safety.** On restart the daemon rebuilds each session from the log. A turn cut off mid-stream is closed with a `turn_ended` marked `interrupted`, and the next trigger starts clean. A tool that changes state (merge, start worker) writes its intent event first and checks the real state on restart before running again.
+
+**Limits per turn.** At most 40 tool calls and 10 minutes per turn. At the cap the agent gets one last request asking it to report where it stands.
+
+## Tools
+
+The rule from the contract holds: read-only calls collapse into the turn's tools row; calls that change state get their own row; calls that need the user take the composer.
+
+| Group | Tools | Notes |
+|---|---|---|
+| Read the repos | `Read`, `Glob`, `Grep`, `Bash` (read-only allowlist: `git log/diff/show/status/branch`, `gh pr view/diff/checks`, `ls`, `wc`, `rg`) | No writes, no installs, no network beyond `gh` |
+| Read Oasis state | `oasis.list_tasks`, `oasis.read_task` (status, activity, worker transcript summary), `oasis.read_evidence`, `oasis.list_prs` | |
+| Need the user | `oasis.ask_user` (1–3 questions), `oasis.propose_plan` (new plan or new version), `oasis.request_approval` | Pause the turn |
+| Change state | `oasis.start_worker` (only from a started plan), `oasis.message_worker`, `oasis.stop_worker`, `oasis.handoff`, `oasis.run_check`, `oasis.merge_pr` | Each gets an action row |
+| Web | `web_search` (SearXNG on the Mac, no per-call cost), `web_fetch` (page to Markdown with Mozilla Readability), `browser_*` (navigate, snapshot, click, type, screenshot) | Read-only; collapse into the tools row |
+| Workspace | `oasis.set_check` (proposes a repo's check command through `ask_user` when it is "Not set"), `oasis.propose_memory` (memory card, below) | Pauses the turn; then a "Saved to memory" row |
+
+## Web and browser
+
+- **Search:** SearXNG on localhost only. `oasis setup` uses its official Docker image when Docker or OrbStack is present, otherwise a Python venv under `~/.oasis`.
+- **Fetch:** plain HTTP plus Mozilla Readability to Markdown. If the page needs JavaScript or a sign-in, the tool falls back to the browser.
+- **Browser:** Playwright (Apache-2.0) driving a **dedicated Chrome install**, separate from the user's own Chrome, **headful**, with its own persistent profile.
+  - `oasis setup` installs Chrome for Testing into `~/.oasis/browser/chrome` (through Playwright, with `PLAYWRIGHT_BROWSERS_PATH`). The profile is `~/.oasis/browser/profile`. Neither touches the user's Chrome, its profile or its sign-ins.
+  - `oasis update` keeps that Chrome on the version the pinned Playwright expects.
+  - A real window passes sign-in checks better than headless mode, and sign-ins stay between runs. Some sites, Google sign-in in particular, may still refuse an automated browser; those need a test during the build.
+  - The daemon runs as a launchd agent in your logged-in macOS session, so it can open windows on the Mac Mini even with no monitor attached.
+  - **Signing in:** `oasis browser` opens the profile's window. You sign in to each site once (news sites, LinkedIn, GitHub) over macOS Screen Sharing through Tailscale. The agent then uses those sessions.
+  - The page reaches the model as Playwright's accessibility snapshot in text, with screenshots on request. Our own small tools, no extra model calls.
+  - The agent never types passwords and never solves CAPTCHAs. When a site needs either, the tool returns "needs you" and the agent asks you to finish it in the window.
+  - One tab per workspace turn, closed when the turn ends. Workers do not share this profile.
+  - Site terms still apply. LinkedIn, for example, forbids automated scraping and may restrict an account that does it. Read pages slowly and in small numbers.
+
+## System prompt
+
+Three layers, most stable first, so the provider's prefix cache covers as much as possible:
+
+1. **Core** (same for every workspace): the role, the tool rules above, how to write a worker brief, when to ask and when to act, and the pushback level.
+2. **Workspace** (changes only when settings change): repos and their check commands, default worker provider, and the memory notes. The app says "the agent reads these at the start of every session", so a memory change takes effect at the next session start or compaction, not mid-session.
+3. **Live state** is not in the system prompt. It goes in a `context` event appended before each request: open tasks with status, open PRs, the current plan version, plan-limit headroom per worker provider. It is logged, so the model's input stays reconstructable.
+
+**Pushback** is one global setting (Settings → Agent, default Balanced). The core prompt includes the chosen level's rule:
+
+- Gentle: flag conflicts, then do what was asked.
+- Balanced: stop and ask when a request undoes an earlier choice or risks the plan.
+- Firm: question scope, ask for a check first, argue for the simpler plan.
+
+## Memory
+
+- Workspace memory notes are free text in Workspace settings → Memory. They sit in system-prompt layer 2. The user adds, edits and deletes them there.
+- The agent may propose a note with `oasis.propose_memory`. The app shows a **memory card** above the composer, separate from the ask card: the proposed note as editable text, the reason in one line, and "Discard" and "Save to memory". Saving stores the text as you left it. The chat then shows a "Saved to memory" row that opens to the note. Discard leaves a quiet "Memory not saved" row, so the agent knows.
+- The session itself is the agent's short-term memory; compaction summaries carry it forward.
+- No hidden memory: the agent knows only what the log and the notes hold.
+
+## Compaction
+
+The context ring in the app shows usage against the **context limit**. It defaults to the model's full window from pi-ai's catalog (1M for `deepseek-flash`). The user can set a lower limit in tokens, for example 300K, to compact sooner.
+
+The aim is a lean context. Even at a 98% cache discount, every request pays for the whole context again, and a smaller context also keeps the model focused.
+
+- **By size:** before a request, if the context is over 80% of the context limit, compact first.
+- **By idle time:** after 1 hour without a message, for every provider. A session idle for an hour is usually idle for hours more. At one hour, DeepSeek's cache (hours) and 1-hour caches are still warm, so the summary reads the context at the cache price. Sessions under 20K tokens of messages are skipped, because there is nothing to gain.
+- **By hand:** "Compact now" on the Usage sheet.
+- No fixed nightly run: the idle rule already covers overnight.
+
+**How it compacts.** The lead model writes a summary with a fixed prompt: decisions, open questions, what each open task is for, and what the user cares about. The last 2 user turns stay verbatim. Tasks, PRs, plans and pending asks are not summarized; they come back in every `context` event from the database. The `compacted` event holds the summary and is what the app opens.
+
+## Cost and balance
+
+The lead can run on an API key or on a subscription, and the two are not comparable. Each lead provider is marked `billing: api` or `billing: subscription`:
+
+- **API** (DeepSeek and similar): money is the measure. Show cost, balance and averages.
+- **Subscription** (pi-ai signs in by OAuth to ChatGPT Plus/Pro through its Codex provider, GitHub Copilot, and Kimi For Coding; its catalog lists no Claude subscription login): plan windows are the measure. Show each window's share used and reset time, like the worker plans. Tokens and cache ratios still show. No dollar figure, because a catalog price would be misleading.
+
+For both:
+
+- Every response's usage is stored: uncached input, cache hits, cache writes, output, reasoning tokens, cost, and whether the cost was billed by the provider or estimated from catalog rates (pi-ai's `totalFromProvider`).
+- The daemon rolls this up per day, per workspace and per model: tokens, cost, cache-hit ratio, input-to-output ratio, and a 7-day average per day.
+- **DeepSeek cost:** DeepSeek's usage reports `prompt_cache_hit_tokens` and `prompt_cache_miss_tokens` but no cost. pi-ai's catalog uses the peak rates, so the daemon prices each request itself with the peak or off-peak rate for its time.
+- **Balance:** where the provider has a balance API, the daemon reads it every 15 minutes and after each turn, and stores it with the read time. Providers without one show spend only.
+- **DeepSeek balance:** `GET https://api.deepseek.com/user/balance` returns `is_available` (enough balance to call the API) and `balance_infos`: a list of `{currency (CNY or USD), total_balance, granted_balance, topped_up_balance}`, with amounts as strings. Taken from DeepSeek's docs; the live call is checked during the build.
+- `oasis usage` prints all of this in the terminal. The app shows it on a spend card in the Usage sheet (see "App changes").
+- No spending cap. The provider's own balance is the limit.
+
+## Failures
+
+- Provider errors retry with backoff (3 tries) at the step boundary, never mid-tool.
+- After that the agent stops: an error row in the chat and a system inbox item, with Retry. It never switches model silently.
+
+## App changes this needs
+
+The app's UI was built before these decisions. Each item is a small change in `ios/`:
+
+1. **Usage sheet, lead line:** shows the API provider and model ("DeepSeek API · deepseek-flash"), not a CLI plan.
+2. **Usage sheet, usage card** that follows the lead's billing. API: balance with its read time, today's cost, 7-day average per day. Subscription: each plan window's share used and reset time. Both: tokens today, cache-hit ratio, input-to-output ratio.
+3. **Agent picker** (Settings → Agent, Workspace settings → Agents): lists API providers and their models, not CLI plans.
+4. **Context limit setting:** tokens before auto-compaction, defaulting to the model's full window.
+5. **Memory card:** the editable proposal card with Discard and Save to memory, and the two rows it leaves.
+6. **Antigravity plan limits:** show its two model groups, each with a weekly and a 5-hour window, in Worker plans.
+7. **API keys and balances:** Settings lists each API provider with its key status (set or missing, never the key) and its latest balance with the read time. Adding a key sends it once to the Mac, which stores it in the Keychain; the phone keeps nothing.
+
+## Testing
+
+- A scripted fake provider replays recorded responses, so loop tests cost nothing.
+- Golden tests: a recorded session log must rebuild the exact same request.

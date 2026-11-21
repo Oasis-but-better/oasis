@@ -2,6 +2,8 @@
 
 The backend that runs on each Mac. It owns workspaces, runs the agent loop, drives worker CLIs, keeps the session logs, and serves the iPhone over Tailscale. Not built yet; this file is the starting brief.
 
+Specs in this folder: [agent-loop.md](agent-loop.md) (the lead agent), [workers.md](workers.md) (tasks, adapters, checks, approvals, PRs) and [build-plan.md](build-plan.md) (parallel streams, milestones, effort). The wire format is [../docs/protocol.md](../docs/protocol.md).
+
 The app's behavior is already designed and running on mock data in `../ios`. The daemon's job is to make each mocked flow real without changing what the app shows. [../docs/session-projection.md](../docs/session-projection.md) and [../docs/connection-and-cache.md](../docs/connection-and-cache.md) are the contract.
 
 ## What it owns
@@ -9,12 +11,12 @@ The app's behavior is already designed and running on mock data in `../ios`. The
 | Area | Responsibility | Spec |
 |---|---|---|
 | Workspaces | A folder on this Mac with one or more repos, a check command per repo, memory notes, an agent and a default worker provider. Create, archive, restore, delete with a git safety check, add and remove repos | `ios/Sources/WorkspaceManagement.swift` |
-| Agent session | One per workspace (`agent:<workspace>`). Oasis owns this loop and calls a model API directly. It reads, plans, asks you (`oasis.ask_user`), proposes plans, starts and messages workers, merges, hands off | session-projection.md, "Agent events in the chat" |
+| Agent session | One per workspace (`agent:<workspace>`). Oasis owns this loop and calls a model API directly, through pi-ai. It reads, plans, asks you (`oasis.ask_user`), proposes plans, starts and messages workers, merges, hands off | session-projection.md, "Agent events in the chat" |
 | Worker sessions | One per task (`worker:<task>`). A vendor CLI (Claude Code, Codex, Antigravity) in its own git worktree, in auto mode. An adapter per vendor maps its output to one worker event schema; the raw vendor log is kept | session-projection.md, "Worker events" and "Worker transcripts across vendors" |
 | Approvals | A worker blocked by auto mode tries other ways, then reports `approval_needed`. The agent escalates it as `oasis.request_approval`. Allow once runs one command; a deny note becomes the worker's next instruction. No standing rules | session-projection.md, "Worker approvals" |
 | Checks and PRs | Runs each repo's check command on a worker's branch, opens and updates PRs, merges with the chosen method, rebases other open PRs after a merge, closes PRs | `ios/Sources/TaskReview.swift` |
 | Session log | Append-only events per session with `seq`, `ts`, `session`, `type`. Anything a model sees must be in the log. The app replays from its last `seq` | [../docs/cadence-agent-session.jsonl](../docs/cadence-agent-session.jsonl) |
-| Compaction | Summarizes an idle agent session after 10 to 15 minutes, while the prompt cache is warm | session-projection.md, `compacted` |
+| Compaction | Summarizes an agent session at 80% of its context limit, or after 1 hour idle while the provider's cache is still warm | session-projection.md, `compacted` |
 | Plan limits | Reads each CLI plan's quota windows (share used, reset time) and stores them with the read time | connection-and-cache.md, "Plan limits" |
 | Dictation | Receives 16 kHz mono audio, transcribes with Groq Whisper `whisper-large-v3-turbo` through a key pool, sends drafts and a final text. Keys never leave the Mac | connection-and-cache.md, "Dictation" |
 | Attachments | Stores uploads with the session; `user_message` references them by id | connection-and-cache.md, "Attachments" |
@@ -27,17 +29,48 @@ The app's behavior is already designed and running on mock data in `../ios`. The
 - Writes from the app (messages, answers, approvals, notes, change requests, merge, Start) arrive as commands. Commands that change state must be safe to receive after the app was offline, because the app queues some of them.
 - Push notifications are deferred; they need a paid Apple developer account.
 
-## Open decisions
+## Secrets
 
-These are not decided. Settle each with the user before building on it.
+- Provider keys, `gh` tokens and pairing tokens live in the macOS Keychain or, for tokens, hashed in SQLite. Never in a file, a log or git.
+- A worker gets secrets only as environment variables the daemon sets at launch, never in its brief, its prompt or a permission rule. CLIs copy prompts and rules into their own logs.
+- Workers load project settings only, so a vendor CLI's personal rules and history on the Mac never reach them.
+- Before any event, tool result or raw vendor log is stored, the daemon replaces known secret values and common secret shapes (API keys, tokens, connection strings with passwords) with `[redacted]`.
+- Oasis keeps its own folders: `~/.oasis` for the daemon (database, logs, browser, SearXNG) and `~/Oasis` for workspaces. A fresh Mac starts clean.
 
-1. Language and runtime for the daemon.
-2. How it stays running on the Mac (for example a launchd agent) and how it updates.
-3. Storage: session logs as JSONL files, SQLite, or both.
-4. Which model API and model the agent loop uses, and how its cost is tracked.
-5. The exact command set and message format on the WebSocket.
-6. For each vendor CLI: which headless output mode the adapter reads, and where its plan-limit numbers come from. Claude Code has a JSON stream mode; Codex has a JSON exec mode and session logs; no headless JSON output is known for Antigravity yet.
-7. What to take from the old harness at `~/Workspace/oasis` (reference only), such as the Groq key pool in `oasis-plugins/groq-voice`.
+## Decisions
+
+Settled with the user on 2026-11-21.
+
+1. **Language and runtime.** TypeScript on Node 25, one package, no monorepo.
+2. **Install, run and update.** One `oasis` command manages everything; nobody edits launchd files by hand.
+   - Install: `git clone`, then `./install.sh`. It builds the daemon and puts `oasis` on the PATH. A one-line `curl` install comes once the repo has a GitHub remote.
+   - Typing `oasis` on a Mac that is not set up starts a step-by-step terminal setup: check Node, `gh`, Tailscale and each CLI's login; store provider keys in the Keychain; turn on autostart; show the pairing code. After setup, bare `oasis` shows status.
+   - Commands: `oasis setup`, `start`, `stop`, `restart`, `status`, `logs`, `pair`, `update`, `autostart on|off`.
+   - Autostart and restart after a crash use a per-user launchd agent, which `oasis autostart` writes and loads. macOS offers no other supported way.
+   - `oasis update` builds the new version into an idle slot beside the live one, then switches and restarts. A failed build leaves the running daemon alone. The design follows the old fork's `scripts/app-channel.mjs`; the code is new.
+3. **Storage.** SQLite only, in one file per Mac (`node:sqlite`, with `better-sqlite3` as the fallback).
+   - An append-only `events` table is the session log. Workspace, task, PR, pairing and command-id tables live in the same file.
+   - A command writes its id, its events and its state change in one transaction, so a command resent after the app was offline applies once.
+   - Large items are files referenced by id: full tool output, attachments, raw vendor logs, and opaque thinking replay data.
+   - `oasis logs <session>` prints the log as JSONL; `-f` follows it. The wire format stays JSONL lines as in the example log.
+4. **Model API for the agent loop.** Any provider, through the public `@earendil-works/pi-ai` npm library, with `@earendil-works/pi-agent-core` for the loop (both MIT, exact pinned versions). DeepSeek is the first provider, on `deepseek-flash` in pi-ai's catalog. Usage is tracked as money for API providers and as plan windows for subscription providers. Details in [agent-loop.md](agent-loop.md).
+5. **WebSocket format.** JSON text frames.
+   - The app opens with `hello {token, cursors: {<session>: <seq>}}`. The daemon replays newer events, then streams. An event frame is a log line exactly as stored.
+   - Commands are `{id, cmd, args}`, with a UUID made on the phone. The daemon de-duplicates by `id` and answers `ack {id, ok, error}`.
+6. **Vendor CLIs.** Checked on this Mac on 2026-11-21:
+
+   | | Claude Code 2.1.302 | Codex 0.147.0 | Antigravity `agy` 1.2.15 (ACP for workers) |
+   |---|---|---|---|
+   | Headless mode | `claude -p --output-format stream-json --verbose` (not yet run: the login had expired) | `codex exec --json`, stdin closed (`< /dev/null`) or it waits forever | `agy -p --output-format stream-json` |
+   | Events | stream-json messages | `thread.*`, `turn.*`, `item.*`; usage on `turn.completed` | `init`, `step_update` (text deltas, tool steps, usage per step), `result` |
+   | Thinking text | Thinking blocks, often summarized | None: encrypted reasoning only | None: token count only |
+   | Plan limits | `rate_limit_event` in the stream (found in the program, not yet seen live) | `rate_limits` in `~/.codex/sessions` logs: percent used, window minutes, reset time | Fetched inside the CLI but never printed |
+   | Resume | `--resume` | `codex exec resume <id>` | `--conversation <id>` |
+
+   - Claude Code reported a failed login as `result: success` with an error text; the adapter must detect it.
+   - Workers must not load the user's own hooks and plugins; run Claude Code with project settings only.
+   - Antigravity workers run over `agy acp`, because `-p` checks the Auto mode flag before loading it and always falls back to default mode. Over ACP, Auto mode works. Claude Code's auto mode let a write outside the worktree through, so its workers run with Claude Code's sandbox on. Details in [workers.md](workers.md).
+7. **Old fork.** Port `oasis-plugins/groq-voice/src/pool.js` (the key pool and `retryAfterSeconds`). Take nothing else; the fork can then be archived.
 
 ## Suggested first milestone
 

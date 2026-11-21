@@ -43,12 +43,13 @@ The app keeps a snapshot on the iPhone so every screen opens without the Mac.
 
 ## Plan limits
 
-Each worker plan shows its windows the way the CLI reports them: the share used, a meter, and when the window resets. Claude Code reports a 5-hour session and a week; Codex reports a 5-hour limit and a weekly limit. Both report percent used, so the app shows percent used. Antigravity reports none we can read yet.
+Each worker plan shows its windows the way the CLI reports them: the share used, a meter, and when the window resets. Claude Code reports a 5-hour session and a week; Codex reports a 5-hour limit and a weekly limit. Both report percent used, so the app shows percent used. Antigravity reports share remaining per model group; the daemon converts it to share used.
 
-The daemon reads the numbers on mac-mini and stores them with the time it read them. Sources to confirm in the daemon work:
+The daemon reads the numbers on mac-mini and stores them with the time it read them. Sources, checked on 2026-11-21:
 
-- **Claude Code:** the `/usage` screen shows both windows with reset times. Check whether the status-line JSON or another headless output carries the same numbers.
-- **Codex:** `/status` shows both windows. Its session logs record rate-limit snapshots (used percent, window length, reset time) with token counts.
+- **Claude Code:** a `rate_limit_event` in the stream-json output carries the windows and reset times. It is in the CLI's code but not yet seen in a live run.
+- **Codex:** its session logs under `~/.codex/sessions` record `rate_limits` snapshots: percent used, window length in minutes, and reset time, plus credits. The windows depend on the plan; a free plan showed one 30-day window. The `--json` stream does not carry them.
+- **Antigravity:** `agy -p "/usage" --output-format json` reports two model groups ("Gemini Models", "Claude and GPT models"), each with a weekly and a 5-hour window: share remaining and reset time. It runs no model. The app shows share used (1 − remaining), one row per group and window. Today `Link.swift` leaves Antigravity out; that changes with the app work.
 
 The agent itself bills the API, so its cost is tracked separately and does not use these windows.
 
