@@ -46,4 +46,13 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/agent/pricing.ts`, `balance.ts` | DeepSeek peak/off-peak pricing, usage records, balance poller |
 | `src/agent/retry.ts`, `recorder.ts`, `tokens.ts` | Provider retry wrapper, session recorder (to `src/testing/fixtures/recorded/`), token estimate |
 | `src/agent/*.test.ts` | Vitest with the fake provider |
-| `src/cli/` `tools/` `workers/` `dictation/` | Empty stubs, one per build stream (A, D, E, G) |
+| `src/cli/main.ts` | Stream A: `oasis` bin (`runCli`, arg parsing, real terminal context). `usage` and `browser` are stubs |
+| `src/cli/paths.ts`, `context.ts`, `runner.ts` | Paths rooted at `OASIS_HOME` (data) and `OASIS_USER_HOME` (`~`); `CliContext` and `Io`; `Runner` for every external program |
+| `src/cli/checks.ts`, `keychain.ts`, `onboarding.ts` | Setup: tool checks, Keychain keys via `security -i` (never printed), the 5-step terminal onboarding |
+| `src/cli/daemonctl.ts` | `runDaemon` (store + `createServer`), start (detached or via launchd), stop, restart, status |
+| `src/cli/launchd.ts` | LaunchAgent plist writer, `autostartOn` / `autostartOff` |
+| `src/cli/slots.ts`, `update.ts` | Two-slot layout (`app/slots/a|b`, `current` symlink, `state.json`); `oasis update` stage, verify, swap, rollback |
+| `src/cli/logs.ts`, `pair.ts` | `oasis logs` JSONL from the events table; `oasis pair` code, `--list`, `--revoke` |
+| `src/cli/cli.test.ts` | CLI tests with a fake Runner and temp dirs only |
+| `../install.sh` | From a clone: check Node, `npm ci`, build, write the `~/.local/bin/oasis` shim |
+| `src/tools/` `workers/` `dictation/` | Empty stubs, one per build stream (D, E, G) |

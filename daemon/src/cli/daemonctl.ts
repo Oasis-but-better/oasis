@@ -1,0 +1,139 @@
+// start, stop, restart, status. The daemon process itself is `runDaemon`: open the store, createServer, listen.
+
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { join } from "node:path";
+import { createBus } from "../core/bus.ts";
+import { createServer } from "../server/index.ts";
+import { Store } from "../store/index.ts";
+import type { CliContext } from "./context.ts";
+import { autostartEnabled } from "./launchd.ts";
+import { DEFAULT_PORT, LAUNCHD_LABEL } from "./paths.ts";
+import { daemonEntry, liveSlot, readState } from "./slots.ts";
+
+export const portOf = (ctx: CliContext) => Number(ctx.env.OASIS_PORT) || DEFAULT_PORT;
+
+export function readPid(ctx: CliContext): number | null {
+  try {
+    const n = Number(readFileSync(ctx.paths.pidFile, "utf8").trim());
+    return Number.isInteger(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+export function daemonRunning(ctx: CliContext): boolean {
+  const pid = readPid(ctx);
+  return pid !== null && alive(pid);
+}
+
+/** Foreground daemon. Resolves after a clean shutdown on SIGTERM or SIGINT. */
+export async function runDaemon(ctx: CliContext): Promise<void> {
+  mkdirSync(ctx.paths.root, { recursive: true });
+  if (daemonRunning(ctx) && readPid(ctx) !== process.pid) throw new Error(`daemon already running (pid ${readPid(ctx)})`);
+  const store = new Store({ dataDir: ctx.paths.data });
+  const host = hostname().split(".")[0] ?? "mac";
+  const server = createServer({
+    store,
+    bus: createBus(),
+    machine: { id: host.toLowerCase().replace(/[^a-z0-9-]+/g, "-"), name: host, model: "Mac", version: ctx.version },
+    port: portOf(ctx),
+  });
+  const { port } = await server.listen();
+  writeFileSync(ctx.paths.pidFile, `${process.pid}\n`);
+  ctx.io.say(`${ctx.clock.now().toISOString()} oasis daemon ${ctx.version} listening on 127.0.0.1:${port} (pid ${process.pid})`);
+  await new Promise<void>((resolve) => {
+    const stop = () => resolve();
+    process.once("SIGTERM", stop);
+    process.once("SIGINT", stop);
+  });
+  await server.close();
+  store.close();
+  if (readPid(ctx) === process.pid) rmSync(ctx.paths.pidFile, { force: true });
+  ctx.io.say(`${ctx.clock.now().toISOString()} oasis daemon stopped`);
+}
+
+async function waitFor(ctx: CliContext, cond: () => boolean, ms: number): Promise<boolean> {
+  for (let waited = 0; waited < ms; waited += 200) {
+    if (cond()) return true;
+    await ctx.sleep(200);
+  }
+  return cond();
+}
+
+/** Start detached. With autostart on, launchd starts it; otherwise a detached node process. */
+export async function startDaemon(ctx: CliContext): Promise<{ ok: boolean; message: string }> {
+  if (daemonRunning(ctx)) return { ok: true, message: `already running (pid ${readPid(ctx)})` };
+  mkdirSync(ctx.paths.logs, { recursive: true });
+  if (autostartEnabled(ctx)) {
+    const r = await ctx.runner.run("launchctl", ["bootstrap", `gui/${ctx.uid}`, ctx.paths.plist]);
+    // A loaded agent that is not running restarts itself; "already loaded" is not a failure.
+    if (r.code !== 0 && !/already|exists|in progress|5:|37:/i.test(r.stderr)) {
+      return { ok: false, message: `launchctl bootstrap failed: ${r.stderr.trim() || `exit ${r.code}`}` };
+    }
+  } else {
+    ctx.spawnDetached(ctx.nodePath, [daemonEntry(ctx), "start", "--foreground"], join(ctx.paths.logs, "daemon.log"), ctx.env);
+  }
+  const up = await waitFor(ctx, () => daemonRunning(ctx), 8000);
+  return up
+    ? { ok: true, message: `started (pid ${readPid(ctx)})` }
+    : { ok: false, message: `did not start; see ${join(ctx.paths.logs, "daemon.log")}` };
+}
+
+export async function stopDaemon(ctx: CliContext): Promise<{ ok: boolean; message: string }> {
+  // Unload first, or KeepAlive restarts the daemon the moment it exits.
+  if (autostartEnabled(ctx)) await ctx.runner.run("launchctl", ["bootout", `gui/${ctx.uid}/${LAUNCHD_LABEL}`]);
+  const pid = readPid(ctx);
+  if (pid === null || !alive(pid)) {
+    rmSync(ctx.paths.pidFile, { force: true });
+    return { ok: true, message: "not running" };
+  }
+  process.kill(pid, "SIGTERM");
+  if (!(await waitFor(ctx, () => !alive(pid), 5000))) {
+    process.kill(pid, "SIGKILL");
+    await waitFor(ctx, () => !alive(pid), 2000);
+  }
+  rmSync(ctx.paths.pidFile, { force: true });
+  return { ok: true, message: `stopped (pid ${pid})` };
+}
+
+export async function restartDaemon(ctx: CliContext): Promise<{ ok: boolean; message: string }> {
+  await stopDaemon(ctx);
+  const r = await startDaemon(ctx);
+  if (!r.ok) return r;
+  // A bad build exits within moments; make sure it stays up.
+  await ctx.sleep(1500);
+  return daemonRunning(ctx) ? r : { ok: false, message: `exited right after start; see ${join(ctx.paths.logs, "daemon.log")}` };
+}
+
+export function statusLines(ctx: CliContext): string[] {
+  const pid = readPid(ctx);
+  const up = pid !== null && alive(pid);
+  const state = readState(ctx.paths);
+  const lines = [
+    `daemon     ${up ? `running (pid ${pid}, port ${portOf(ctx)})` : "stopped"}`,
+    `version    ${ctx.version}${state.commit ? `, build ${state.commit.slice(0, 7)} (slot ${liveSlot(ctx.paths) ?? "-"})` : ""}`,
+    `autostart  ${autostartEnabled(ctx) ? "on" : "off"}`,
+  ];
+  if (existsSync(join(ctx.paths.data, "oasis.db"))) {
+    const store = new Store({ dataDir: ctx.paths.data });
+    try {
+      const active = store.listTokens().filter((t) => t.revoked_at === null).length;
+      lines.push(`devices    ${active} paired`);
+    } finally {
+      store.close();
+    }
+  } else {
+    lines.push("devices    0 paired");
+  }
+  return lines;
+}

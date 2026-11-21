@@ -6,9 +6,12 @@
   "engines": {
     "node": ">=25"
   },
+  "bin": {
+    "oasis": "dist/cli/main.js"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && chmod +x dist/cli/main.js",
     "test": "vitest run"
   },
   "dependencies": {

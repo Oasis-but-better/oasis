@@ -28,6 +28,7 @@ How the session log on mac-mini becomes what the app shows. These rules were wri
 | `user_action` (from the app) | Centred status: "You merged PR #62", "You merged PR #62 with squash" for a non-default method, "You closed PR #62", "You added you/pebble-api", "You removed …" | Done by you, not the agent |
 | `worker_report` | Nothing | Wakes the agent. The card shows the result |
 | `compacted` | "Compacted after 1 h idle" (or "Compacted at 80% of context") row; opens to the summary as Markdown, capped at 240 pt | Runs when the context passes 80% of its limit, or after 1 hour idle while the cache is still warm, so the summary reuses the cached prefix. Rules in [../daemon/agent-loop.md](../daemon/agent-loop.md). The next message starts on the summary |
+| `error` | Error row in the chat with the code and, for a limit, when it resets | The lead's model call failed after its retries; the turn stopped |
 | Day boundary (derived) | Divider from the first message's time: today `2:02 PM`, yesterday `Yesterday 8:47 AM`, within 6 days `Thursday 8:47 AM`, older `3 Nov` | The time matters less as the day ages |
 
 **Fields of two agent events the chat does not show directly:**
@@ -35,6 +36,7 @@ How the session log on mac-mini becomes what the app shows. These rules were wri
 ```
 compacted   reason: idle | size | manual, idle_minutes, tokens_before, tokens_after, summary (Markdown)
 context     tasks, prs, plan (id, version), plan_limits, pending (asks, approvals, memory proposals)
+error       code, resets_at, message
 ```
 
 `context` is appended before each model request; the chat never shows it. `oasis.ask_user` carries `questions` (1 to 3, each with `question`, `options`, optional `multi`); the example log's older single `question` form is read as one question.
