@@ -200,7 +200,9 @@ export type AgentEvent =
   | UserActionEvent
   | CompactedEvent
   | ContextEvent
-  | WorkerReportEvent;
+  | WorkerReportEvent
+  /** The lead's provider call failed after its retries; the turn stopped (daemon/agent-loop.md, "Failures"). */
+  | ErrorEvent;
 
 // ---- Worker events ----
 
@@ -332,7 +334,7 @@ export type EventBody = AgentEvent | WorkerEvent;
 
 export const AGENT_EVENT_TYPES = [
   "user_message", "turn_started", "turn_ended", "turn_paused", "thinking", "assistant_text",
-  "tool_call", "tool_result", "user_answer", "user_action", "compacted", "context", "worker_report",
+  "tool_call", "tool_result", "user_answer", "user_action", "compacted", "context", "worker_report", "error",
 ] as const satisfies readonly AgentEvent["type"][];
 
 export const WORKER_EVENT_TYPES = [

@@ -39,4 +39,11 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/workspace/manager.ts` | `WorkspaceManager`: folders under the root, clone, create, inspect folder, unpushed-work check |
 | `src/workspace/handlers.ts` | `createWorkspaceHandlers`: `workspace.create/update/archive/restore/delete`, `repo.add/remove`; `WorkerControl` hook |
 | `src/workspace/workspace.test.ts` | Stream F tests for workspace handlers (real temp git repos) |
-| `src/cli/` `agent/` `tools/` `workers/` `dictation/` | Empty stubs, one per build stream (A, C, D, E, G) |
+| `src/agent/lead.ts` | `LeadAgent`: turn loop, steer/follow-up, pause/resume, crash recovery, compaction triggers, usage rows |
+| `src/agent/request.ts`, `view.ts` | Request builder (model input from the log only) and the compaction-aware log view |
+| `src/agent/prompt.ts` | System prompt layers, pushback levels, per-workspace prompt snapshot |
+| `src/agent/compaction.ts` | Compaction prompt and size/idle rules |
+| `src/agent/pricing.ts`, `balance.ts` | DeepSeek peak/off-peak pricing, usage records, balance poller |
+| `src/agent/retry.ts`, `recorder.ts`, `tokens.ts` | Provider retry wrapper, session recorder (to `src/testing/fixtures/recorded/`), token estimate |
+| `src/agent/*.test.ts` | Vitest with the fake provider |
+| `src/cli/` `tools/` `workers/` `dictation/` | Empty stubs, one per build stream (A, D, E, G) |
