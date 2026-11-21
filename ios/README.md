@@ -67,6 +67,7 @@ xcrun simctl launch booted dev.oasis.stub -start workspace:cadence -link unavail
 | `Sources/Evidence.swift` | PR evidence section and viewer |
 | `Sources/Search.swift` | Search sheet |
 | `Sources/Usage.swift` | Context ring and usage sheet |
+| `Sources/Agents.swift` | Lead models and picker, context limit, usage card, error text, memory card and rows, API keys screen |
 | `Sources/Link.swift` | Link states, the link strip, plan limits |
 | `Sources/Plan.swift` | Plan card, plan sheet with versions and edits |
 | `Sources/Fulcrum.swift` | Fulcrum's scripted ask, plan and pushback |

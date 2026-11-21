@@ -114,9 +114,11 @@ struct LinkBanner: View {
 
 /// One rolling quota a CLI plan reports, such as the 5-hour session or the week.
 struct LimitWindow: Identifiable {
-    var id: String { label }
+    var id: String { (group ?? "") + label }
     /// The CLI's own name for the window.
     let label: String
+    /// The model group the window belongs to, for a plan that limits groups separately (Antigravity).
+    var group: String? = nil
     /// Share used, 0...1, as the CLI reports it.
     let used: Double
     let resets: Date
@@ -149,6 +151,15 @@ extension AppStore {
                 LimitWindow(label: "5h limit", used: 0.08, resets: now.addingTimeInterval(3 * 3600 + 40 * 60)),
                 LimitWindow(label: "Weekly limit", used: 0.12, resets: Self.next(weekday: 5, hour: 14, minute: 20, after: now)),
             ], updated: now.addingTimeInterval(-25 * 60)))
+        }
+        if isConnected(.antigravity) {
+            // Two model groups, each with its own 5-hour and weekly window.
+            out.append(PlanLimits(provider: .antigravity, plan: "AI Pro", windows: [
+                LimitWindow(label: "5-hour", group: "Gemini models", used: 0.22, resets: now.addingTimeInterval(1 * 3600 + 50 * 60)),
+                LimitWindow(label: "Weekly", group: "Gemini models", used: 0.41, resets: Self.next(weekday: 6, hour: 8, minute: 0, after: now)),
+                LimitWindow(label: "5-hour", group: "Claude and GPT-OSS models", used: 0.63, resets: now.addingTimeInterval(3 * 3600 + 10 * 60)),
+                LimitWindow(label: "Weekly", group: "Claude and GPT-OSS models", used: 0.58, resets: Self.next(weekday: 6, hour: 8, minute: 0, after: now)),
+            ], updated: now.addingTimeInterval(-9 * 60)))
         }
         return out
     }
@@ -207,7 +218,10 @@ struct PlanLimitsBlock: View {
                 Text(store.link == .live ? "Updated \(LimitText.ago(limits.updated))" : store.syncedLabel)
                     .font(.sans(13)).foregroundStyle(T.ink3)
             }
-            ForEach(limits.windows) { w in
+            ForEach(Array(limits.windows.enumerated()), id: \.element.id) { i, w in
+                if let g = w.group, i == 0 || limits.windows[i - 1].group != g {
+                    Text(g).font(.sans(13, .semibold)).foregroundStyle(T.ink2).padding(.top, i == 0 ? 0 : 4)
+                }
                 VStack(alignment: .leading, spacing: 6) {
                     AdaptiveStack(alignment: .firstTextBaseline) {
                         Text(w.label).font(.sans(15, .medium)).foregroundStyle(T.ink)

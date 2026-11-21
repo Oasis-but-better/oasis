@@ -128,6 +128,8 @@ struct SettingsView: View {
                 Hairline()
                 link("cpu", "Workers", "\(store.maxWorkers) at once", .workers)
                 Hairline()
+                link("key", "API keys", "\(store.apiKeys.values.filter(\.isSet).count) set", .keys)
+                Hairline()
                 link("sf.macmini", "Mac", store.macOffline ? store.link.short.capitalized : "mac-mini", .mac)
             }
 
@@ -186,6 +188,7 @@ struct SettingsPageView: View {
     private var title: String {
         switch page {
         case .lead: return "Agent"
+        case .keys: return "API keys and balances"
         case .workers: return "Workers"
         case .github: return "GitHub"
         case .notifications: return "Notifications"
@@ -200,8 +203,8 @@ struct SettingsPageView: View {
         switch page {
         case .lead:
             Card {
-                Row(icon: store.leadProvider.icon, title: "Agent", detail: "Runs the agent in every new workspace") {
-                    ProviderPicker(selection: $store.leadProvider)
+                Row(icon: store.leadModel.info.icon, title: "Agent", detail: store.leadModel.info.title) {
+                    LeadPicker(selection: $store.leadModel)
                 }
             }
             SectionLabel(text: "How hard the agent pushes back")
@@ -287,6 +290,9 @@ struct SettingsPageView: View {
 
         case .mac:
             MacSettings()
+
+        case .keys:
+            APIKeysView()
 
         case .simulate:
             Card {

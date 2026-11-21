@@ -48,7 +48,8 @@ extension AppStore {
     private func sendWorkspaceChanges(from a: Workspace, to b: Workspace) {
         var args: [String: JSON] = [:]
         if a.memory != b.memory { args["memory"] = .array(b.memory.map { .string($0) }) }
-        if a.agentProvider != b.agentProvider { args["agent_provider"] = .string(b.agentProvider.wire) }
+        if a.agentModel != b.agentModel { args["agent_provider"] = .string(b.agentModel.wire) }
+        if a.contextLimit != b.contextLimit { args["context_limit"] = b.contextLimit.map { .number(Double($0)) } ?? .null }
         if a.workerProvider != b.workerProvider { args["worker_provider"] = .string(b.workerProvider.wire) }
         if a.checks != b.checks {
             var checks: [String: JSON] = [:]
@@ -211,9 +212,11 @@ struct WorkspaceSettingsView: View {
 
                 SectionLabel(text: "Agents")
                 Card {
-                    Row(icon: ws.agentProvider.icon, title: "Agent", detail: "Plans and talks with you") {
-                        ProviderPicker(selection: Binding(get: { ws.agentProvider }, set: { p in store.updateWorkspace(id) { $0.agentProvider = p } }))
+                    Row(icon: ws.agentModel.info.icon, title: "Agent", detail: ws.agentModel.info.title) {
+                        LeadPicker(selection: Binding(get: { ws.agentModel }, set: { m in store.updateWorkspace(id) { $0.agentModel = m } }))
                     }
+                    Hairline()
+                    ContextLimitRow(ws: ws)
                     Hairline()
                     Row(icon: ws.workerProvider.icon, title: "Workers", detail: "Default for new tasks") {
                         ProviderPicker(selection: Binding(get: { ws.workerProvider }, set: { p in store.updateWorkspace(id) { $0.workerProvider = p } }))

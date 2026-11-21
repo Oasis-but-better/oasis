@@ -22,7 +22,7 @@ struct WorkspaceView: View {
                 }
             }
             .background(T.canvas)
-            .sheet(isPresented: $showUsage) { UsageSheet(fresh: ws.isNew) }
+            .sheet(isPresented: $showUsage) { UsageSheet(fresh: ws.isNew, workspace: ws.id) }
             .onAppear { if ws.id == AppStore.demoWorkspace && UserDefaults.standard.bool(forKey: "demo") { startDemo() } }
             .safeAreaInset(edge: .top, spacing: 0) {
                 Segmented(options: [(.lead, "Chat"), (.tasks, "Tasks"), (.repo, ws.isMultiRepo ? "Repos" : "Repo")], selection: $pane)
@@ -34,7 +34,7 @@ struct WorkspaceView: View {
             } center: {
                 HeaderTitle(title: ws.name, subtitle: ws.isMultiRepo ? "\(ws.allRepos.count) repos · \(ws.folder)" : "\(ws.repo) · main")
             } trailing: {
-                ContextRingButton(fraction: ws.isNew ? 0.04 : store.leadContextFraction) { showUsage = true }
+                ContextRingButton(fraction: ws.isNew ? 0.04 : store.leadContextFraction(ws)) { showUsage = true }
                 CircleMenu(icon: "more-horiz", label: "Workspace actions", items: [
                     MenuItem(title: "Open on GitHub", icon: "open-new-window") { openURL(URL(string: "https://github.com")!) },
                     MenuItem(title: "Workspace settings", icon: "settings") { push(.workspaceSettings(ws.id)) },
@@ -102,7 +102,7 @@ struct LeadChatView: View {
                             }
                         }
                     }
-                    if ws.leadBusy {
+                    if ws.leadBusy && !ws.streaming {
                         HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Thinking").font(.sans(14)).foregroundStyle(T.ink2) }
                             .id("busy")
                     }
@@ -130,6 +130,12 @@ struct LeadChatView: View {
                 LinkBanner()
                     .padding(.horizontal, 16)
                     .animation(.snappy, value: store.link)
+                if let memory = ws.pendingMemory {
+                    MemoryCard(ws: ws.id, proposal: memory)
+                        .id(memory.id)
+                        .padding(.horizontal, 12)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
                 if let ask = ws.pendingAsk, let approval = ask.approval {
                     ApprovalCard(ws: ws.id, approval: approval)
                         .id(ask.id)
@@ -252,6 +258,8 @@ struct ChatRow: View {
             ActionRow(icon: icon, title: title, detail: detail)
         case .planned(let id):
             PlannedCard(id: id)
+        case .memory(let saved, let note):
+            MemoryRow(saved: saved, note: note)
         case .error(let text):
             HStack(alignment: .top, spacing: 10) {
                 Icon("warning-triangle", size: 18, color: T.danger)

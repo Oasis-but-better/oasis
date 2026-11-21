@@ -110,7 +110,7 @@ enum Mapper {
         return (out, started)
     }
 
-    /// Plan limits fold per provider. A provider with several groups (Antigravity) shows each window as "Group · window".
+    /// Plan limits fold per provider. A provider with several groups (Antigravity) keeps each window's group.
     static func planLimits(_ all: [JSON]) -> [PlanLimits] {
         var out: [PlanLimits] = []
         for p in Provider.allCases {
@@ -123,7 +123,7 @@ enum Mapper {
                 if let read = r["read_at"]?.string.flatMap(Wire.date), read > updated { updated = read }
                 for w in r["windows"]?.array ?? [] {
                     let name = windowLabel(w["window"]?.string ?? "")
-                    windows.append(LimitWindow(label: group.map { "\($0) · \(name)" } ?? name,
+                    windows.append(LimitWindow(label: name, group: group,
                                                used: min(1, max(0, w["used"]?.double ?? 0)),
                                                resets: w["resets_at"]?.string.flatMap(Wire.date) ?? .now))
                 }
@@ -159,6 +159,8 @@ struct AgentProjector {
     private(set) var asks: [String: [AskQuestion]] = [:]
     /// Every `oasis.request_approval` call, by approval id.
     private(set) var approvals: [String: (task: Int, command: String, reason: String)] = [:]
+    /// Every `oasis.propose_memory` call, by call id.
+    private(set) var memories: [String: MemoryProposal] = [:]
     private var callItems: [String: UUID] = [:]
     private var lastDay: Date?
     private var compactedTurns = 0
@@ -180,10 +182,19 @@ struct AgentProjector {
         case "tool_result":
             toolResult(e)
         case "user_answer":
+            if let ask = e["ask"]?.string, let m = memories[ask] {
+                let saved = e["skipped"]?.bool != true
+                let note = e["answers"]?.array?.first?["text"]?.string ?? e["text"]?.string ?? m.note
+                append(.memory(saved: saved, note: saved ? note : m.note), date)
+                break
+            }
             let pairs = answers(e)
             if !pairs.isEmpty { append(.answers(pairs), date) }
         case "user_action":
             append(.status(Self.actionText(e)), date)
+        case "error":
+            append(.error(ErrorText.line(code: e["code"]?.string ?? "error", message: e["message"]?.string,
+                                         resets: e["resets_at"]?.string.flatMap(Wire.date))), date)
         case "compacted":
             let turns = chat.filter { if case .user = $0.kind { return true }; return false }.count - compactedTurns
             compactedTurns += max(0, turns)
@@ -229,6 +240,10 @@ struct AgentProjector {
         case "oasis.request_approval":
             if let id = input["id"]?.string {
                 approvals[id] = (input["task"]?.int ?? 0, input["command"]?.string ?? "", input["reason"]?.string ?? "")
+            }
+        case "oasis.propose_memory":
+            if let id = input["id"]?.string {
+                memories[id] = MemoryProposal(id: id, note: input["note"]?.string ?? "", reason: input["reason"]?.string ?? "")
             }
         case "oasis.propose_plan":
             if let id = input["id"]?.string { append(.planned(id: id), date) }

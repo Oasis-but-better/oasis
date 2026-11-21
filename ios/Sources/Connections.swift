@@ -122,7 +122,7 @@ struct ConnectionView: View {
     }
 
     private func usedBy(_ p: Provider) -> String {
-        let roles = [store.leadProvider == p ? "Agent" : nil, store.workerProvider == p ? "Workers" : nil].compactMap { $0 }
+        let roles = [store.workerProvider == p ? "Workers" : nil].compactMap { $0 }
         return roles.isEmpty ? "Nothing yet" : roles.joined(separator: ", ")
     }
 

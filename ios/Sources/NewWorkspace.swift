@@ -14,7 +14,7 @@ struct NewWorkspaceSheet: View {
     @State private var picked: [String] = ["you/fulcrum-ios"]
     @State private var search = ""
     @State private var privateRepo = true
-    @State private var agent: Provider = .claude
+    @State private var agent: LeadModel = .deepseekFlash
     @State private var workers: Provider = .claude
     @State private var machine = AppStore.home
     @State private var choosingRoot = false
@@ -96,7 +96,7 @@ struct NewWorkspaceSheet: View {
             }
             SectionLabel(text: "Runs on")
             Card {
-                providerRow("Agent", "Plans with you", $agent)
+                Row(icon: agent.info.icon, title: "Agent", detail: "Plans with you") { LeadPicker(selection: $agent) }
                 Hairline()
                 providerRow("Workers", "One branch per task", $workers)
             }
@@ -199,7 +199,7 @@ struct NewWorkspaceSheet: View {
         case .new: out += ["Create you/\(slug) on GitHub\(privateRepo ? " (private)" : "")", "Clone you/\(slug)"]
         case .folder: break
         }
-        return out + ["Find the check command", "Start the agent on \(agent.title)", "Agent reads the \(finalRepos.count > 1 ? "repos" : "folder")"]
+        return out + ["Find the check command", "Start the agent on \(agent.model)", "Agent reads the \(finalRepos.count > 1 ? "repos" : "folder")"]
     }
 
     private var progress: some View {

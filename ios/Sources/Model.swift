@@ -24,7 +24,7 @@ enum Connection: Hashable {
 }
 
 enum SettingsPage: String, Hashable {
-    case lead, workers, github, notifications, mac, simulate, about
+    case lead, workers, github, notifications, mac, simulate, about, keys
 }
 
 enum Appearance: String, CaseIterable { case system = "System", light = "Light", dark = "Dark" }
@@ -41,7 +41,7 @@ enum Provider: String, CaseIterable, Identifiable {
         switch self { case .claude: "Anthropic"; case .codex: "OpenAI"; case .antigravity: "Google" }
     }
     var plan: String {
-        switch self { case .claude: "Max plan"; case .codex: "ChatGPT Pro"; case .antigravity: "Not signed in" }
+        switch self { case .claude: "Max plan"; case .codex: "ChatGPT Pro"; case .antigravity: "Google AI Pro" }
     }
     var version: String {
         switch self { case .claude: "2.4.1"; case .codex: "0.61.0"; case .antigravity: "1.2.0" }
@@ -210,10 +210,12 @@ enum ChatKind {
     case action(icon: String, title: String, detail: String?)
     /// A plan the agent proposed; its versions live in `AppStore.plans`.
     case planned(id: String)
+    /// What the memory card left behind: the saved note, or a quiet row when it was discarded.
+    case memory(saved: Bool, note: String)
 }
 
 struct ChatItem: Identifiable {
-    let id = UUID()
+    var id = UUID()
     var kind: ChatKind
     /// Clock time, hidden off the trailing edge until you drag the chat sideways.
     var time: String? = nil
@@ -231,8 +233,14 @@ struct Workspace: Identifiable {
     var leadBusy = false
     /// Every repo cloned under the workspace folder; the agent runs at the folder, a worker in one repo.
     var repos: [String] = []
-    var agentProvider: Provider = .claude
+    var agentModel: LeadModel = .deepseekFlash
     var workerProvider: Provider = .claude
+    /// Tokens the lead may fill before it compacts; nil means the model's full window.
+    var contextLimit: Int? = nil
+    /// A note the agent proposed for memory. It sits above the composer until you save or discard it.
+    var pendingMemory: MemoryProposal?
+    /// True while the lead's reply streams in as the last chat row.
+    var streaming = false
     /// A question the agent is waiting on. It takes the composer's place until you answer;
     /// only your answer stays in the chat.
     var pendingAsk: PendingAsk?
@@ -255,6 +263,13 @@ struct Workspace: Identifiable {
 extension String {
     /// `you/btw-erp` → `btw-erp`.
     var repoName: String { split(separator: "/").last.map(String.init) ?? self }
+}
+
+/// An `oasis.propose_memory` call the agent is waiting on.
+struct MemoryProposal: Equatable {
+    let id: String
+    var note: String
+    var reason: String
 }
 
 /// One question in an `oasis.ask_user` call.
@@ -388,13 +403,19 @@ final class AppStore {
     var otherLinks: [String: LinkState] = [:] {
         didSet { if mode == .demo, otherLinks.contains(where: { $0.value == .live && oldValue[$0.key] != .live }) { sendQueued() } }
     }
-    var leadProvider: Provider = .claude
+    var leadModel: LeadModel = .deepseekFlash {
+        didSet { if mode == .live, !applyingRemote, oldValue != leadModel { sendSetting(["agent_provider": .string(leadModel.wire)]) } }
+    }
+    /// The lead's spend and tokens, from the daemon's `usage` summary.
+    var liveUsage: UsageSummary?
+    /// API key status per provider id. Only status lives here, never a key.
+    var apiKeys: [String: APIKeyStatus] = [:]
     /// The folder on the Mac that holds every workspace folder.
     var oasisRoot = "~/Oasis"
     var workerProvider: Provider = .claude
     var githubConnected = true
     var tailscaleConnected = true
-    var connectedProviders: Set<Provider> = [.claude, .codex]
+    var connectedProviders: Set<Provider> = [.claude, .codex, .antigravity]
 
     func isConnected(_ c: Connection) -> Bool {
         switch c {
@@ -415,10 +436,12 @@ final class AppStore {
     func isConnected(_ p: Provider) -> Bool { connectedProviders.contains(p) && !(p == .claude && claudeSignedOut) }
     var nearLimit = false
     var mergeConflict = false
-    var maxWorkers = 3
+    var maxWorkers = 3 {
+        didSet { if mode == .live, !applyingRemote, oldValue != maxWorkers { sendSetting(["max_workers": .number(Double(maxWorkers))]) } }
+    }
     var notifyOnPR = true
 
-    let leadContext = (used: 36_400, window: 200_000, messages: 21_800, tools: 9_100, system: 5_500)
+    let leadContext = (used: 128_000, messages: 113_400, tools: 9_100, system: 5_500)
     /// Picks for pending asks, by ask id.
     var picks: [String: Int] = [:]
     /// True once the agent has pushed back on dropping Fulcrum's 90 s fallback.
@@ -473,7 +496,7 @@ final class AppStore {
         let sync = ensureLive()
         guard sync.hasPairedMachines else { return }
         waitingActions = []; demoPlaying = false; dismissedInbox = []
-        workspaces = []; tasks = []; prs = []; plans = [:]; startedPlans = []; picks = [:]; machines = []; otherLinks = [:]
+        workspaces = []; tasks = []; prs = []; plans = [:]; startedPlans = []; picks = [:]; machines = []; otherLinks = [:]; apiKeys = [:]; liveUsage = nil
         mode = .live
         UserDefaults.standard.set("live", forKey: Self.modeKey)
         sync.start()
@@ -514,7 +537,9 @@ final class AppStore {
                 ChatItem(kind: .lead("This touches two repos: the rounding lives in `btw-erp`, and the invoice PDF in `btw-design-system` prints the total with its own formatter. I started one worker in each.")),
                 ChatItem(kind: .worker(8)),
                 ChatItem(kind: .taskStuck(7))
-            ], repos: ["you/btw-erp", "you/btw-design-system", "you/btw-parsing-engine"])
+            ], repos: ["you/btw-erp", "you/btw-design-system", "you/btw-parsing-engine"],
+                      pendingMemory: MemoryProposal(id: "btw-m1", note: "Invoice totals round per line to the paisa, then sum. Never round the grand total.",
+                                                    reason: "You corrected the rounding twice this week."))
         ]
         tasks = [
             WorkerTask(id: 12, workspace: "fulcrum", title: "Keep set order after edits", branch: "task/12-set-order",
@@ -593,6 +618,7 @@ final class AppStore {
         prs.append(PullRequest(id: 48, workspace: "btw", taskID: 6, title: "Parse IndiaMART lead quantities", branch: "task/6-lead-qty", summary: "",
                                oasisCheck: "64/64 passed", actions: "1/1 green", files: [], state: .merged, repo: "you/btw-parsing-engine"))
         picks = [:]; startedPlans = []; plans = [:]
+        apiKeys = APIKeyStatus.demo()
         seedCadence()
         machines = [Machine(id: Self.home, model: "Mac mini", icon: "sf.macmini", address: "100.84.12.7", paired: "Paired Nov 21", version: "0.1.0"),
                     Machine(id: "macbook-pro", model: "MacBook Pro", icon: "sf.laptopcomputer", address: "100.77.30.5", paired: "Paired Nov 21", version: "0.1.0")]
@@ -600,9 +626,12 @@ final class AppStore {
         var handbook = Workspace(id: "handbook", name: "Handbook", repo: "you/handbook", chat: [
             ChatItem(kind: .user("Add a search box to the sidebar that filters pages by title.")),
             ChatItem(kind: .lead("Done in PR #9, merged this morning. The filter matches titles and headings.")),
+            ChatItem(kind: .user("Now make the search box remember its last query.")),
+            ChatItem(kind: .error(ErrorText.line(code: "rate_limit", message: "DeepSeek API rejected the request after 3 tries.", resets: Self.today(18, 0)))),
         ])
         handbook.machine = "macbook-pro"
         workspaces.append(handbook)
+        updateWorkspace("fulcrum") { $0.contextLimit = 300_000 }
         updateWorkspace("fulcrum") { $0.memory = ["Weights are stored in kg; convert to lb only in the UI.", "Run pytest -q before opening a PR."] }
         updateWorkspace("btw") { $0.memory = ["Totals must match Tally to the paisa.", "GST rates come from settings, never hardcoded."] }
     }
@@ -776,7 +805,9 @@ final class AppStore {
         if let i = workspaces.firstIndex(where: { $0.id == ws }) { workspaces[i].leadBusy = busy }
     }
 
-    var leadContextFraction: Double { Double(leadContext.used) / Double(leadContext.window) }
+    /// Tokens the lead may fill before it compacts: the workspace's limit, else the model's full window.
+    func contextWindow(_ ws: Workspace?) -> Int { min(ws?.contextLimit ?? .max, (ws?.agentModel ?? leadModel).window) }
+    func leadContextFraction(_ ws: Workspace?) -> Double { Double(leadContext.used) / Double(contextWindow(ws)) }
 
     func send(_ text: String, attachments: [Attachment] = [], to ws: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1053,7 +1084,7 @@ final class AppStore {
         live.markAnswered(a.id, by: c)
     }
 
-    func createWorkspace(name: String, repos: [String], agent: Provider, workers: Provider, machine: String = AppStore.home) -> String {
+    func createWorkspace(name: String, repos: [String], agent: LeadModel, workers: Provider, machine: String = AppStore.home) -> String {
         let id = name.lowercased().replacingOccurrences(of: " ", with: "-")
         if mode == .live {
             let source: JSON = repos.isEmpty ? .obj(["kind": .string("new"), "repo": .string(id)])
@@ -1069,7 +1100,7 @@ final class AppStore {
         workspaces.insert(Workspace(id: id, name: name, repo: repos.count > 1 ? "\(repos[0]) +\(repos.count - 1)" : (repos.first ?? "local"), isNew: true, chat: [
             ChatItem(kind: .lead(read)),
             ChatItem(kind: .lead("What should we work on first?"))
-        ], repos: repos, agentProvider: agent, workerProvider: workers), at: 0)
+        ], repos: repos, agentModel: agent, workerProvider: workers), at: 0)
         updateWorkspace(id) { $0.machine = machine }
         return id
     }

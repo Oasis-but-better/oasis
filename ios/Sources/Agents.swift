@@ -1,0 +1,489 @@
+import SwiftUI
+
+// Lead agent surfaces from daemon/agent-loop.md "App changes": the API-provider agent picker, usage card,
+// context limit, memory card, error rows and the API keys screen.
+
+// MARK: - Lead models
+
+/// One model of an API (or sign-in) provider the lead can run on.
+struct LeadModelInfo: Hashable {
+    let id: String
+    /// Full context window in tokens, from pi-ai's catalog.
+    let window: Int
+}
+
+/// A provider the lead can run on. `api` providers bill by the token and need a key on the Mac;
+/// `subscription` providers sign in by OAuth and report plan windows instead of money.
+struct LeadProvider: Hashable, Identifiable {
+    let id: String
+    let title: String
+    let billing: Billing
+    /// True when the provider has a balance API the daemon can read.
+    let hasBalance: Bool
+    let models: [LeadModelInfo]
+
+    var icon: String { billing == .api ? "key" : "sparks" }
+
+    static let all: [LeadProvider] = [
+        LeadProvider(id: "deepseek", title: "DeepSeek API", billing: .api, hasBalance: true,
+                     models: [LeadModelInfo(id: "deepseek-flash", window: 1_000_000), LeadModelInfo(id: "deepseek-pro", window: 1_000_000)]),
+        LeadProvider(id: "anthropic", title: "Anthropic API", billing: .api, hasBalance: false,
+                     models: [LeadModelInfo(id: "claude-sonnet-4-5", window: 200_000), LeadModelInfo(id: "claude-haiku-4-5", window: 200_000)]),
+        LeadProvider(id: "openai", title: "OpenAI API", billing: .api, hasBalance: false,
+                     models: [LeadModelInfo(id: "gpt-5", window: 400_000), LeadModelInfo(id: "gpt-5-mini", window: 400_000)]),
+        LeadProvider(id: "google", title: "Google AI API", billing: .api, hasBalance: false,
+                     models: [LeadModelInfo(id: "gemini-2.5-pro", window: 1_000_000), LeadModelInfo(id: "gemini-2.5-flash", window: 1_000_000)]),
+        LeadProvider(id: "openai-codex", title: "ChatGPT sign-in", billing: .subscription, hasBalance: false,
+                     models: [LeadModelInfo(id: "gpt-5-codex", window: 400_000)]),
+    ]
+
+    /// Providers that need an API key on the Mac.
+    static var keyed: [LeadProvider] { all.filter { $0.billing == .api } }
+}
+
+enum Billing: String { case api, subscription }
+
+/// The lead's provider and model. On the wire it is `agent_provider`, written `<provider>/<model>`.
+struct LeadModel: Hashable, Identifiable {
+    var provider: String
+    var model: String
+
+    static let deepseekFlash = LeadModel(provider: "deepseek", model: "deepseek-flash")
+
+    var id: String { wire }
+    var wire: String { "\(provider)/\(model)" }
+    var info: LeadProvider { LeadProvider.all.first { $0.id == provider } ?? LeadProvider.all[0] }
+    var window: Int { info.models.first { $0.id == model }?.window ?? info.models[0].window }
+    var billing: Billing { info.billing }
+    /// "DeepSeek API · deepseek-flash".
+    var title: String { "\(info.title) · \(model)" }
+
+    init(provider: String, model: String) { self.provider = provider; self.model = model }
+
+    /// `provider/model`, or a bare provider id (its first model).
+    init?(wire: String?) {
+        guard let wire, !wire.isEmpty else { return nil }
+        let parts = wire.split(separator: "/", maxSplits: 1).map(String.init)
+        guard let p = LeadProvider.all.first(where: { $0.id == parts[0] }) else { return nil }
+        self.init(provider: p.id, model: parts.count > 1 ? parts[1] : p.models[0].id)
+    }
+}
+
+/// The agent picker: API providers and their models, never CLI plans. A provider whose key is missing is off.
+struct LeadPicker: View {
+    @Environment(AppStore.self) private var store
+    @Binding var selection: LeadModel
+
+    var body: some View {
+        Menu {
+            ForEach(LeadProvider.all) { p in
+                let ready = p.billing == .subscription || store.apiKeys[p.id]?.isSet == true
+                Section(p.title) {
+                    ForEach(p.models, id: \.id) { m in
+                        Button { selection = LeadModel(provider: p.id, model: m.id) } label: {
+                            Label {
+                                Text(m.id)
+                                Text(ready ? "\(Tokens.short(m.window)) window" : "Add an API key first")
+                            } icon: {
+                                if selection == LeadModel(provider: p.id, model: m.id) { Image(systemName: "checkmark") } else { MenuGlyph.image(p.icon) }
+                            }
+                        }
+                        .disabled(!ready)
+                    }
+                }
+            }
+        } label: { ValueChevron(value: selection.model) }
+        .buttonStyle(.plain)
+    }
+}
+
+enum Tokens {
+    /// 1_000_000 → "1M", 300_000 → "300K", 36_400 → "36.4K".
+    static func short(_ n: Int) -> String {
+        if n >= 1_000_000 { return n % 1_000_000 == 0 ? "\(n / 1_000_000)M" : String(format: "%.1fM", Double(n) / 1_000_000) }
+        if n >= 1000 { return n % 1000 == 0 ? "\(n / 1000)K" : String(format: "%.1fK", Double(n) / 1000) }
+        return "\(n)"
+    }
+}
+
+/// The context limit row: tokens before the lead compacts. Defaults to the model's full window.
+struct ContextLimitRow: View {
+    @Environment(AppStore.self) private var store
+    let ws: Workspace
+
+    var body: some View {
+        let window = ws.agentModel.window
+        Menu {
+            Button("Full window (\(Tokens.short(window)))") { set(nil) }
+            ForEach([100_000, 200_000, 300_000, 500_000].filter { $0 < window }, id: \.self) { n in
+                Button("\(Tokens.short(n)) tokens") { set(n) }
+            }
+        } label: {
+            Row(icon: "stats-up-square", title: "Context limit", detail: "The agent compacts at 80% of this") {
+                ValueChevron(value: ws.contextLimit.map { Tokens.short(min($0, window)) } ?? "Full (\(Tokens.short(window)))")
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func set(_ n: Int?) { store.updateWorkspace(ws.id) { $0.contextLimit = n } }
+}
+
+// MARK: - Usage
+
+struct Balance: Equatable {
+    var amount: Double
+    var currency: String
+    var readAt: Date
+
+    var text: String { Money.text(amount, currency) }
+}
+
+enum Money {
+    static func text(_ amount: Double, _ currency: String) -> String {
+        let symbol = currency == "CNY" ? "¥" : currency == "USD" ? "$" : currency + " "
+        return symbol + String(format: "%.2f", amount)
+    }
+}
+
+/// The lead's spend and tokens. API billing shows money; subscription shows plan windows.
+struct UsageSummary {
+    var billing: Billing
+    var balance: Balance?
+    var costToday: Double
+    var cost7dAvg: Double
+    var tokensToday: Int
+    var cacheHit: Double
+    /// Input tokens per output token.
+    var ioRatio: Double?
+    /// Plan windows of a subscription lead.
+    var windows: [LimitWindow] = []
+
+    @MainActor static func demo(for m: LeadModel) -> UsageSummary {
+        let now = Date.now
+        switch m.billing {
+        case .api:
+            return UsageSummary(billing: .api,
+                                balance: m.info.hasBalance ? Balance(amount: 14.62, currency: "USD", readAt: now.addingTimeInterval(-4 * 60)) : nil,
+                                costToday: 0.37, cost7dAvg: 0.52, tokensToday: 1_820_000, cacheHit: 0.94, ioRatio: 38)
+        case .subscription:
+            return UsageSummary(billing: .subscription, balance: nil, costToday: 0, cost7dAvg: 0, tokensToday: 640_000, cacheHit: 0.81, ioRatio: 24, windows: [
+                LimitWindow(label: "5-hour", used: 0.18, resets: now.addingTimeInterval(3 * 3600 + 25 * 60)),
+                LimitWindow(label: "Weekly", used: 0.34, resets: AppStore.next(weekday: 5, hour: 14, minute: 20, after: now)),
+            ])
+        }
+    }
+
+    init(billing: Billing, balance: Balance?, costToday: Double, cost7dAvg: Double, tokensToday: Int, cacheHit: Double, ioRatio: Double?, windows: [LimitWindow] = []) {
+        self.billing = billing; self.balance = balance; self.costToday = costToday; self.cost7dAvg = cost7dAvg
+        self.tokensToday = tokensToday; self.cacheHit = cacheHit; self.ioRatio = ioRatio; self.windows = windows
+    }
+
+    /// From the snapshot's `usage`. `io_ratio` is read when the daemon sends it.
+    init?(wire j: JSON?) {
+        guard let j, let b = Billing(rawValue: j["billing"]?.string ?? "") else { return nil }
+        var balance: Balance?
+        if let x = j["balance"], let amount = x["amount"]?.double {
+            balance = Balance(amount: amount, currency: x["currency"]?.string ?? "USD", readAt: x["read_at"]?.string.flatMap(Wire.date) ?? .now)
+        }
+        self.init(billing: b, balance: balance, costToday: j["cost_today"]?.double ?? 0, cost7dAvg: j["cost_7d_avg"]?.double ?? 0,
+                  tokensToday: j["tokens_today"]?.int ?? 0, cacheHit: j["cache_hit_ratio"]?.double ?? 0, ioRatio: j["io_ratio"]?.double)
+    }
+}
+
+extension AppStore {
+    /// The daemon's summary in live mode; the scripted one for the current lead in demo.
+    func usageSummary(for ws: Workspace?) -> UsageSummary {
+        mode == .live ? (liveUsage ?? UsageSummary(billing: (ws?.agentModel ?? leadModel).billing, balance: nil, costToday: 0, cost7dAvg: 0, tokensToday: 0, cacheHit: 0, ioRatio: nil))
+                      : UsageSummary.demo(for: ws?.agentModel ?? leadModel)
+    }
+}
+
+/// The lead line: which API provider and model run the agent.
+struct LeadLine: View {
+    let model: LeadModel
+    var body: some View {
+        Card(padding: 16) {
+            HStack(spacing: 10) {
+                Icon(model.info.icon, size: 20, color: T.ink2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Workspace agent").font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                    Text(model.title).font(.mono(11.5)).foregroundStyle(T.ink3)
+                }
+                Spacer()
+            }
+        }
+    }
+}
+
+/// Spend and tokens for the lead's billing. API: balance with its read time, today's cost, the 7-day average.
+/// Subscription: each plan window's share used and reset time. Both: tokens, cache hits, input to output.
+struct UsageCard: View {
+    @Environment(AppStore.self) private var store
+    let usage: UsageSummary
+
+    var body: some View {
+        Card(padding: 18) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(usage.billing == .api ? "Spend" : "Plan windows").font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                switch usage.billing {
+                case .api:
+                    if let b = usage.balance {
+                        row("Balance", b.text, sub: "Read \(LimitText.ago(b.readAt))")
+                    } else {
+                        row("Balance", "Not available", sub: "This provider has no balance API")
+                    }
+                    row("Today", Money.text(usage.costToday, usage.balance?.currency ?? "USD"))
+                    row("7-day average", Money.text(usage.cost7dAvg, usage.balance?.currency ?? "USD") + " a day")
+                case .subscription:
+                    ForEach(usage.windows) { w in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(w.label).font(.sans(14)).foregroundStyle(T.ink2)
+                                Spacer()
+                                Text("\(Int((w.used * 100).rounded()))% used").font(.sans(14)).monospacedDigit()
+                                    .foregroundStyle(w.used >= 0.7 ? usageTint(w.used) : T.ink2)
+                            }
+                            Meter(value: w.used, color: usageTint(w.used))
+                            Text(LimitText.resets(w.resets)).font(.sans(13)).foregroundStyle(T.ink3)
+                        }
+                    }
+                }
+                Hairline(inset: 0).padding(.vertical, 2)
+                row("Tokens today", Tokens.short(usage.tokensToday))
+                row("Cache hits", "\(Int((usage.cacheHit * 100).rounded()))%")
+                if let r = usage.ioRatio { row("Input to output", "\(Int(r.rounded())) to 1") }
+            }
+        }
+    }
+
+    private func row(_ label: String, _ value: String, sub: String? = nil) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label)
+                if let sub { Text(sub).font(.sans(12)).foregroundStyle(T.ink3) }
+            }
+            Spacer()
+            Text(value).monospacedDigit()
+        }
+        .font(.sans(14)).foregroundStyle(T.ink2)
+    }
+}
+
+// MARK: - Errors
+
+enum ErrorText {
+    /// "`rate_limit` · DeepSeek API rejected the request. Resets at **18:00**." For the chat's error row.
+    static func line(code: String, message: String?, resets: Date?) -> String {
+        var s = "`\(code)`"
+        if let message, !message.isEmpty { s += " · \(message)" }
+        if let resets {
+            let cal = Calendar.current
+            let time = resets.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+            let day = cal.isDateInToday(resets) ? "" : cal.isDateInTomorrow(resets) ? "tomorrow " : resets.formatted(.dateTime.day().month(.abbreviated)) + " "
+            s += " Resets \(day.isEmpty ? "at" : "on") **\(day)\(time)**."
+        }
+        return s
+    }
+}
+
+// MARK: - Memory
+
+/// `oasis.propose_memory` as a card above the composer: the note as editable text, a one-line reason,
+/// Discard and Save to memory. Saving stores the text as you left it.
+struct MemoryCard: View {
+    @Environment(AppStore.self) private var store
+    let ws: String
+    let proposal: MemoryProposal
+    @State private var note: String
+
+    init(ws: String, proposal: MemoryProposal) {
+        self.ws = ws; self.proposal = proposal
+        _note = State(initialValue: proposal.note)
+    }
+
+    private var empty: Bool { note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    var body: some View {
+        ChatCard {
+            HStack(spacing: 6) {
+                Icon("brain", size: 16, color: T.accent)
+                Text("Memory from the agent").font(.sans(13, .semibold)).foregroundStyle(T.accent)
+            }
+            TextField("Note", text: $note, axis: .vertical)
+                .font(.sans(16)).foregroundStyle(T.ink).lineLimit(2...6)
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .background(T.well.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            Text(proposal.reason).font(.sans(13)).foregroundStyle(T.ink2)
+            AdaptiveStack(spacing: 8) {
+                Spacer(minLength: 0)
+                Button("Discard") { store.answerMemory(ws, save: false, note: note) }.buttonStyle(.oasis(.quiet, compact: true))
+                Button("Save to memory") { store.answerMemory(ws, save: true, note: note) }
+                    .buttonStyle(.oasis(.primary, compact: true)).disabled(empty)
+            }
+            .padding(.top, 4)
+        }
+        .shadow(color: .black.opacity(0.08), radius: 16, y: 4)
+    }
+}
+
+/// What the memory card leaves: "Saved to memory" opens to the note; a discard is a quiet row.
+struct MemoryRow: View {
+    let saved: Bool
+    let note: String
+
+    var body: some View {
+        if saved {
+            ActionRow(icon: "brain", title: "Saved to memory", detail: note)
+        } else {
+            HStack(spacing: 8) {
+                Icon("brain", size: 17, color: T.ink3)
+                Text("Memory not saved").font(.sans(16)).foregroundStyle(T.ink3)
+                Spacer(minLength: 0)
+            }
+        }
+    }
+}
+
+extension AppStore {
+    /// Sends the card's answer: your edited note, or a discard. The agent gets either as the call's result.
+    func answerMemory(_ ws: String, save: Bool, note: String) {
+        guard let p = workspace(ws)?.pendingMemory else { return }
+        let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if mode == .live, let live {
+            let args: JSON = save
+                ? .obj(["workspace": .string(ws), "call": .string(p.id), "answers": .array([.obj(["text": .string(text)])])])
+                : .obj(["workspace": .string(ws), "call": .string(p.id), "skipped": .bool(true)])
+            live.markAnswered(p.id, by: live.command("ask.answer", args, machine: machine(of: ws), label: "Your answer"))
+            return
+        }
+        updateWorkspaceLocal(ws) { w in
+            w.pendingMemory = nil
+            if save { w.memory.append(text) }
+        }
+        appendChat(ws, .memory(saved: save, note: save ? text : p.note), time: Self.clock())
+    }
+
+    /// A change that stays on this iPhone: scripted data, no command.
+    func updateWorkspaceLocal(_ id: String, _ change: (inout Workspace) -> Void) {
+        guard let i = workspaces.firstIndex(where: { $0.id == id }) else { return }
+        withAnimation(.snappy) { change(&workspaces[i]) }
+    }
+}
+
+// MARK: - API keys
+
+/// What the app knows about one provider's key: set or missing, and the latest balance. Never the key.
+struct APIKeyStatus: Equatable {
+    var isSet: Bool
+    var balance: Balance?
+
+    static func demo() -> [String: APIKeyStatus] {
+        [
+            "deepseek": APIKeyStatus(isSet: true, balance: Balance(amount: 14.62, currency: "USD", readAt: .now.addingTimeInterval(-4 * 60))),
+            "anthropic": APIKeyStatus(isSet: true, balance: nil),
+            "openai": APIKeyStatus(isSet: false, balance: nil),
+            "google": APIKeyStatus(isSet: false, balance: nil),
+        ]
+    }
+}
+
+extension AppStore {
+    /// Sends the key once to the Mac, which keeps it in its Keychain. The phone stores no key.
+    func setAPIKey(_ provider: String, key: String) {
+        let m = machines.first?.id ?? Self.home
+        guard reachable("Saving a key", on: m) else { return }
+        if mode == .live {
+            live?.command("apikey.set", .obj(["provider": .string(provider), "key": .string(key)]), machine: m, label: "Saving a key")
+            return
+        }
+        apiKeys[provider] = APIKeyStatus(isSet: true, balance: provider == "deepseek" ? Balance(amount: 14.62, currency: "USD", readAt: .now) : nil)
+        flash("Key saved on \(m)")
+    }
+
+    func removeAPIKey(_ provider: String) {
+        let m = machines.first?.id ?? Self.home
+        guard reachable("Removing a key", on: m) else { return }
+        if mode == .live {
+            live?.command("apikey.remove", .obj(["provider": .string(provider)]), machine: m, label: "Removing a key")
+            return
+        }
+        apiKeys[provider] = APIKeyStatus(isSet: false, balance: nil)
+        flash("Key removed from \(m)")
+    }
+}
+
+/// Settings → API keys and balances: each provider's key status and latest balance.
+struct APIKeysView: View {
+    @Environment(AppStore.self) private var store
+    @State private var editing: LeadProvider?
+
+    var body: some View {
+        Card {
+            ForEach(Array(LeadProvider.keyed.enumerated()), id: \.element.id) { i, p in
+                if i > 0 { Hairline() }
+                let status = store.apiKeys[p.id] ?? APIKeyStatus(isSet: false, balance: nil)
+                Button { editing = p } label: {
+                    Row(icon: "key", title: p.title, detail: detail(p, status)) {
+                        HStack(spacing: 6) {
+                            Tag(text: status.isSet ? "Set" : "Missing", color: status.isSet ? T.success : T.ink2)
+                            Chevron()
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        Text("A key is sent once to the Mac and kept in its Keychain. This iPhone keeps no key and cannot show it back.")
+            .font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4).padding(.top, -14)
+        .sheet(item: $editing) { KeySheet(provider: $0) }
+    }
+
+    private func detail(_ p: LeadProvider, _ s: APIKeyStatus) -> String {
+        guard s.isSet else { return "No key on the Mac" }
+        if let b = s.balance { return "\(b.text) · read \(LimitText.ago(b.readAt))" }
+        return p.hasBalance ? "Balance not read yet" : "No balance API · spend only"
+    }
+}
+
+struct KeySheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let provider: LeadProvider
+    @State private var key = ""
+
+    private var isSet: Bool { store.apiKeys[provider.id]?.isSet == true }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ZStack {
+                Text(provider.title).font(.sans(17, .semibold)).foregroundStyle(T.ink)
+                HStack { CircleButton(icon: "xmark", label: "Close") { dismiss() }; Spacer() }
+            }
+            Card {
+                SecureField(isSet ? "Paste a new key to replace it" : "Paste the API key", text: $key)
+                    .textContentType(.password).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    .font(.mono(15)).padding(16)
+            }
+            Text("Sent once to the Mac and kept in its Keychain. This iPhone keeps nothing.")
+                .font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4)
+            Button(isSet ? "Replace key" : "Save key") {
+                let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                key = ""
+                store.setAPIKey(provider.id, key: k)
+                dismiss()
+            }
+            .buttonStyle(.oasis(.primary))
+            .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .frame(maxWidth: .infinity)
+            if isSet {
+                DangerRow(icon: "trash", title: "Remove key") { store.removeAPIKey(provider.id); dismiss() }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20).padding(.top, 20)
+        .presentationDetents([.height(isSet ? 400 : 330)])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(T.canvas)
+    }
+}

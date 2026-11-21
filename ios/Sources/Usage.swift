@@ -34,9 +34,12 @@ struct UsageSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     var fresh = false
+    var workspace: String? = nil
 
+    private var ws: Workspace? { workspace.flatMap { store.workspace($0) } }
+    private var model: LeadModel { ws?.agentModel ?? store.leadModel }
     private var used: Int { fresh ? 8_000 : store.leadContext.used }
-    private var window: Int { store.leadContext.window }
+    private var window: Int { store.contextWindow(ws) }
     private var fraction: Double { Double(used) / Double(window) }
 
     var body: some View {
@@ -48,16 +51,7 @@ struct UsageSheet: View {
             }
             .padding(.bottom, 4)
 
-            Card(padding: 16) {
-                HStack(spacing: 10) {
-                    Icon(store.leadProvider.icon, size: 20, color: T.ink2)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Workspace agent").font(.sans(15, .semibold)).foregroundStyle(T.ink)
-                        Text("\(store.leadProvider.plan) · \(store.leadProvider.version)").font(.mono(11.5)).foregroundStyle(T.ink3)
-                    }
-                    Spacer()
-                }
-            }
+            LeadLine(model: model)
 
             Card(padding: 18) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -83,19 +77,21 @@ struct UsageSheet: View {
                 }
             }
 
+            UsageCard(usage: store.usageSummary(for: ws))
+
             Button("Compact now") { dismiss(); store.flash("Context compacted to 6%") }
                 .buttonStyle(.oasis(.secondary))
                 .needsMac("Compacting")
                 .frame(maxWidth: .infinity)
 
-            // The agent bills the API; these plan quotas decide when workers can start.
+            // Workers run on CLI plans; these quotas decide when they can start.
             SectionLabel(text: "Worker plans").padding(.top, 10).padding(.bottom, 14)
             PlanLimitsCard()
         }
         .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 24)
         }
         .scrollIndicators(.hidden)
-        .presentationDetents([.height(480), .large])
+        .presentationDetents([.height(560), .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(T.canvas)
     }

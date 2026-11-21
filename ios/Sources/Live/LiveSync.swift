@@ -33,6 +33,15 @@ final class LiveSync {
     /// Asks and approvals answered here, hidden until the daemon's state catches up. Value: the command id.
     private var answered: [String: String] = [:]
 
+    /// The lead's reply while it streams, by machine then workspace. Memory only: never cached.
+    private var streams: [String: [String: Stream]] = [:]
+
+    private struct Stream {
+        var turn: Int
+        var text: String
+        let item = UUID()
+    }
+
     private var unsavedEvents: [String: [String: [JSON]]] = [:]
     private var publishScheduled = false
 
@@ -98,6 +107,7 @@ final class LiveSync {
 
     private func linkChanged(_ l: LinkState, _ id: String) {
         links[id] = l
+        if l != .live { streams[id] = nil }
         publish()
     }
 
@@ -142,7 +152,7 @@ final class LiveSync {
         cache.remove(machine: id)
         machines.removeAll { $0.id == id }
         cacheLoaded.remove(id)
-        states[id] = nil; agents[id] = nil; workers[id] = nil; transcripts[id] = nil; diffs[id] = nil; links[id] = nil; unsavedEvents[id] = nil
+        streams[id] = nil; states[id] = nil; agents[id] = nil; workers[id] = nil; transcripts[id] = nil; diffs[id] = nil; links[id] = nil; unsavedEvents[id] = nil
         outbox.removeAll { $0.machine == id }
         cache.saveOutbox(outbox)
         pendingSends = pendingSends.filter { $0.value.machine != id }
@@ -226,12 +236,21 @@ final class LiveSync {
             guard e.seq > (s.cursors[e.session] ?? 0) else { return }
             s.cursors[e.session] = e.seq
             states[m] = s
+            if e.isAgent, ["assistant_text", "turn_ended", "turn_paused", "error"].contains(e.type) { streams[m]?[e.subject] = nil }
             ingest(e, machine: m)
             unsavedEvents[m, default: [:]][e.session, default: []].append(e.raw)
         case .ack(let id, let ok, let error, let result):
             ack(id, ok: ok, error: error, result: result)
         case .error(let code, let message):
             if code != "unpaired" { store.flash(message ?? code) }
+        case .delta(let session, let turn, let text):
+            guard session.hasPrefix("agent:") else { break }
+            let ws = String(session.dropFirst("agent:".count))
+            var st = streams[m]?[ws] ?? Stream(turn: turn, text: "")
+            if st.turn != turn { st = Stream(turn: turn, text: "") }
+            // A delta may carry the whole reply so far or only the next piece; both end up as the full text.
+            st.text = text.hasPrefix(st.text) ? text : st.text + text
+            streams[m, default: [:]][ws] = st
         case .paired, .dictation, .unknown:
             break
         }
@@ -331,7 +350,20 @@ final class LiveSync {
         inflight[id] = nil
         pendingSends[id] = nil
         // `workspace.create` replies `{workspace: <slug of the name>}`; `createWorkspace` already navigates to that slug.
-        _ = result
+        // API key commands answer with status only; the app keeps that status, never the key.
+        if ok, let cmd, let provider = cmd.args["provider"]?.string {
+            if cmd.cmd == "apikey.set" {
+                var balance: Balance?
+                if let b = result?["balance"], let amount = b["amount"]?.double {
+                    balance = Balance(amount: amount, currency: b["currency"]?.string ?? "USD", readAt: b["read_at"]?.string.flatMap(Wire.date) ?? .now)
+                }
+                store.apiKeys[provider] = APIKeyStatus(isSet: true, balance: balance)
+                store.flash("Key saved on \(cmd.machine)")
+            } else if cmd.cmd == "apikey.remove" {
+                store.apiKeys[provider] = APIKeyStatus(isSet: false, balance: nil)
+                store.flash("Key removed from \(cmd.machine)")
+            }
+        }
         if !ok {
             answered = answered.filter { $0.value != id }
             store.flash(error ?? "\(cmd?.cmd ?? "Command") failed")
@@ -408,6 +440,10 @@ final class LiveSync {
             store.plans = plans
             store.startedPlans = started
             store.livePlanLimits = Mapper.planLimits(limitJSON)
+            store.liveUsage = machines.first.flatMap { states[$0.id]?.usage }.flatMap { UsageSummary(wire: $0) }
+            if let u = store.liveUsage, let b = u.balance, store.apiKeys[store.leadModel.provider]?.isSet != false {
+                store.apiKeys[store.leadModel.provider] = APIKeyStatus(isSet: true, balance: b)
+            }
             store.machines = machines.map(Self.machineRow)
             store.liveLinks = links
             store.liveSynced = states.compactMapValues(\.syncedAt)
@@ -423,6 +459,12 @@ final class LiveSync {
         guard let id = j["id"]?.string else { return nil }
         let proj = agents[machine]?[id]
         var chat = proj?.chat ?? []
+        let stream = streams[machine]?[id]
+        if let stream, !stream.text.isEmpty {
+            var item = ChatItem(kind: .lead(stream.text))
+            item.id = stream.item
+            chat.append(item)
+        }
         let queued = links[machine] != .live
         for p in pendingSends.values.filter({ $0.machine == machine && $0.workspace == id }).sorted(by: { $0.created < $1.created }) {
             chat.append(ChatItem(kind: .user(p.text), time: Mapper.clock(p.created), queued: queued))
@@ -433,13 +475,18 @@ final class LiveSync {
         let hasTasks = tasks.contains { $0.workspace == id }
         var ws = Workspace(id: id, name: j["name"]?.string ?? id, repo: repos.first ?? "local", isNew: chat.isEmpty && !hasTasks, chat: chat,
                            leadBusy: proj?.busy ?? false, repos: repos,
-                           agentProvider: Provider(wire: j["agent_provider"]?.string) ?? .claude,
+                           agentModel: LeadModel(wire: j["agent_provider"]?.string) ?? store.leadModel,
                            workerProvider: Provider(wire: j["worker_provider"]?.string) ?? .claude)
         ws.archived = j["archived"]?.bool ?? false
         ws.machine = machine
         ws.checks = checks
         ws.memory = (j["memory"]?.array ?? []).compactMap(\.string)
-        if let ask = j["pending_ask"]?.string, answered[ask] == nil { ws.pendingAsk = pendingAsk(ask, proj: proj, machine: machine) }
+        ws.contextLimit = j["context_limit"]?.int
+        ws.streaming = stream.map { !$0.text.isEmpty } ?? false
+        if let ask = j["pending_ask"]?.string, answered[ask] == nil {
+            ws.pendingAsk = pendingAsk(ask, proj: proj, machine: machine)
+            ws.pendingMemory = proj?.memories[ask]
+        }
         return ws
     }
 
@@ -466,7 +513,7 @@ final class LiveSync {
         if let v = s["auto_rebase"]?.bool, store.autoRebase != v { store.autoRebase = v }
         if let v = s["max_workers"]?.int, store.maxWorkers != v { store.maxWorkers = v }
         if let m = MergeMethod(wire: s["merge_method"]?.string), store.mergeMethod != m { store.mergeMethod = m }
-        if let p = Provider(wire: s["agent_provider"]?.string), store.leadProvider != p { store.leadProvider = p }
+        if let m = LeadModel(wire: s["agent_provider"]?.string), store.leadModel != m { store.leadModel = m }
         if let p = Provider(wire: s["worker_provider"]?.string), store.workerProvider != p { store.workerProvider = p }
     }
 }

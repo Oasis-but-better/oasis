@@ -93,6 +93,8 @@ enum ServerFrame {
     case state(entity: String, id: String, value: JSON?)
     case ack(id: String, ok: Bool, error: String?, result: JSON?)
     case dictation(JSON)
+    /// Streamed text of the lead's reply. Not stored or replayed; the `assistant_text` event replaces it.
+    case delta(session: String, turn: Int, text: String)
     case paired(token: String, machine: JSON)
     case error(code: String, message: String?)
     /// A frame type this build does not know. Ignored, never an error.
@@ -112,6 +114,8 @@ enum ServerFrame {
             self = .ack(id: json["id"]?.string ?? "", ok: json["ok"]?.bool ?? false, error: json["error"]?.string, result: json["result"])
         case "dictation":
             self = .dictation(json)
+        case "delta":
+            if let s = json["session"]?.string, let t = json["text"]?.string { self = .delta(session: s, turn: json["turn"]?.int ?? 0, text: t) } else { self = .unknown("delta") }
         case "paired":
             self = .paired(token: json["token"]?.string ?? "", machine: json["machine"] ?? .null)
         case "error":
