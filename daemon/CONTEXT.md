@@ -25,4 +25,8 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/testing/fakeWorkerCli.mjs` | Fake vendor CLI replaying an NDJSON file |
 | `src/testing/fixtures/` | One recording each: `lead-turn.json`, `worker-claude.ndjson` |
 | `src/testing/testing.test.ts` | Tests for both fakes |
-| `src/cli/` `server/` `agent/` `tools/` `workers/` `workspace/` `github/` `dictation/` | Empty stubs, one per build stream (A, B, C, D, E, F, G) |
+| `src/server/server.ts` | Stream B: `createServer` (ws, 127.0.0.1): pair, hello, snapshot, replay, live frames, command routing and id de-dup, read commands via `ReadCommandReader`, attachment upload |
+| `src/server/pairing.ts` | 6-digit pair codes (in store, hashed, 5 min, one use), token issue/hash, `listDevices`, `revokeDevice` (for the CLI) |
+| `src/server/snapshot.ts` | `buildSnapshot` from store state tables; `MachineInfo`, default settings and usage |
+| `src/server/server.test.ts` | Real-socket tests on an ephemeral port |
+| `src/cli/` `agent/` `tools/` `workers/` `workspace/` `github/` `dictation/` | Empty stubs, one per build stream (A, C, D, E, F, G) |
