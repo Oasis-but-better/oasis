@@ -27,6 +27,10 @@ struct Composer<Leading: View, Caption: View>: View {
     @ViewBuilder var caption: Caption
 
     @FocusState private var focused: Bool
+    /// The capsule and the card share one shape and their buttons, so focusing morphs one into the other.
+    @Namespace private var morph
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var reduceMotionAnimation: Animation? { reduceMotion ? nil : .snappy(duration: 0.32) }
     @State private var wantsFocus = false
     @State private var showAdd = false
     @State private var showFiles = false
@@ -66,7 +70,7 @@ struct Composer<Leading: View, Caption: View>: View {
         .onChange(of: focused) { _, now in
             guard !now else { menuOpen = false; return }
             if menuOpen { menuOpen = false; wantsFocus = true; return }
-            wantsFocus = false
+            withAnimation(reduceMotionAnimation) { wantsFocus = false }
             if text.isEmpty && attachments.isEmpty && voice.phase == .idle { onDismiss?() }
         }
         .sheet(isPresented: $showAdd, onDismiss: {
@@ -101,9 +105,9 @@ struct Composer<Leading: View, Caption: View>: View {
 
     private var capsule: some View {
         HStack(spacing: 6) {
-            addButton
+            addButton.matchedGeometryEffect(id: "add", in: morph)
             if pinLeading { leading }
-            Button { wantsFocus = true } label: {
+            Button { withAnimation(reduceMotionAnimation) { wantsFocus = true } } label: {
                 Text(placeholder)
                     .font(.sans(16, relativeTo: .body)).foregroundStyle(T.ink3)
                     .lineLimit(1)
@@ -111,12 +115,13 @@ struct Composer<Leading: View, Caption: View>: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            micButton
-            sendButton
+            micButton.matchedGeometryEffect(id: "mic", in: morph)
+            sendButton.matchedGeometryEffect(id: "send", in: morph)
         }
         .padding(.horizontal, 9)
         .frame(height: 52)
         .glassEffect(.regular, in: Capsule())
+        .matchedGeometryEffect(id: "shell", in: morph)
         .transition(.opacity)
     }
 
@@ -173,6 +178,7 @@ struct Composer<Leading: View, Caption: View>: View {
         .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
             .strokeBorder(voice.phase == .recording ? T.accent : T.hairline, lineWidth: voice.phase == .recording ? 1 : 0.5))
         .shadow(color: .black.opacity(0.06), radius: 12, y: 4)
+        .matchedGeometryEffect(id: "shell", in: morph)
         .transition(.opacity)
     }
 
@@ -190,11 +196,11 @@ struct Composer<Leading: View, Caption: View>: View {
 
     private var controlRow: some View {
         HStack(spacing: 6) {
-            addButton
+            addButton.matchedGeometryEffect(id: "add", in: morph)
             leading.simultaneousGesture(TapGesture().onEnded { menuOpen = true })
             Spacer()
-            micButton
-            sendButton
+            micButton.matchedGeometryEffect(id: "mic", in: morph)
+            sendButton.matchedGeometryEffect(id: "send", in: morph)
         }
     }
 

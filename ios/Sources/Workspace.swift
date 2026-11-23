@@ -20,14 +20,17 @@ struct WorkspaceView: View {
 
     var body: some View {
         if let ws = store.workspace(id) {
-            Group {
-                switch pane {
-                case .lead: LeadChatView(ws: ws)
-                case .tasks: TasksListView(ws: ws)
-                case .repo: RepoView(ws: ws)
+            // One container: a Group would hand the header, tabs and sheet below to each pane, so they would slide too.
+            ZStack {
+                Group {
+                    switch pane {
+                    case .lead: LeadChatView(ws: ws)
+                    case .tasks: TasksListView(ws: ws)
+                    case .repo: RepoView(ws: ws)
+                    }
                 }
+                .transition(paneTransition)
             }
-            .transition(paneTransition)
             .smooth(pane, .smooth(duration: 0.3))
             .background(T.canvas)
             .sheet(isPresented: $showUsage) { UsageSheet(fresh: ws.isNew, workspace: ws.id) }
