@@ -122,6 +122,9 @@ struct LimitWindow: Identifiable {
     /// Share used, 0...1, as the CLI reports it.
     let used: Double
     let resets: Date
+
+    /// The reset time has passed, so `used` is the old window's number, not the current one.
+    func isStale(now: Date = .now) -> Bool { resets <= now }
 }
 
 /// The quotas one provider's plan reports, read by the daemon from the CLI on mac-mini.
@@ -179,6 +182,7 @@ extension String {
 enum LimitText {
     /// "Resets 4:12 PM · in 2 h 10 min" within five hours, then "Resets Monday 9:00 AM", then the date.
     static func resets(_ d: Date, now: Date = .now) -> String {
+        if d <= now { return "Reset · waiting for new reading" }
         let cal = Calendar.current
         let minutes = max(0, Int((d.timeIntervalSince(now) / 60).rounded(.up)))
         let time = d.formatted(date: .omitted, time: .shortened)
@@ -212,11 +216,12 @@ struct PlanLimitsBlock: View {
             AdaptiveStack {
                 HStack(spacing: 10) {
                     Icon(limits.provider.icon, size: 22)
-                    Text("\(limits.provider.title) · \(limits.plan)").font(.sans(16, .semibold)).foregroundStyle(T.ink)
+                    Text("\(limits.provider.title) · \(store.mode == .live ? store.workerClis[limits.provider]?.plan ?? limits.plan : limits.plan)").font(.sans(16, .semibold)).foregroundStyle(T.ink)
+                        .lineLimit(1).layoutPriority(1)
                 }
                 Spacer(minLength: 0)
                 Text(store.link == .live ? "Updated \(LimitText.ago(limits.updated))" : store.syncedLabel)
-                    .font(.sans(13)).foregroundStyle(T.ink3)
+                    .font(.sans(13)).foregroundStyle(T.ink3).multilineTextAlignment(.trailing)
             }
             ForEach(Array(limits.windows.enumerated()), id: \.element.id) { i, w in
                 if let g = w.group, i == 0 || limits.windows[i - 1].group != g {
@@ -226,10 +231,14 @@ struct PlanLimitsBlock: View {
                     AdaptiveStack(alignment: .firstTextBaseline) {
                         Text(w.label).font(.sans(15, .medium)).foregroundStyle(T.ink)
                         Spacer(minLength: 0)
-                        Text("\(Int((w.used * 100).rounded()))% used").font(.sans(15)).monospacedDigit()
-                            .foregroundStyle(w.used >= 0.7 ? usageTint(w.used) : T.ink2)
+                        if w.isStale() {
+                            Text("—").font(.sans(15)).foregroundStyle(T.ink3)
+                        } else {
+                            Text("\(Int((w.used * 100).rounded()))% used").font(.sans(15)).monospacedDigit()
+                                .foregroundStyle(w.used >= 0.7 ? usageTint(w.used) : T.ink2)
+                        }
                     }
-                    Meter(value: w.used, color: usageTint(w.used))
+                    Meter(value: w.used, color: w.isStale() ? T.ink3 : usageTint(w.used)).opacity(w.isStale() ? 0.35 : 1)
                     Text(LimitText.resets(w.resets)).font(.sans(14)).foregroundStyle(T.ink2)
                 }
             }

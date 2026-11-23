@@ -4,8 +4,9 @@
 
 import { createHash } from "node:crypto";
 import type {
-  FileChange, LogEvent, Phase, PlanLimit, PullRequest, Repo, Settings, Task, TaskStatus, WorkerEvent, WorkerProvider, Workspace,
+  AgentLogEvent, FileChange, LogEvent, Phase, PlanLimit, PullRequest, Repo, Settings, Task, TaskStatus, WorkerEvent, WorkerProvider, Workspace,
 } from "../contract/index.ts";
+import { decisionsBrief } from "../agent/decisions.ts";
 import type { Bus, Clock, LimitReader } from "../core/index.ts";
 import { systemClock } from "../core/clock.ts";
 import type { GitHub } from "../github/gh.ts";
@@ -13,12 +14,28 @@ import { SETTINGS_ID } from "../github/handlers.ts";
 import { hasRemote } from "../github/git.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { runToEnd, spawnRunner, type ProcessRunner } from "./process.ts";
+import { checkModel } from "./model.ts";
 import { DEFAULT_MAX_WORKERS, LimitBook, nextReset, pickNext } from "./scheduler.ts";
 import type { RunOutcome, WorkerRunAdapter } from "./types.ts";
 import { truncate } from "./util.ts";
 import { branchDiff, branchNumstat, commitAll, createWorktree } from "./worktree.ts";
+import { evidenceEvents, excludePrDir, markPrContentSent, PR_DIR, type PrContent, prContentChanged, readPrContent } from "./prContent.ts";
 
 export const MAX_CHECK_FAILURES = 3;
+
+/**
+ * Appended to every brief (and logged with it). Antigravity once ended its turn while its own build ran in the
+ * background ("waiting for task-94"), so Oasis opened a PR before the work was done.
+ */
+export const WORKER_RULES = [
+  "How to work:",
+  "- Run every command in the foreground and wait for it to finish. Never end your turn while a command is still running.",
+  "- Finish all the acceptance criteria before you stop. Stopping means you are done: Oasis then runs the check, commits anything left, pushes and opens or updates the PR.",
+  `- Write the PR description to ${PR_DIR}/body.md in the worktree, in Markdown: what changed, why, how you checked it, and the evidence. Save screenshots and recordings in ${PR_DIR}/ and embed each one as ![what it shows](./name.png). Oasis uploads them with the PR. ${PR_DIR}/ is never committed. To change the PR description later, edit that file and stop.`,
+  "- Do not push, open or edit PRs yourself (no gh pr create or gh pr edit).",
+  "- Stay inside this worktree and the repo. Do not read the home folder, shell history, other projects, or credential and config files outside the repo.",
+  "- End with a short summary of what you changed and why. It is the PR description when there is no body.md.",
+].join("\n");
 
 export interface EnqueueInput {
   task: number;
@@ -29,8 +46,12 @@ export interface EnqueueInput {
   brief: string;
   criteria?: string[];
   provider?: WorkerProvider;
+  /** Model flag value for the CLI. Absent = the workspace's default for that CLI, else the CLI's own. */
+  model?: string;
   /** Branch name for the task's worktree. Default `task/<n>-<slug>`. */
   branch?: string;
+  /** The plan task's own check command. Wins over the repo's check. */
+  check?: string;
 }
 
 export interface ManagerDeps {
@@ -65,10 +86,14 @@ interface Rt {
   brief: string;
   criteria: string[];
   provider: WorkerProvider;
+  /** The model flag value this task runs with. Absent = none. */
+  model?: string;
   worktree?: string;
   branch?: string;
   /** Branch name the lead chose; the worktree is created on it. */
   wantBranch?: string;
+  /** The task's own check (from the plan); the repo's check when absent. */
+  check?: string;
   base?: string;
   /** The adapter has a live vendor session for this task. */
   started: boolean;
@@ -134,27 +159,36 @@ export class WorkerManager {
     return this.limitBook.refresh(provider);
   }
 
+  /** The workspace's active decisions for a new worker's brief (daemon/agent-loop.md, "Decision log"). Empty when none. */
+  private decisionsBlock(workspace: string): string {
+    const log = this.deps.store.readEvents(`agent:${workspace}`) as AgentLogEvent[];
+    const exportDoc = this.deps.store.get<{ decisions_export?: boolean }>("settings", "global")?.decisions_export === true;
+    return decisionsBrief(log, exportDoc);
+  }
+
   /** Add a task as `queued` and start it when a slot and plan headroom are free. */
   enqueue(i: EnqueueInput): void {
     const ws = this.workspace(i.workspace);
     const repo = this.repoOf(ws, i.repo);
     const provider = i.provider ?? ws.worker_provider;
+    const model = checkModel(i.model) ?? this.workspaceModel(i.workspace, provider);
     const rt: Rt = {
-      id: i.task, workspace: i.workspace, repoId: repo?.id, title: i.title, brief: i.brief,
+      id: i.task, workspace: i.workspace, repoId: repo?.id, title: i.title, brief: [i.brief, WORKER_RULES, this.decisionsBlock(i.workspace)].filter(Boolean).join("\n\n"),
       criteria: i.criteria ?? [], provider, started: false, active: false, failures: 0, retrying: false,
-      sessions: 1, summary: "", notes: [], ...(i.branch ? { wantBranch: i.branch } : {}),
+      sessions: 1, summary: "", notes: [], ...(model ? { model } : {}), ...(i.branch ? { wantBranch: i.branch } : {}),
+      ...(i.check?.trim() ? { check: i.check.trim() } : {}),
     };
     this.rts.set(rt.id, rt);
     const task: Task = {
       id: i.task, workspace: i.workspace, ...(repo ? { repo: repo.id } : {}), title: i.title, branch: "",
-      check_command: repo?.check ?? "", status: { kind: "queued" }, turn: 0,
-      criteria: rt.criteria.map((text) => ({ text, done: false })), provider,
+      check_command: rt.check ?? repo?.check ?? "", status: { kind: "queued" }, turn: 0,
+      criteria: rt.criteria.map((text) => ({ text, done: false })), provider, ...(model ? { model } : {}),
     };
     this.deps.store.transaction((tx) => {
       tx.upsert("tasks", String(task.id), task, task.workspace);
       this.emitTask(tx, task);
     });
-    this.log(rt.id, { type: "message", role: "user", text: i.brief });
+    this.log(rt.id, { type: "message", role: "user", text: rt.brief });
     this.queue.push(rt.id);
     this.pump();
   }
@@ -231,15 +265,36 @@ export class WorkerManager {
   }
 
   /** The user's "Retry" on a stuck task. Goes back in line like a new task. */
-  retry(task: number, note?: string): void {
+  retry(task: number, note?: string, model?: string): void {
     const rt = this.rts.get(task) ?? this.load(task);
     if (!rt) throw new Error(`unknown task ${task}`);
+    if (model !== undefined) this.setModel(rt, checkModel(model) ?? this.workspaceModel(rt.workspace, rt.provider));
     rt.failures = 0;
     rt.retrying = false;
     this.setStatus(task, { kind: "queued" });
     if (note) rt.notes.push(note);
     if (!this.queue.includes(task)) this.queue.push(task);
     this.pump();
+  }
+
+  private workspaceModel(workspace: string, provider: WorkerProvider): string | undefined {
+    return this.deps.store.get<Workspace>("workspaces", workspace)?.worker_models?.[provider]
+      ?? this.deps.store.get<Settings>("settings", SETTINGS_ID)?.worker_models?.[provider];
+  }
+
+  /** Change the model of a task's next run and show it on the Task. */
+  private setModel(rt: Rt, model: string | undefined): void {
+    if (model) rt.model = model;
+    else delete rt.model;
+    this.deps.adapters[rt.provider].setModel?.(rt.id, model);
+    this.deps.store.transaction((tx) => {
+      const t = tx.get<Task>("tasks", String(rt.id));
+      if (!t) return;
+      const { model: _old, ...rest } = t;
+      const next: Task = model ? { ...rest, model } : rest;
+      tx.upsert("tasks", String(rt.id), next, t.workspace);
+      this.emitTask(tx, next);
+    });
   }
 
   /** The lead adds to the acceptance criteria. */
@@ -258,7 +313,7 @@ export class WorkerManager {
   /** The lead's `run_check`: run the repo check in the task's worktree now, and log it. */
   async checkNow(task: number): Promise<{ command: string | null; ok: boolean; output: string }> {
     const rt = this.rt(task);
-    const command = this.repoOf(this.workspace(rt.workspace), rt.repoId)?.check ?? null;
+    const command = this.checkOf(rt);
     if (!command || command.trim() === "") return { command: null, ok: true, output: "" };
     const r = await runToEnd(this.run, { cmd: "/bin/sh", args: ["-c", command], cwd: this.worktreeOf(task) });
     const ok = r.code === 0;
@@ -286,6 +341,7 @@ export class WorkerManager {
       ...(note ? ["## Review note", note] : []),
     ].join("\n\n");
     rt.provider = to;
+    delete rt.model;
     rt.sessions += 1;
     rt.started = false;
     rt.brief = brief;
@@ -293,7 +349,10 @@ export class WorkerManager {
     this.deps.store.transaction((tx) => {
       const t = tx.get<Task>("tasks", String(task));
       if (t) {
-        const next = { ...t, provider: to };
+        const { model: _old, ...rest } = t;
+        const model = this.workspaceModel(rt.workspace, to);
+        if (model) rt.model = model;
+        const next: Task = { ...rest, provider: to, ...(model ? { model } : {}) };
         tx.upsert("tasks", String(task), next, t.workspace);
         this.emitTask(tx, next);
       }
@@ -316,6 +375,18 @@ export class WorkerManager {
   // ---- Approvals ----
 
   /** The blocked command of an `approval_needed` event, from the log. */
+  /**
+   * The worker's call id for an approval. The lead names its card freely, so a card id that matches no
+   * `approval_needed` resolves to the task's latest one.
+   */
+  resolveApproval(task: number, call: string): string {
+    const needed = this.deps.store.readEvents(`worker:${task}`).filter((e) => e.type === "approval_needed") as unknown as { call: string }[];
+    if (needed.some((e) => e.call === call)) return call;
+    const latest = needed.at(-1);
+    if (!latest) throw new Error(`no approval waiting on task ${task}`);
+    return latest.call;
+  }
+
   approvalCommand(task: number, call: string): string {
     const ev = this.deps.store.readEvents(`worker:${task}`).reverse().find((e) => e.type === "approval_needed" && (e as { call: string }).call === call);
     if (!ev) throw new Error(`no approval ${call} on task ${task}`);
@@ -413,6 +484,7 @@ export class WorkerManager {
       });
       rt.worktree = wt.path;
       rt.branch = wt.branch;
+      excludePrDir(wt.path);
       rt.base = wt.base;
       this.deps.store.transaction((tx) => {
         const t = tx.get<Task>("tasks", String(rt.id));
@@ -433,6 +505,7 @@ export class WorkerManager {
       cwd: rt.worktree,
       brief: [rt.brief, ...(message ? [message] : []), ...rt.notes.splice(0)].join("\n\n"),
       env: this.deps.env?.(rt.provider) ?? {},
+      ...(rt.model ? { model: rt.model } : {}),
       ...(settings?.context_limit ? { contextLimit: settings.context_limit } : {}),
     });
   }
@@ -498,6 +571,7 @@ export class WorkerManager {
     if (o.summary) rt.summary = o.summary;
     if (rt.notes.length > 0) return rt.notes.splice(0).join("\n\n");
 
+    excludePrDir(this.worktreeOf(rt.id)); // worktrees made before Oasis wrote the exclude
     await commitAll(this.worktreeOf(rt.id), `Task ${rt.id}: ${rt.title}`);
     const checked = await this.runChecks(rt);
     if (checked !== "ok") return checked === "stuck" ? null : checked.retry;
@@ -507,8 +581,7 @@ export class WorkerManager {
 
   /** "ok", "stuck" (third failure), or the message that sends the worker back. */
   private async runChecks(rt: Rt): Promise<"ok" | "stuck" | { retry: string }> {
-    const ws = this.workspace(rt.workspace);
-    const command = this.repoOf(ws, rt.repoId)?.check ?? null;
+    const command = this.checkOf(rt);
     if (!command || command.trim() === "" || /^not set$/i.test(command.trim())) return "ok";
     this.setPhase(rt, "check", `Running ${command}`);
     const r = await runToEnd(this.run, { cmd: "/bin/sh", args: ["-c", command], cwd: this.worktreeOf(rt.id) });
@@ -544,27 +617,43 @@ export class WorkerManager {
     this.setPhase(rt, "pr", rt.pr ? "Updating the pull request" : "Opening the pull request");
     const remote = await hasRemote(repo.path);
     const body = prBody(rt);
+    const content = readPrContent(rt.worktree, rt.id);
     const oasisCheck = rt.lastCheck ? `${rt.lastCheck.ok ? "Passed" : "Failed"}: ${rt.lastCheck.command}` : "No check set";
     let number: number | undefined;
     let files: FileChange[] = [];
+    let sent: PrContent | undefined; // the description that went out this time, if any
     const existing = rt.pr ? this.deps.store.get<PullRequest>("prs", String(rt.pr)) : undefined;
+    // The branch may already have an open PR (the worker continued someone's branch): adopt it, do not open another.
+    const adopt = !existing && remote
+      ? (await this.deps.gh.listPrs(repo.id).catch(() => [])).find((p) => p.branch === rt.branch)?.number
+      : undefined;
     if (remote) {
-      if (existing) {
-        number = existing.number ?? existing.id;
-        await this.deps.gh.updatePr({ cwd: rt.worktree, repo: repo.id, number, branch: rt.branch, title: rt.title, body });
+      if (existing || adopt !== undefined) {
+        number = existing ? existing.number ?? existing.id : (adopt as number);
+        // The body changes only when the worker's body.md changed. Otherwise push only: the user may have edited the
+        // description on GitHub (Oasis once overwrote a worker's screenshots 30 s after it added them).
+        const fresh = content && prContentChanged(content) ? content : undefined;
+        await this.deps.gh.updatePr({ cwd: rt.worktree, repo: repo.id, number, branch: rt.branch, ...(fresh ? { content: fresh } : {}) });
+        if (fresh) { markPrContentSent(fresh); sent = fresh; }
       } else {
-        number = await this.deps.gh.openPr({ cwd: rt.worktree, repo: repo.id, branch: rt.branch, base: rt.base, title: rt.title, body });
+        number = await this.deps.gh.openPr({ cwd: rt.worktree, repo: repo.id, branch: rt.branch, base: rt.base, title: rt.title, body, ...(content ? { content } : {}) });
+        if (content) { markPrContentSent(content); sent = content; }
       }
       files = (await this.deps.gh.diffPr(repo.id, number).catch(() => [])).map(({ path, added, removed }) => ({ path, added, removed }));
     } else {
       files = parseNumstat(await branchNumstat(rt.worktree, rt.base));
+      if (content && prContentChanged(content)) { markPrContentSent(content); sent = content; }
     }
     const touchesUi = files.some((f) => /\.(swift|tsx|jsx|vue|svelte|css|scss|html)$/.test(f.path));
     const id = existing?.id ?? this.nextPrId();
     const pr: PullRequest = {
       id, workspace: rt.workspace, task: rt.id, repo: repo.id, ...(number !== undefined ? { number } : {}),
       title: rt.title, branch: rt.branch, summary: rt.summary, oasis_check: oasisCheck, files, state: "open", touches_ui: touchesUi,
+      base: rt.base, ...(number !== undefined ? { url: `https://github.com/${repo.id}/pull/${number}` } : {}),
+      ...(content ? { body: content.body } : existing?.body ? { body: existing.body } : {}),
+      ...(existing?.checks ? { checks: existing.checks } : {}), ...(existing?.review ? { review: existing.review } : {}),
     };
+    const evidence = sent ? evidenceEvents(sent, (k, d) => this.deps.store.putBlob(k, d)) : [];
     rt.pr = id;
     this.deps.store.transaction((tx) => {
       tx.upsert("prs", String(id), pr, rt.workspace);
@@ -575,9 +664,34 @@ export class WorkerManager {
           ? { type: "pr_updated", pr: id, summary: rt.summary || "The worker pushed again" }
           : { type: "pr_opened", pr: id, repo: repo.id, branch: rt.branch as string, files: files.length, check: oasisCheck, touches_ui: touchesUi },
       );
+      for (const e of evidence) this.logIn(tx, rt.id, e);
       this.statusIn(tx, rt.id, { kind: "prReady", pr: id });
     });
     this.report(rt);
+  }
+
+  /**
+   * PRs opened before Oasis kept the description: fill `body`, `base` and `url`, and log the evidence of the
+   * description last sent, from the worktree. Runs once at start; a PR that already has a body is left alone.
+   */
+  backfillPrContent(): void {
+    for (const pr of this.deps.store.list<PullRequest>("prs")) {
+      if (pr.body !== undefined || pr.state !== "open") continue;
+      const rt = this.rts.get(pr.task) ?? this.load(pr.task);
+      if (!rt?.worktree) continue;
+      const content = readPrContent(rt.worktree, pr.task);
+      if (!content) continue;
+      const evidence = evidenceEvents(content, (k, d) => this.deps.store.putBlob(k, d));
+      const next: PullRequest = {
+        ...pr, body: content.body, ...(rt.base ? { base: rt.base } : {}),
+        ...(pr.number !== undefined && pr.repo ? { url: `https://github.com/${pr.repo}/pull/${pr.number}` } : {}),
+      };
+      this.deps.store.transaction((tx) => {
+        tx.upsert("prs", String(pr.id), next, pr.workspace);
+        tx.afterCommit(() => this.deps.bus.emit("state", { entity: "pr", id: String(pr.id), value: next }));
+        for (const e of evidence) this.logIn(tx, pr.task, e);
+      });
+    }
   }
 
   // ---- State writes ----
@@ -657,6 +771,11 @@ export class WorkerManager {
   }
 
   /** Rebuild a task's runtime state from the store after a restart. The vendor session is gone: the next run starts fresh. */
+  /** The task's own check, else its repo's check, else null. */
+  private checkOf(rt: Rt): string | null {
+    return rt.check ?? this.repoOf(this.workspace(rt.workspace), rt.repoId)?.check ?? null;
+  }
+
   private load(id: number): Rt | undefined {
     const t = this.deps.store.get<Task>("tasks", String(id));
     if (!t) return undefined;
@@ -667,8 +786,9 @@ export class WorkerManager {
     const repo = ws ? this.repoOf(ws, t.repo) : undefined;
     const rt: Rt = {
       id, workspace: t.workspace, repoId: t.repo, title: t.title, brief: brief?.text ?? t.title,
-      criteria: t.criteria.map((c) => c.text), provider: t.provider, started: false, active: false, failures: 0,
+      criteria: t.criteria.map((c) => c.text), provider: t.provider, ...(t.model ? { model: t.model } : {}), started: false, active: false, failures: 0,
       retrying: false, sessions: 1, summary: "", notes: [], ...(prs ? { pr: prs.id } : {}),
+      ...(t.check_command && t.check_command !== repo?.check ? { check: t.check_command } : {}),
       ...(ws && t.branch ? { worktree: `${ws.folder}/.worktrees/task-${id}`, branch: t.branch, base: repo?.default_branch } : {}),
     };
     this.rts.set(id, rt);

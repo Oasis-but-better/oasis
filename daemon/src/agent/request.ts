@@ -8,9 +8,14 @@ import {
   type UserMessage,
 } from "@earendil-works/pi-ai";
 import type { AgentLogEvent, ContextEvent, LogEvent, UserActionEvent, UserAnswerEvent } from "../contract/index.ts";
-import { buildView } from "./view.ts";
+import { renderUserMessage, type AttachmentInput } from "./attachments.ts";
+import { activeDecisions, decisionLine } from "./decisions.ts";
+import { buildView, isPrunableResult, pruneStub } from "./view.ts";
 
-export type ContextBody = Omit<ContextEvent, "type">;
+export type ContextBody = Omit<ContextEvent, "type"> & {
+  /** Active decisions, one line each. Derived from the log when the request is built, not stored in `context`. */
+  decisions?: string[];
+};
 
 export const MAX_TOOL_OUTPUT_CHARS = 40_000;
 export const INTERRUPTED_TEXT =
@@ -33,6 +38,10 @@ export interface BuildOptions {
   /** Log tool name to the name the provider sees. */
   wire: (logName: string) => string;
   getBlob: (id: string) => Uint8Array | undefined;
+  /** Loads an uploaded attachment by id (daemon/agent-loop.md, "Attachments"). Absent: the message carries the ids as text. */
+  attachment?: (id: string) => AttachmentInput | undefined;
+  /** The model takes image input (`input` in pi-ai's catalog entry). Images go in as image blocks only then. */
+  vision?: boolean;
   limits: TurnLimits;
   /** Include only lines with seq up to this (golden rebuilds). */
   upto?: number;
@@ -69,7 +78,7 @@ export function renderAnswer(a: UserAnswerEvent): string {
 function describeAction(a: UserActionEvent): string {
   const parts = [a.action];
   if (a.plan) parts.push(`plan ${a.plan}`);
-  if (a.pr !== undefined) parts.push(`PR #${a.pr}`);
+  if (a.pr !== undefined) parts.push(a.pr_number ? `PR #${a.pr_number} (id ${a.pr})` : `PR id ${a.pr} (no GitHub PR)`);
   if (a.method) parts.push(`method ${a.method}`);
   if (a.repo) parts.push(a.repo);
   return `The user did this in the app: ${parts.join(", ")}.`;
@@ -114,13 +123,14 @@ export function buildRequest(events: LogEvent[], o: BuildOptions): BuiltRequest 
   const messages: Message[] = [];
   const sys = createInitialSystemMessage(o.system, o.tools);
   if (sys) messages.push(sys);
-  const user = (content: string, at: number): UserMessage => ({ role: "user", content, timestamp: at });
+  const user = (content: UserMessage["content"], at: number): UserMessage => ({ role: "user", content, timestamp: at });
   if (view.summary !== undefined) {
     messages.push(user(`Summary of the conversation so far, written by you before it was compacted:\n\n${view.summary}`, 0));
   }
 
   let modelId = o.model.id;
   const evs = view.events;
+  const pruneBefore = view.pruneBefore ?? 0;
   for (let i = 0; i < evs.length; i++) {
     const e = evs[i]!;
     switch (e.type) {
@@ -128,7 +138,12 @@ export function buildRequest(events: LogEvent[], o: BuildOptions): BuiltRequest 
         modelId = e.model;
         break;
       case "user_message":
-        messages.push(user(e.attachments?.length ? `${e.text}\n[attachments: ${e.attachments.join(", ")}]` : e.text, ts(e)));
+        messages.push(user(
+          e.attachments?.length && o.attachment
+            ? renderUserMessage(e.text, e.attachments, o.attachment, o.vision === true)
+            : e.attachments?.length ? `${e.text}\n[attachments: ${e.attachments.join(", ")}]` : e.text,
+          ts(e),
+        ));
         break;
       case "user_answer":
         if (!callKeys.has(e.ask)) messages.push(user(`[Answer to ${e.ask}]\n${renderAnswer(e)}`, ts(e)));
@@ -148,6 +163,7 @@ export function buildRequest(events: LogEvent[], o: BuildOptions): BuiltRequest 
         for (; j < evs.length; j++) {
           const p = evs[j]!;
           if (p.type === "thinking") {
+            if (p.seq < pruneBefore) continue; // tier 1: old thinking is dropped
             const raw = p.replay ? text(o.getBlob(p.replay)) : undefined;
             if (raw) content.push(JSON.parse(raw) as ThinkingContent);
             else if (p.text) content.push({ type: "thinking", thinking: p.text });
@@ -180,6 +196,8 @@ export function buildRequest(events: LogEvent[], o: BuildOptions): BuiltRequest 
           if (r) {
             body = clip(text(r.spill ? o.getBlob(r.spill) : undefined) ?? r.preview ?? "");
             isError = !r.ok;
+            // Tier 1: an old, large tool output becomes a stub (the same rule the prune event counted by).
+            if (r.seq < pruneBefore && isPrunableResult(c.tool, r.bytes ?? body.length)) body = pruneStub(c.tool, c.input);
           } else if (ans) {
             body = renderAnswer(ans);
           } else if (paused.has(c.call) || (key !== undefined && paused.has(key))) {
@@ -208,7 +226,11 @@ export function buildRequest(events: LogEvent[], o: BuildOptions): BuiltRequest 
   const limitFinal = turnLimitReached(all, o.limits);
   const ctx = o.context === undefined ? [...all].reverse().find((e): e is ContextEvent & { seq: number; ts: string; session: never } => e.type === "context") : o.context;
   if (ctx) {
-    const body: ContextBody = { tasks: ctx.tasks, prs: ctx.prs, plan: ctx.plan, plan_limits: ctx.plan_limits, pending: ctx.pending };
+    const decisions = activeDecisions(all).map(decisionLine);
+    const body: ContextBody = {
+      tasks: ctx.tasks, prs: ctx.prs, plan: ctx.plan, plan_limits: ctx.plan_limits, pending: ctx.pending,
+      ...(decisions.length ? { decisions } : {}),
+    };
     messages.push(user(renderContext(body, limitFinal ? LIMIT_NOTE : undefined), 0));
   } else if (limitFinal) {
     messages.push(user(LIMIT_NOTE, 0));

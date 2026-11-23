@@ -6,6 +6,28 @@ import SwiftUI
 extension AppStore {
     static let demoWorkspace = "cadence"
 
+    /// What the agent recorded in the Cadence run-through, each tied to a message you wrote.
+    static var demoDecisions: [Decision] {[
+        Decision(id: "d1", title: "Weekly rules store the weekday",
+                 decision: "A weekly recurrence rule stores the weekday it repeats on, not an offset in days from the start date.",
+                 why: "An offset drifts when an event is edited to another day, and the repeat picker shows weekdays.",
+                 rejected: ["Store a 7-day offset", "Store one row per occurrence"],
+                 date: at(2026, 11, 17, 9, 12), source: "Add recurring events. Daily and weekly first."),
+        Decision(id: "d2", title: "Expand occurrences on read",
+                 decision: "Occurrences are computed when events are read. Nothing is stored per occurrence.",
+                 why: "CloudKit sync stays small, and a changed rule needs no cleanup of stored copies.",
+                 rejected: ["Materialize 12 months of occurrences"],
+                 date: at(2026, 11, 17, 9, 12), source: "Add recurring events. Daily and weekly first."),
+        Decision(id: "d3", title: "Step weeks with Calendar",
+                 decision: "Date stepping uses Calendar.date(byAdding:), never addingTimeInterval with a fixed number of seconds.",
+                 why: "A fixed 7 days is one hour off across a clock change, which moved late events to the next day.",
+                 date: at(2026, 11, 19, 8, 47), source: "Weekly events show on the wrong day after the clocks changed."),
+        Decision(id: "d4", title: "Monthly rules wait",
+                 decision: "Monthly and yearly rules are out of scope until daily and weekly ship.",
+                 why: "They need an end-of-month rule that the product has not settled.",
+                 date: at(2026, 11, 17, 9, 12), retired: true, note: "Monthly is next sprint", source: "Add recurring events. Daily and weekly first."),
+    ]}
+
     func seedCadence() {
         let ws = Self.demoWorkspace
         workspaces.append(Workspace(id: ws, name: "Cadence", repo: "you/cadence", chat: [
@@ -63,6 +85,7 @@ extension AppStore {
             ChatItem(kind: .worker(43)),
             ChatItem(kind: .taskReady(task: 43, pr: 60), time: "09:30"),
             ChatItem(kind: .status("You merged PR #60")),
+            ChatItem(kind: .status("Decision recorded: Step weeks with Calendar"), time: "09:31"),
             ChatItem(kind: .day(Self.today(14, 2))),
         ], repos: ["you/cadence"]))
 

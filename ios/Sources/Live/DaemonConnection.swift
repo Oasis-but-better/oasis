@@ -68,6 +68,28 @@ final class DaemonConnection {
         do { try await socket.send(.string(text)); return true } catch { return false }
     }
 
+    /// Sends a text frame now, queued on the socket in call order (the async `send` can reorder tasks). Dictation uses it.
+    @discardableResult
+    func sendNow(_ json: JSON) -> Bool {
+        guard link == .live, let socket, let data = json.data, let text = String(data: data, encoding: .utf8) else { return false }
+        socket.send(.string(text)) { _ in }
+        return true
+    }
+
+    /// Sends one binary frame now, in call order. Dictation audio: 16-bit little-endian mono PCM at 16 kHz.
+    @discardableResult
+    func sendBinary(_ data: Data) -> Bool {
+        guard link == .live, let socket else { return false }
+        socket.send(.data(data)) { _ in }
+        return true
+    }
+
+    /// Sends one binary frame and waits until the socket took it, so a caller can send in order and show progress.
+    func sendBinaryAsync(_ data: Data) async -> Bool {
+        guard link == .live, let socket else { return false }
+        do { try await socket.send(.data(data)); return true } catch { return false }
+    }
+
     // MARK: Loop
 
     private func setLink(_ new: LinkState) {

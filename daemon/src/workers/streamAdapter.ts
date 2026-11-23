@@ -53,6 +53,13 @@ export abstract class StreamAdapter implements WorkerRunAdapter {
     this.launch(st, spec.brief);
   }
 
+  setModel(task: number, model: string | undefined): void {
+    const st = this.tasks.get(task);
+    if (!st) return;
+    const { model: _old, ...rest } = st.spec;
+    st.spec = model ? { ...rest, model } : rest;
+  }
+
   async send(task: number, message: string): Promise<void> {
     const st = this.need(task);
     st.stopped = false;

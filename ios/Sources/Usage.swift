@@ -79,7 +79,7 @@ struct UsageSheet: View {
 
             UsageCard(usage: store.usageSummary(for: ws))
 
-            Button("Compact now") { dismiss(); store.flash("Context compacted to 6%") }
+            Button("Compact now") { dismiss(); if let w = workspace { store.compact(w) } }
                 .buttonStyle(.oasis(.secondary))
                 .needsMac("Compacting")
                 .frame(maxWidth: .infinity)
@@ -91,6 +91,7 @@ struct UsageSheet: View {
         .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 24)
         }
         .scrollIndicators(.hidden)
+        .refreshable { await store.refreshLive() }
         .presentationDetents([.height(560), .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(T.canvas)

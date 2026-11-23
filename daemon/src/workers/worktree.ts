@@ -53,7 +53,10 @@ async function createWorktreeNow(i: {
   }
   // The branch may survive a removed worktree: reuse it.
   const branchExists = (await git(i.repoPath, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`).catch(() => "")).length > 0;
+  // A branch that exists only on the remote (an open PR to continue): track it instead of starting fresh.
+  const remoteBranch = !branchExists && (await git(i.repoPath, "rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`).catch(() => "")).length > 0;
   if (branchExists) await git(i.repoPath, "worktree", "add", path, branch);
+  else if (remoteBranch) await git(i.repoPath, "worktree", "add", "--track", "-b", branch, path, `origin/${branch}`);
   else await git(i.repoPath, "worktree", "add", "-b", branch, path, from);
   return { path, branch, base };
 }

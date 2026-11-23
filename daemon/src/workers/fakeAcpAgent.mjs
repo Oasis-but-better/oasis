@@ -53,6 +53,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     })();
     return;
   }
+  if (m.method === "session/set_model" && args.includes("--echo-model")) {
+    out({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `model=${m.params.modelId}` } } } });
+    return out({ id: m.id, result: {} });
+  }
   const r = byOrder[m.method];
   if (m.method === "session/new") out({ id: m.id, result: { ...r.result, sessionId } });
   else if (m.method === "session/load") out({ id: m.id, result: {} });

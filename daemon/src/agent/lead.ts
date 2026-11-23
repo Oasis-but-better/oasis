@@ -13,19 +13,23 @@ import {
   type Api, type AssistantMessage, type Message, type Model, type Tool, type UserMessage,
 } from "@earendil-works/pi-ai";
 import type {
-  AgentLogEvent, Billing, ContextEvent, LogEvent, Plan, PlanLimit, PullRequest, Pushback, SessionId, Task, Workspace,
+  AgentLogEvent, Billing, ContextEvent, LogEvent, Plan, PlanLimit, PullRequest, Pushback, SessionId, Settings, Task, Workspace,
 } from "../contract/index.ts";
 import type { Bus, Clock, LeadTool } from "../core/index.ts";
 import type { Store } from "../store/index.ts";
-import { COMPACTION_PROMPT, contextLimit, idleMinutes, overSizeLimit, IDLE_MS, MIN_IDLE_TOKENS } from "./compaction.ts";
+import {
+  COMPACTION_PROMPT, DECISION_PROMPT, MIN_PRUNE_SAVING, compactSettings, contextLimit, idleMinutes, lastRequestAt, overSizeLimit, shouldPrune,
+  IDLE_MS, MIN_IDLE_TOKENS, type CompactSettings,
+} from "./compaction.ts";
 import { promptSnapshot, systemPrompt } from "./prompt.ts";
 import { failureCode, parseResetsAt } from "./errors.ts";
 import { usageRecord, type UsageRecord } from "./pricing.ts";
 import type { Recorder } from "./recorder.ts";
 import { buildRequest, INTERRUPTED_TEXT, LIMIT_NOTE, type BuildOptions, type BuiltRequest, type ContextBody, type TurnLimits } from "./request.ts";
 import { withRetry, type RetryOptions } from "./retry.ts";
+import { attachmentsDir, loadAttachment } from "./attachments.ts";
 import { estimateMessagesTokens } from "./tokens.ts";
-import { buildView, keptTailStart } from "./view.ts";
+import { buildView, isPrunableResult, keptTailStart, summaryCut } from "./view.ts";
 
 export interface LeadDeps {
   store: Store;
@@ -38,6 +42,8 @@ export interface LeadDeps {
   bus?: Bus;
   /** Default "api". */
   billing?: Billing;
+  /** Read at the start of each turn; wins over `billing`. A sign-in can change between turns. */
+  getBilling?: () => Promise<Billing>;
   /** Default "high" for reasoning models, else off. */
   thinking?: ThinkingLevel;
   /** Provider key lookup. Keys come from the Keychain through stream A, never from here. */
@@ -51,6 +57,10 @@ export interface LeadDeps {
   maxTurnMs?: number;
   idleMs?: number;
   minIdleTokens?: number;
+  /** Compaction settings. Default: the `settings` entity "global" (`compact_*`), else the defaults. */
+  compact?: () => CompactSettings;
+  /** Resolves a `provider/model` (setting `compact_model`) to a model and its stream. Undefined: use the lead's own. */
+  summaryModel?: (spec: string) => { model: Model<Api>; streamFn: StreamFn } | undefined;
   /** Polled after each turn. */
   balance?: { poll(): Promise<unknown> };
   recorder?: Recorder;
@@ -72,6 +82,15 @@ const PENDING_BY_TOOL: Record<string, keyof ContextEvent["pending"]> = {
 };
 
 const PREVIEW_CHARS = 300;
+/** How much of a tool's output the `tool_result` event carries for the app (the model gets all of it). */
+const OUTPUT_CHARS = 1200;
+
+/** The output's head for the app, or nothing when the preview already is the output. */
+function outputHead(full: string, preview: string): { output?: string } {
+  const t = full.trim();
+  if (!t || t === preview.trim()) return {};
+  return { output: t.length > OUTPUT_CHARS ? `${t.slice(0, OUTPUT_CHARS)}…` : t };
+}
 
 type ToolCallEv = Extract<AgentLogEvent, { type: "tool_call" }>;
 
@@ -110,7 +129,7 @@ export class LeadAgent {
   private readonly byWire = new Map<string, LeadTool>();
   private readonly decls: Tool[];
   private readonly streamFn: StreamFn;
-  private readonly billing: Billing;
+  private billing: Billing;
   private readonly running = new Map<SessionId, Promise<void>>();
   private readonly queues = new Map<SessionId, Job[]>();
 
@@ -159,6 +178,19 @@ export class LeadAgent {
     return true;
   }
 
+  /**
+   * The user answered a worker's approval. The card may carry the lead's own id or the worker's call id,
+   * so this closes the open `request_approval` pause for that task, whichever id was sent.
+   */
+  async resumeApproval(workspace: string, task: number, result: { text: string; ok?: boolean }): Promise<boolean> {
+    const session = this.session(workspace);
+    const evs = this.events(session);
+    const calls = new Map(evs.flatMap((e) => (e.type === "tool_call" ? [[e.call, e] as const] : [])));
+    const open = this.openPauses(evs).find((p) => p.tool === "oasis.request_approval" && Number(calls.get(p.call)?.input.task) === task);
+    if (!open) return false;
+    return this.resume(workspace, open.id, result);
+  }
+
   /** Retry after a stopped turn (the `error` event's Retry button). */
   retry(workspace: string): Promise<void> {
     return this.enqueue(workspace, () => this.runTurn(workspace));
@@ -166,7 +198,7 @@ export class LeadAgent {
 
   /** By hand (`session.compact`). Throws when the summary call fails. Returns undefined when there is nothing to compact. */
   compact(workspace: string): Promise<Extract<AgentLogEvent, { type: "compacted" }> | undefined> {
-    return this.enqueue(workspace, () => this.compactNow(workspace, "manual"));
+    return this.enqueue(workspace, () => this.compactManual(workspace));
   }
 
   /** One pass of the idle rule over every agent session. Call about once a minute. */
@@ -292,7 +324,7 @@ export class LeadAgent {
   private appendResult(session: SessionId, call: string, ok: boolean, output: string): void {
     const preview = output.length > PREVIEW_CHARS ? `${output.slice(0, 200)}…` : output;
     const spill = preview === output ? undefined : this.d.store.putBlob("tool-output", output);
-    this.append(session, { type: "tool_result", call, ok, bytes: Buffer.byteLength(output), preview, ...(spill ? { spill } : {}) });
+    this.append(session, { type: "tool_result", call, ok, bytes: Buffer.byteLength(output), preview, ...outputHead(output, preview), ...(spill ? { spill } : {}) });
   }
 
   /** Calls waiting on the user: `turn_paused` was written and no result exists yet. */
@@ -310,6 +342,22 @@ export class LeadAgent {
       if (paused.has(id)) out.push({ call: e.call, tool: e.tool, id });
     }
     return out;
+  }
+
+  /**
+   * An approval card whose task no longer waits (answered through another path, or the worker moved on)
+   * would block the lead forever: close it so worker reports wake the lead again.
+   */
+  private closeStaleApprovals(session: SessionId, evs: AgentLogEvent[]): AgentLogEvent[] {
+    const calls = new Map(evs.flatMap((e) => (e.type === "tool_call" ? [[e.call, e] as const] : [])));
+    const stale = this.openPauses(evs).filter((p) => {
+      if (p.tool !== "oasis.request_approval") return false;
+      const task = this.d.store.get<{ status?: { kind?: string } }>("tasks", String(calls.get(p.call)?.input.task));
+      return task !== undefined && task.status?.kind !== "waiting";
+    });
+    if (!stale.length) return evs;
+    for (const p of stale) this.appendResult(session, p.call, true, "The task no longer waits on this approval. The worker has moved on.");
+    return this.events(session);
   }
 
   /** Calls with no result that are not waiting on the user. */
@@ -360,7 +408,7 @@ export class LeadAgent {
   }
 
   private wantsTurn(workspace: string): boolean {
-    const evs = this.events(this.session(workspace));
+    const evs = this.closeStaleApprovals(this.session(workspace), this.events(this.session(workspace)));
     const fresh = this.fresh(evs).filter((e) => this.isTrigger(e));
     if (!fresh.length) return false;
     // A session waiting on the user wakes only for a typed message; others wait for the answer.
@@ -388,6 +436,8 @@ export class LeadAgent {
       model: { api: m.api, provider: m.provider, id: m.id },
       wire: wireName,
       getBlob: (id) => this.d.store.getBlob(id),
+      attachment: (id) => loadAttachment(attachmentsDir(this.d.store.dataDir), this.d.store.get<Workspace>("workspaces", workspace)?.folder, id),
+      vision: m.input.includes("image"),
       limits: this.limits,
     };
   }
@@ -414,7 +464,7 @@ export class LeadAgent {
     }
     return {
       tasks: s.list<Task>("tasks", workspace).map((t) => ({ id: t.id, title: t.title, status: t.status.kind })),
-      prs: s.list<PullRequest>("prs", workspace).map((p) => ({ id: p.id, task: p.task, state: p.state })),
+      prs: s.list<PullRequest>("prs", workspace).map((p) => ({ id: p.id, ...(p.number ? { number: p.number } : {}), task: p.task, state: p.state })),
       plan: latest ? { id: latest.id, version: latest.version } : null,
       plan_limits: s.list<PlanLimit>("limits").map((l) => {
         const w = l.windows.reduce<(typeof l.windows)[number] | undefined>((a, x) => (!a || x.used > a.used ? x : a), undefined);
@@ -432,7 +482,8 @@ export class LeadAgent {
     const st: TurnState = { tokensIn: 0, tokensOut: 0, cost: 0, priced: false, paused: false, limitFinal: false, requests: 0, args: new Map(), turn: 0 };
     let crash: string | undefined;
     try {
-      await this.compactBySize(workspace, st);
+      if (this.d.getBilling) this.billing = await this.d.getBilling().catch(() => this.billing);
+      await this.compactBySize(workspace, st, true);
       let evs = this.events(session);
       // A message typed while the agent waited on the user answers nothing: close those calls and go on.
       const open = this.openPauses(evs);
@@ -555,7 +606,7 @@ export class LeadAgent {
         const shown = preview ?? (full.length > PREVIEW_CHARS ? `${full.slice(0, 200)}…` : full);
         const spill = shown === full ? undefined : this.d.store.putBlob("tool-output", full);
         this.append(session, {
-          type: "tool_result", call: ev.toolCallId, ok: !ev.isError, bytes: Buffer.byteLength(full), preview: shown, ...(spill ? { spill } : {}),
+          type: "tool_result", call: ev.toolCallId, ok: !ev.isError, bytes: Buffer.byteLength(full), preview: shown, ...outputHead(full, shown), ...(spill ? { spill } : {}),
         });
         break;
       }
@@ -601,15 +652,31 @@ export class LeadAgent {
 
   // ---- Compaction ----
 
+  private compactCfg(): CompactSettings {
+    return this.d.compact?.() ?? compactSettings(this.d.store.get<Partial<Settings>>("settings", "global"));
+  }
+
   private messageTokens(workspace: string, evs: AgentLogEvent[]): number {
     return estimateMessagesTokens(this.build(workspace, evs).messages.slice(1));
   }
 
-  private async compactBySize(workspace: string, st: TurnState): Promise<void> {
-    if (st.compactFailed) return;
-    const evs = this.events(this.session(workspace));
-    const total = estimateMessagesTokens(this.build(workspace, evs).messages);
-    if (!overSizeLimit(total, this.limitFor(workspace))) return;
+  /**
+   * Before a request. At a turn boundary (`boundary`): tier 1, prune, when the cache is cold or the point is crossed
+   * by a margin. Then tier 2, the rolling summary, when still over its ratio.
+   */
+  private async compactBySize(workspace: string, st: TurnState, boundary = false): Promise<void> {
+    const cfg = this.compactCfg();
+    const limit = this.limitFor(workspace);
+    const session = this.session(workspace);
+    let evs = this.events(session);
+    let total = estimateMessagesTokens(this.build(workspace, evs).messages);
+    if (boundary && shouldPrune(total, limit, cfg.pruneRatio, lastRequestAt(evs), this.d.clock.now())) {
+      if (this.pruneNow(workspace, cfg)) {
+        evs = this.events(session);
+        total = estimateMessagesTokens(this.build(workspace, evs).messages);
+      }
+    }
+    if (st.compactFailed || !overSizeLimit(total, limit, cfg.summaryRatio)) return;
     await this.compactNow(workspace, "size").catch(() => {
       st.compactFailed = true; // best effort: the turn goes on uncompacted
     });
@@ -620,31 +687,120 @@ export class LeadAgent {
     return idleMinutes(evs, this.d.clock.now(), this.messageTokens(workspace, evs), this.d.idleMs ?? IDLE_MS, this.d.minIdleTokens ?? MIN_IDLE_TOKENS);
   }
 
+  /** Idle: tier 1 first (the cache is cold anyway), then tier 2 when the messages are still over the idle floor. */
   private async compactIdle(workspace: string): Promise<void> {
     const minutes = this.idleDue(workspace);
-    if (minutes !== undefined) await this.compactNow(workspace, "idle", minutes).catch(() => undefined);
+    if (minutes === undefined) return;
+    this.pruneNow(workspace, this.compactCfg());
+    const evs = this.events(this.session(workspace));
+    if (this.messageTokens(workspace, evs) < (this.d.minIdleTokens ?? MIN_IDLE_TOKENS)) return;
+    await this.compactNow(workspace, "idle", minutes).catch(() => undefined);
   }
 
-  private async compactNow(workspace: string, reason: "idle" | "size" | "manual", idle?: number): Promise<Extract<AgentLogEvent, { type: "compacted" }> | undefined> {
+  /**
+   * Tier 1. Records where the prune point is; the request builder stubs old tool output and drops old thinking
+   * below it. No model call. Returns undefined when nothing is old enough or the saving is under the floor.
+   */
+  private pruneNow(workspace: string, cfg: CompactSettings): Extract<AgentLogEvent, { type: "compacted" }> | undefined {
     const session = this.session(workspace);
     const evs = this.events(session);
-    if (keptTailStart(buildView(evs).events) === 0) return undefined; // the last two user turns are everything
-    const input = this.build(workspace, evs).messages;
-    const before = estimateMessagesTokens(input);
-    const ask: UserMessage = { role: "user", content: COMPACTION_PROMPT, timestamp: this.d.clock.now().getTime() };
+    const view = buildView(evs);
+    const at = keptTailStart(view.events, cfg.keepTurns);
+    if (at === 0) return undefined;
+    const before = view.events[at]!.seq;
+    const prev = view.pruneBefore ?? 0;
+    if (before <= prev) return undefined;
+    const tools = new Map<string, string>();
+    for (const e of view.events) if (e.type === "tool_call") tools.set(e.call, e.tool);
+    let results = 0;
+    let thinking = 0;
+    for (const e of view.events) {
+      if (e.seq < prev || e.seq >= before) continue;
+      if (e.type === "thinking") thinking++;
+      else if (e.type === "tool_result" && isPrunableResult(tools.get(e.call) ?? "", e.bytes ?? e.preview?.length ?? 0)) results++;
+    }
+    if (!results && !thinking) return undefined;
+    const tokensBefore = estimateMessagesTokens(this.build(workspace, evs).messages);
+    const body = { type: "compacted", reason: "prune", tokens_before: tokensBefore, tokens_after: 0, summary: "", prune_before_seq: before, pruned_results: results, pruned_thinking: thinking } as const;
+    const probe = { ...body, seq: Number.MAX_SAFE_INTEGER, ts: this.d.clock.now().toISOString(), session } as AgentLogEvent;
+    const after = estimateMessagesTokens(this.build(workspace, [...evs, probe]).messages);
+    if (tokensBefore - after < MIN_PRUNE_SAVING) return undefined;
+    return this.append(session, { ...body, tokens_after: after }) as Extract<AgentLogEvent, { type: "compacted" }>;
+  }
+
+  /**
+   * Before a tier-2 summary: one short model step that records the decisions the lead has not recorded yet. It
+   * sends the lead's own request (same system prompt, tools and log, so the provider's cache covers it) plus one
+   * instruction, and runs only `oasis.record_decision` calls from the reply. Best effort: a failure never blocks
+   * the summary.
+   */
+  private async recordPendingDecisions(workspace: string, keepFrom: number): Promise<void> {
+    const tool = this.tools.get("oasis.record_decision");
+    if (!tool) return;
+    const session = this.session(workspace);
+    const evs = this.events(session);
+    const input = this.build(workspace, evs, { context: this.contextBody(workspace, evs) }).messages;
+    // The model does not see seqs, so the instruction lists the user messages about to leave its context.
+    const index = evs.filter((e) => e.type === "user_message" && e.seq < keepFrom).slice(-60)
+      .map((e) => `${e.seq}: ${(e as { text: string }).text.replace(/\s+/g, " ").slice(0, 100)}`);
+    const ask: UserMessage = {
+      role: "user", timestamp: this.d.clock.now().getTime(),
+      content: `${DECISION_PROMPT}${index.length ? `\n\nUser messages about to be summarized (seq: start of text):\n${index.join("\n")}` : ""}`,
+    };
     const startedAt = this.d.clock.now();
     const apiKey = await this.d.getApiKey?.(this.d.model.provider);
     const reply = await (await this.streamFn(this.d.model, normalizeContext({ messages: [...input, ask] }), {
+      sessionId: session, ...(apiKey ? { apiKey } : {}),
+    })).result();
+    if (reply.stopReason === "error" || reply.stopReason === "aborted") return;
+    this.d.store.addUsage(session, usageRecord("compaction", this.d.model, this.billing, reply.usage, startedAt));
+    let n = 0;
+    for (const c of reply.content) {
+      if (c.type !== "toolCall" || c.name !== wireName(tool.name) || n >= 8) continue;
+      n++;
+      await tool.run(c.arguments, { workspace, session, call: `decisions-${c.id}`, store: this.d.store, clock: this.d.clock });
+    }
+  }
+
+  /** By hand: tier 1, then tier 2. Returns the summary event, else the prune event, else undefined. */
+  private async compactManual(workspace: string): Promise<Extract<AgentLogEvent, { type: "compacted" }> | undefined> {
+    const pruned = this.pruneNow(workspace, this.compactCfg());
+    return (await this.compactNow(workspace, "manual")) ?? pruned;
+  }
+
+  /** Tier 2: summarize roughly the older half, keep the last `keepTurns` user turns, fold in the previous summary. */
+  private async compactNow(workspace: string, reason: "idle" | "size" | "manual", idle?: number): Promise<Extract<AgentLogEvent, { type: "compacted" }> | undefined> {
+    const session = this.session(workspace);
+    const cfg = this.compactCfg();
+    const viewEvents = buildView(this.events(session)).events;
+    // Fewer than `keepTurns` user turns but still over the limit: fall back to the floor of 2 turns.
+    let cut = summaryCut(viewEvents, cfg.keepTurns);
+    if (cut === 0) cut = summaryCut(viewEvents, 2);
+    if (cut === 0) return undefined;
+    const keepFrom = viewEvents[cut]!.seq;
+    await this.recordPendingDecisions(workspace, keepFrom).catch(() => undefined);
+    const evs = this.events(session);
+    const before = estimateMessagesTokens(this.build(workspace, evs).messages);
+    // The summary reads only what it replaces: the log up to the kept part, and no live state.
+    const input = this.build(workspace, evs, { upto: keepFrom - 1, context: null }).messages;
+    const ask: UserMessage = { role: "user", content: COMPACTION_PROMPT, timestamp: this.d.clock.now().getTime() };
+    const startedAt = this.d.clock.now();
+    const alt = cfg.model ? this.d.summaryModel?.(cfg.model) : undefined;
+    const model = alt?.model ?? this.d.model;
+    const stream = alt ? withRetry(alt.streamFn, this.d.retry) : this.streamFn;
+    const apiKey = await this.d.getApiKey?.(model.provider);
+    const reply = await (await stream(model, normalizeContext({ messages: [...input, ask] }), {
       toolChoice: "none", sessionId: session, ...(apiKey ? { apiKey } : {}),
     })).result();
     if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new Error(reply.errorMessage ?? "compaction failed");
-    this.d.store.addUsage(session, usageRecord("compaction", this.d.model, this.billing, reply.usage, startedAt));
+    this.d.store.addUsage(session, usageRecord("compaction", model, this.billing, reply.usage, startedAt));
     const summary = reply.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n").trim();
     if (!summary) throw new Error("compaction returned no summary");
-    const probe = { seq: Number.MAX_SAFE_INTEGER, ts: this.d.clock.now().toISOString(), session, type: "compacted", reason, tokens_before: before, tokens_after: 0, summary } as AgentLogEvent;
+    const used = alt ? { summary_model: `${model.provider}/${model.id}` } : {};
+    const probe = { seq: Number.MAX_SAFE_INTEGER, ts: this.d.clock.now().toISOString(), session, type: "compacted", reason, tokens_before: before, tokens_after: 0, summary, keep_from_seq: keepFrom } as AgentLogEvent;
     const after = estimateMessagesTokens(this.build(workspace, [...evs, probe]).messages);
     const e = this.append(session, {
-      type: "compacted", reason, ...(idle !== undefined ? { idle_minutes: idle } : {}), tokens_before: before, tokens_after: after, summary,
+      type: "compacted", reason, ...(idle !== undefined ? { idle_minutes: idle } : {}), tokens_before: before, tokens_after: after, summary, keep_from_seq: keepFrom, ...used,
     });
     promptSnapshot(this.d.store, this.d.clock, workspace, true); // memory notes take effect here
     return e as Extract<AgentLogEvent, { type: "compacted" }>;

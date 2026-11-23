@@ -11,13 +11,20 @@ function textOf(content: string | { type: string; text?: string }[]): string {
   return typeof content === "string" ? content : content.map((c) => c.text ?? "").join("");
 }
 
+/** An image block costs about this many tokens, whatever its size (the provider resizes it). */
+export const IMAGE_TOKENS = 1_500;
+
+function imageTokens(content: string | { type: string }[]): number {
+  return typeof content === "string" ? 0 : content.filter((c) => c.type === "image").length * IMAGE_TOKENS;
+}
+
 export function estimateMessageTokens(m: Message): number {
   switch (m.role) {
     case "system":
       return estimateTextTokens(textOf(m.content) + JSON.stringify(m.toolsAdded ?? []));
     case "user":
     case "toolResult":
-      return estimateTextTokens(textOf(m.content));
+      return estimateTextTokens(textOf(m.content)) + imageTokens(m.content);
     case "assistant":
       return estimateTextTokens(
         m.content

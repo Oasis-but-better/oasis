@@ -1,6 +1,6 @@
 // The task state machine, with scripted adapters, real temp git repos and the fake `gh`.
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PlanLimit, PullRequest, Task, TaskStatus, Workspace, WorkerEvent, WorkerProvider } from "../contract/index.ts";
@@ -13,7 +13,7 @@ import { createLeadTools } from "../tools/index.ts";
 import { createWorkerService } from "./service.ts";
 import { Channel } from "./channel.ts";
 import { createWorkerHandlers } from "./handlers.ts";
-import { WorkerManager } from "./manager.ts";
+import { WorkerManager, WORKER_RULES } from "./manager.ts";
 import type { RunOutcome, WorkerRunAdapter } from "./types.ts";
 
 interface Script {
@@ -28,6 +28,8 @@ interface Script {
 class Scripted implements WorkerRunAdapter {
   calls: { kind: "start" | "send"; text: string }[] = [];
   stops: number[] = [];
+  /** The model each start was given, and each `setModel`. */
+  models: (string | undefined)[] = [];
   scripts: Script[] = [];
   private cwd = "";
   private run?: { channel: Channel<WorkerEvent>; done: Promise<RunOutcome> };
@@ -36,7 +38,12 @@ class Scripted implements WorkerRunAdapter {
 
   constructor(readonly provider: WorkerProvider) {}
 
+  setModel(_task: number, model: string | undefined) {
+    this.models.push(model);
+  }
+
   async start(spec: WorkerStartSpec) {
+    this.models.push(spec.model);
     this.cwd = spec.cwd;
     this.begin("start", spec.brief);
   }
@@ -147,7 +154,102 @@ beforeEach(() => {
   });
   setWorkspace("test -f a.txt");
 });
-afterEach(() => h.close());
+// A drive still running after a test (a stopped task's run winding down) would write to a closed store.
+afterEach(async () => {
+  await Promise.race([m.idle(), new Promise((r) => setTimeout(r, 5000))]);
+  h.close();
+});
+
+describe("decisions in the brief", () => {
+  const userBrief = () => (log().find((e) => e.type === "message" && (e as { role?: string }).role === "user") as { text: string }).text;
+  const decide = (id: string, title: string) =>
+    h.store.appendEvent("agent:pebble", { type: "decision", id, workspace: "pebble", title, decision: `use ${title}`, why: "reasons" });
+
+  it("appends active decisions after WORKER_RULES; none: the brief is unchanged", async () => {
+    claude.scripts.push({ effect: edit("a.txt") });
+    m.enqueue({ task: 1, title: "T", ...brief });
+    expect(userBrief()).toBe(`Add a.txt\n\n${WORKER_RULES}`);
+    await m.idle();
+    decide("d1", "SQLite");
+    decide("d2", "No ORM");
+    h.store.appendEvent("agent:pebble", { type: "decision_updated", id: "d2", status: "retired", source: "ios" });
+    claude.scripts.push({ effect: edit("b.txt") });
+    m.enqueue({ task: 2, title: "T2", ...brief });
+    const text = log(2).find((e) => e.type === "message") as { text: string };
+    expect(text.text.indexOf("d1 SQLite")).toBeGreaterThan(text.text.indexOf(WORKER_RULES));
+    expect(text.text).not.toContain("No ORM");
+    expect(text.text).not.toContain("docs/decisions.md");
+    await m.idle();
+  });
+
+  it("decisions_export asks for docs/decisions.md in the PR", async () => {
+    decide("d1", "SQLite");
+    h.store.upsert("settings", "global", { decisions_export: true });
+    claude.scripts.push({ effect: edit("a.txt") });
+    m.enqueue({ task: 1, title: "T", ...brief });
+    expect(userBrief()).toContain("docs/decisions.md");
+    await m.idle();
+  });
+});
+
+describe("worker model", () => {
+  const withDefaults = (models: Workspace["worker_models"]) =>
+    h.store.upsert("workspaces", "pebble", { ...h.store.get<Workspace>("workspaces", "pebble"), worker_models: models }, "pebble");
+
+  it("an explicit model wins, is stored on the task, and reaches the adapter", async () => {
+    withDefaults({ "claude-code": "haiku" });
+    claude.scripts.push({ effect: edit("a.txt") });
+    m.enqueue({ task: 1, title: "T", ...brief, model: "opus" });
+    expect(task().model).toBe("opus");
+    await m.idle();
+    expect(claude.models).toEqual(["opus"]);
+  });
+
+  it("falls back to the workspace default for that CLI, else passes none", async () => {
+    withDefaults({ codex: "gpt-5.6-terra" });
+    claude.scripts.push({ effect: edit("a.txt") });
+    m.enqueue({ task: 1, title: "T", ...brief });
+    expect(task().model).toBeUndefined();
+    await m.idle();
+    expect(claude.models).toEqual([undefined]);
+    m.enqueue({ task: 2, title: "T2", ...brief, provider: "codex" });
+    expect(task(2).model).toBe("gpt-5.6-terra");
+  });
+
+  it("order: explicit, then workspace, then the Mac default, then none", () => {
+    h.store.upsert("settings", "global", { worker_models: { "claude-code": "mac-model", codex: "mac-codex" } });
+    m.enqueue({ task: 1, title: "T", ...brief });
+    expect(task(1).model).toBe("mac-model");
+    withDefaults({ "claude-code": "ws-model" });
+    m.enqueue({ task: 2, title: "T2", ...brief });
+    expect(task(2).model).toBe("ws-model");
+    m.enqueue({ task: 3, title: "T3", ...brief, model: "explicit" });
+    expect(task(3).model).toBe("explicit");
+    m.enqueue({ task: 4, title: "T4", ...brief, provider: "codex" });
+    expect(task(4).model).toBe("mac-codex");
+    m.enqueue({ task: 5, title: "T5", ...brief, provider: "antigravity" });
+    expect(task(5).model).toBeUndefined();
+  });
+
+  it("refuses a bad id", () => {
+    expect(() => m.enqueue({ task: 1, title: "T", ...brief, model: "--help" })).toThrow(/bad model id/);
+  });
+
+  it("a retry with a model changes it for the next run; an empty model goes back to the workspace default", async () => {
+    withDefaults({ "claude-code": "sonnet" });
+    claude.scripts.push({ effect: edit("a.txt"), outcome: { finished: false, failed: true, failure: "error" } });
+    m.enqueue({ task: 1, title: "T", ...brief, model: "haiku" });
+    await m.idle();
+    expect(task().status.kind).toBe("stuck");
+    m.retry(1, undefined, "opus");
+    expect(task().model).toBe("opus");
+    expect(claude.models).toContain("opus");
+    await m.idle();
+    m.retry(1, undefined, "");
+    expect(task().model).toBe("sonnet");
+    await m.idle();
+  });
+});
 
 describe("task lifecycle", () => {
   it("worktree, build, check, commit, PR: queued to prReady", async () => {
@@ -175,6 +277,64 @@ describe("task lifecycle", () => {
     expect(gh.calls.some((c) => c.startsWith("pr create"))).toBe(true);
   });
 
+  it("the worker's .oasis-pr/body.md becomes the PR body with its screenshots attached; it is never committed", async () => {
+    setWorkspace(null);
+    const writeBody = (text: string) => (cwd: string) => {
+      writeFileSync(join(cwd, "a.txt"), text);
+      mkdirSync(join(cwd, ".oasis-pr"), { recursive: true });
+      writeFileSync(join(cwd, ".oasis-pr", "shot.png"), "png");
+      writeFileSync(join(cwd, ".oasis-pr", "body.md"), `## What\n${text}\n\n![The pill](./shot.png)\n![gone](./missing.png)`);
+    };
+    claude.scripts.push({ effect: writeBody("one") });
+    m.enqueue({ task: 1, title: "T", ...brief });
+    await m.idle();
+    const tree = join(folder, ".worktrees", "task-1");
+    const create = gh.calls.find((c) => c.startsWith("pr create")) ?? "";
+    expect(create).toContain("--body-file .pr-body.md --attach ./shot.png");
+    expect(create).not.toContain("missing.png");
+    expect(readFileSync(join(tree, ".oasis-pr", ".pr-body.md"), "utf8")).toContain("Opened by Oasis from task 1.");
+    expect(sh(tree, "show", "--name-only", "--format=", "HEAD")).not.toContain(".oasis-pr");
+    expect(sh(tree, "status", "--porcelain")).toBe("");
+    expect((log()[0] as { text: string }).text).toContain(".oasis-pr/body.md");
+    expect(h.store.get<PullRequest>("prs", "1")).toMatchObject({ body: expect.stringContaining("## What\none"), base: "main", url: expect.stringContaining("/pull/") });
+    const shots = () => log().filter((e) => e.type === "evidence") as unknown as { caption: string; name: string; batch: string; file?: string }[];
+    expect(shots()).toEqual([expect.objectContaining({ kind: "screenshot", caption: "The pill", name: "shot.png" })]);
+    expect(shots()[0]?.file).toBeUndefined(); // "png" is not an image: no preview, still listed
+
+    // A push with the same description leaves the PR body alone.
+    claude.scripts.push({ effect: edit("b.txt") });
+    await cmd("pr.request_changes", { pr: 1, note: "More." });
+    await m.idle();
+    expect(gh.calls.filter((c) => c.startsWith("pr edit"))).toEqual([]);
+
+    // A new description is sent again.
+    claude.scripts.push({ effect: writeBody("two") });
+    await cmd("pr.request_changes", { pr: 1, note: "Update the description." });
+    await m.idle();
+    expect(gh.calls.filter((c) => c.startsWith("pr edit"))).toEqual([expect.stringContaining("--body-file .pr-body.md --attach ./shot.png")]);
+    expect(shots()).toHaveLength(2); // the unchanged push logged none
+    expect(shots()[1]?.batch).not.toBe(shots()[0]?.batch);
+    expect(h.store.get<PullRequest>("prs", "1")?.body).toContain("two");
+  });
+
+  it("a branch that exists only on the remote is continued, and its open PR is adopted, not opened again", async () => {
+    setWorkspace(null);
+    sh(repoPath, "checkout", "-b", "feature/x");
+    commitFile(repoPath, "theirs.txt", "theirs\n", "their work");
+    sh(repoPath, "push", "origin", "feature/x");
+    sh(repoPath, "checkout", "main");
+    sh(repoPath, "branch", "-D", "feature/x");
+    gh.prs.set(77, { repo: "you/pebble-api", branch: "feature/x" });
+    claude.scripts.push({ effect: edit("a.txt") });
+    m.enqueue({ task: 1, title: "Continue", ...brief, branch: "feature/x" });
+    await m.idle();
+    const tree = join(folder, ".worktrees", "task-1");
+    expect(existsSync(join(tree, "theirs.txt"))).toBe(true);
+    expect(gh.calls.some((c) => c.startsWith("pr create"))).toBe(false);
+    expect(h.store.get<PullRequest>("prs", "1")).toMatchObject({ number: 77, branch: "feature/x" });
+    expect(sh(gh.remotes.get("you/pebble-api")!, "log", "--format=%s", "feature/x")).toContain("their work");
+  });
+
   it("a failed check sends the output back; the next pass goes through", async () => {
     setWorkspace("test -f ok.txt || (echo 'ok.txt is missing' >&2; exit 1)");
     claude.scripts.push({ effect: edit("a.txt"), events: [toolCall()] }, { effect: edit("ok.txt") });
@@ -188,6 +348,17 @@ describe("task lifecycle", () => {
     expect(logTypes()).toContain("retry");
     expect(log().filter((e) => e.type === "check").map((e) => (e as { ok: boolean }).ok)).toEqual([false, true]);
     expect(task().status.kind).toBe("prReady");
+  });
+
+  it("the plan task's own check wins over the repo's; the brief carries the worker rules", async () => {
+    setWorkspace("false");
+    claude.scripts.push({ effect: edit("a.txt"), events: [toolCall()] });
+    m.enqueue({ task: 1, title: "T", ...brief, check: "test -f a.txt" });
+    await m.idle();
+    expect(task().check_command).toBe("test -f a.txt");
+    expect(log().find((e) => e.type === "check")).toMatchObject({ command: "test -f a.txt", ok: true });
+    expect(task().status.kind).toBe("prReady");
+    expect((log()[0] as { text: string }).text).toContain("Run every command in the foreground");
   });
 
   it("the third failed check makes the task stuck", async () => {
@@ -345,6 +516,20 @@ describe("approvals", () => {
     expect(task().status.kind).toBe("prReady");
   });
 
+  it("an answer sent with the lead's own card id reaches the worker's approval and tells the lead", async () => {
+    setWorkspace(null);
+    claude.scripts.push(blockedRun("touch allowed.marker"), {});
+    m.enqueue({ task: 1, title: "T", ...brief });
+    await m.idle();
+    const told: [number, boolean][] = [];
+    const h2 = createWorkerHandlers({ manager: m, onApprovalAnswered: (t, _text, ok) => told.push([t, ok]) });
+    await exec(h, h2.find((x) => x.cmd === "approval.allow") as never, { task: 1, call: "lead-card-id" });
+    await m.idle();
+    expect(existsSync(join(folder, ".worktrees", "task-1", "allowed.marker"))).toBe(true);
+    expect(log().find((e) => e.type === "tool_result" && (e as { call?: string }).call === "c1")).toMatchObject({ ok: true });
+    expect(told).toEqual([[1, true]]);
+  });
+
   it("rejects an answer for an approval that does not exist", async () => {
     setWorkspace(null);
     m.enqueue({ task: 1, title: "T", ...brief });
@@ -468,7 +653,12 @@ describe("worker service through the lead's tools", () => {
     expect(task().criteria).toEqual([{ text: "a.txt exists", done: false }]);
     expect(claude.calls[0]?.text).toContain("- a.txt exists");
     expect(task().status.kind).toBe("prReady");
-    expect((await by["oasis.start_worker"]?.run(startArgs, ctx))?.preview).toMatch(/already exists/);
+    expect((await by["oasis.start_worker"]?.run(startArgs, ctx))?.preview).toMatch(/task 1 already works on branch task\/lead-chosen/);
+    // Task ids are global: another workspace's plan task 1 gets the next free id.
+    h.store.upsert("tasks", "1", { ...task(), workspace: "other" }, "other");
+    claude.scripts.push({ effect: edit("a.txt") });
+    const again = await by["oasis.start_worker"]?.run(startArgs, ctx);
+    expect(again?.preview).toMatch(/^Task 2 \(plan task 1\)/);
     expect((await by["oasis.start_worker"]?.run({ ...startArgs, task: 2, repo: "x/none" }, ctx))?.ok).toBe(false);
   });
 

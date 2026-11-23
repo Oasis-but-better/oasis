@@ -4,8 +4,44 @@
 import type { CommandArgs, CommandName, FileChange, MergeMethod, PullRequest, Repo, Settings, Task, Workspace } from "../contract/index.ts";
 import type { CommandContext, CommandHandler } from "../core/index.ts";
 import type { Tx } from "../store/index.ts";
-import type { GitHub } from "./gh.ts";
+import { type GitHub, parseDiff } from "./gh.ts";
 import { autoRebase, type RebaseResult } from "./rebase.ts";
+import { git, listWorktrees } from "./git.ts";
+
+/**
+ * A repo with no remote ends at a reviewed branch, not a GitHub PR (`pr.number` unset). Merging it merges the branch
+ * into the default branch of the local checkout, which must be on that branch and clean.
+ */
+async function mergeLocal(repo: Repo, pr: PullRequest, method: MergeMethod): Promise<void> {
+  const head = await git(repo.path, "rev-parse", "--abbrev-ref", "HEAD");
+  if (head !== repo.default_branch) throw new Error(`${repo.path} is on ${head}; check out ${repo.default_branch} to merge`);
+  if ((await git(repo.path, "status", "--porcelain", "--untracked-files=no")).length > 0) throw new Error(`${repo.path} has uncommitted changes`);
+  if (method === "squash") {
+    await git(repo.path, "merge", "--squash", pr.branch);
+    await git(repo.path, "commit", "-m", pr.title);
+  } else if (method === "rebase") {
+    await git(repo.path, "merge", "--ff-only", pr.branch);
+  } else {
+    await git(repo.path, "merge", "--no-ff", "-m", `Merge ${pr.branch}: ${pr.title}`, pr.branch);
+  }
+}
+
+/**
+ * Removes a finished PR's worktree and branch: the worktree, the local branch, and the branch on GitHub.
+ * Runs after the merge or close happened, so it never throws; it returns what it could not remove.
+ */
+async function cleanupBranch(gh: GitHub, repo: Repo, pr: PullRequest): Promise<string[]> {
+  const failed: string[] = [];
+  const attempt = async (what: string, fn: () => Promise<unknown>) => {
+    try { await fn(); } catch { failed.push(what); }
+  };
+  const wt = (await listWorktrees(repo.path).catch(() => [])).find((w) => w.branch === pr.branch && w.path !== repo.path);
+  if (wt) await attempt("worktree", () => git(repo.path, "worktree", "remove", "--force", wt.path));
+  const head = await git(repo.path, "rev-parse", "--abbrev-ref", "HEAD").catch(() => "");
+  if (head !== pr.branch) await attempt("local branch", () => git(repo.path, "branch", "-D", pr.branch));
+  if (pr.number !== undefined) await attempt("GitHub branch", () => gh.deleteBranch(repo.id, pr.branch));
+  return failed;
+}
 
 type Ctx = Omit<CommandContext, "tx">;
 
@@ -35,6 +71,8 @@ interface MergePrepared {
   method: MergeMethod;
   explicit: boolean;
   rebased: RebaseResult[];
+  /** Set when the branch was cleaned up: what could not be removed (empty when all went). */
+  cleanup?: string[];
 }
 
 export function createPrHandlers(deps: { gh: GitHub; onRebaseConflict?: (r: RebaseResult) => void }): CommandHandler<CommandName, never>[] {
@@ -46,10 +84,12 @@ export function createPrHandlers(deps: { gh: GitHub; onRebaseConflict?: (r: Reba
       const { pr, ws, repo } = lookup((t, id) => ctx.store.get(t, id), args.pr);
       if (pr.state !== "open") throw new Error(`pr ${pr.id} is ${pr.state}, not open`);
       const settings = ctx.store.get<Settings>("settings", SETTINGS_ID);
-      const method = args.method ?? settings?.merge_method ?? (await gh.defaultMergeMethod(repo.id));
-      await gh.mergePr(repo.id, prNumber(pr), method);
+      const local = pr.number === undefined;
+      const method = args.method ?? settings?.merge_method ?? (local ? "squash" : await gh.defaultMergeMethod(repo.id));
+      if (local) await mergeLocal(repo, pr, method);
+      else await gh.mergePr(repo.id, prNumber(pr), method);
       let rebased: RebaseResult[] = [];
-      if (settings?.auto_rebase !== false) {
+      if (settings?.auto_rebase !== false && !local) { // a local repo has no origin to rebase onto
         // The merge already happened: nothing below may fail the command.
         const targets = ctx.store
           .list<PullRequest>("prs", ws.id)
@@ -62,7 +102,9 @@ export function createPrHandlers(deps: { gh: GitHub; onRebaseConflict?: (r: Reba
           rebased = targets.map((t) => ({ ...t, status: "skipped" as const, detail }));
         }
       }
-      return { method, explicit: args.method !== undefined, rebased };
+      // The worktree goes after the rebase, which may still need the repo's other worktrees.
+      const cleanup = settings?.delete_branch !== false ? await cleanupBranch(gh, repo, pr) : undefined;
+      return { method, explicit: args.method !== undefined, rebased, ...(cleanup ? { cleanup } : {}) };
     },
     apply(tx: Tx, args, p, ctx) {
       const pr = tx.get<PullRequest>("prs", String(args.pr));
@@ -76,13 +118,13 @@ export function createPrHandlers(deps: { gh: GitHub; onRebaseConflict?: (r: Reba
         tx.upsert("tasks", String(task.id), nextTask, task.workspace);
       }
       tx.appendEvent(`agent:${pr.workspace}`, {
-        type: "user_action", action: "merge_pr", pr: pr.id, source: "ios",
+        type: "user_action", action: "merge_pr", pr: pr.id, ...(pr.number ? { pr_number: pr.number } : {}), source: ctx.source ?? "ios",
         ...(p.explicit ? { method: p.method } : {}),
         ...(pr.repo ? { repo: pr.repo } : {}),
       });
       emitState(tx, ctx, "pr", String(pr.id), merged);
       if (nextTask) emitState(tx, ctx, "task", String(nextTask.id), nextTask);
-      return { merged: true, method: p.method, rebased: p.rebased };
+      return { merged: true, method: p.method, rebased: p.rebased, ...(p.cleanup ? { branch_deleted: p.cleanup.length === 0, kept: p.cleanup } : {}) };
     },
   };
 
@@ -91,7 +133,8 @@ export function createPrHandlers(deps: { gh: GitHub; onRebaseConflict?: (r: Reba
     async prepare(args: CommandArgs<"pr.close">, ctx) {
       const { pr, repo } = lookup((t, id) => ctx.store.get(t, id), args.pr);
       if (pr.state !== "open") throw new Error(`pr ${pr.id} is ${pr.state}, not open`);
-      await gh.closePr(repo.id, prNumber(pr));
+      if (pr.number !== undefined) await gh.closePr(repo.id, pr.number); // a local reviewed branch has nothing to close on GitHub
+      if (args.delete_branch) await cleanupBranch(gh, repo, pr);
     },
     apply(tx, args, _p, ctx) {
       const pr = tx.get<PullRequest>("prs", String(args.pr));
@@ -106,7 +149,7 @@ export function createPrHandlers(deps: { gh: GitHub; onRebaseConflict?: (r: Reba
         tx.upsert("tasks", String(task.id), nextTask, task.workspace);
       }
       tx.appendEvent(`agent:${pr.workspace}`, {
-        type: "user_action", action: "close_pr", pr: pr.id, source: "ios", ...(pr.repo ? { repo: pr.repo } : {}),
+        type: "user_action", action: "close_pr", pr: pr.id, ...(pr.number ? { pr_number: pr.number } : {}), source: ctx.source ?? "ios", ...(pr.repo ? { repo: pr.repo } : {}),
       });
       emitState(tx, ctx, "pr", String(pr.id), closed);
       if (nextTask) emitState(tx, ctx, "task", String(nextTask.id), nextTask);
@@ -118,6 +161,11 @@ export function createPrHandlers(deps: { gh: GitHub; onRebaseConflict?: (r: Reba
     cmd: "pr.diff",
     async prepare(args: CommandArgs<"pr.diff">, ctx) {
       const { pr, repo } = lookup((t, id) => ctx.store.get(t, id), args.pr);
+      if (pr.number === undefined) {
+        // A local reviewed branch: the diff against its base, from git.
+        const base = pr.base ?? repo.default_branch;
+        return parseDiff(await git(repo.path, "diff", `${base}...${pr.branch}`));
+      }
       return gh.diffPr(repo.id, prNumber(pr));
     },
     apply(tx, args, files, ctx) {

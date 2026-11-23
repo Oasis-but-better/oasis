@@ -39,6 +39,8 @@ export interface WorkerStartSpec {
   /** Secrets as environment variables only, never in the brief. */
   env: Record<string, string>;
   contextLimit?: number;
+  /** The model flag value for this CLI. Absent = no flag. */
+  model?: string;
 }
 
 export interface WorkerAdapter {
@@ -98,6 +100,10 @@ export interface CommandContext {
   store: Store;
   clock: Clock;
   bus: Bus;
+  /** Which client sent the command: "tui" for the terminal, "ios" otherwise. Absent for daemon-internal calls. */
+  source?: string;
+  /** Hash of the pairing token the command came in on. Absent for daemon-internal calls. */
+  device?: string;
 }
 
 /**

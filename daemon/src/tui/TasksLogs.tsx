@@ -27,7 +27,7 @@ export function Tasks({ client, onBack }: { client: DaemonClient; onBack: () => 
     return (
       <Box key="list" flexDirection="column">
         <Title>Tasks</Title>
-        <Pick items={tasks} height={16} empty="No tasks yet." render={(t, sel) => <Text bold={sel}>{taskLine(t)}</Text>} onSelect={setOpen} onCancel={onBack} />
+        <Pick items={tasks} height={16} empty="No tasks yet." render={(t, sel) => <Text bold={sel}>{taskLine(t, client.state.prs)}</Text>} onSelect={setOpen} onCancel={onBack} />
         <Hint>Enter open · Esc back</Hint>
       </Box>
     );
@@ -36,7 +36,7 @@ export function Tasks({ client, onBack }: { client: DaemonClient; onBack: () => 
   return (
     <Box key="detail" flexDirection="column">
       <Title>#{live.id} {live.title}</Title>
-      <Text>{live.provider} · {live.branch} · {statusText(live.status)}</Text>
+      <Text>{live.provider} · {live.branch} · {statusText(live.status, client.state.prs)}</Text>
       <Box flexDirection="column" marginY={1}>
         {transcript.length === 0 ? <Text dimColor>(no transcript yet)</Text> : null}
         {transcript.slice(-18).map((e, i) => <Text key={i} dimColor={e.type === "tool_call" || e.type === "tool_result"}>{eventText(e)}</Text>)}

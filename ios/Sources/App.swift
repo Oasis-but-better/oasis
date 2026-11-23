@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct OasisStubApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var store = AppStore()
     init() { Fonts.register()
         UIColor.useThemedSystemRed() }
@@ -11,6 +12,7 @@ struct OasisStubApp: App {
             RootView()
                 .environment(store)
                 .tint(T.accent)
+                .task { PushCenter.shared.attach(store) }
                 .font(.sans(16))
                 // Text scales from xSmall to accessibility2 (about 0.8x to 1.6x), so layouts stay within the phone.
                 .dynamicTypeSize(.xSmall ... .accessibility2)
@@ -51,6 +53,7 @@ final class Nav {
 
 struct RootView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
@@ -59,6 +62,10 @@ struct RootView: View {
             } else {
                 OnboardingView().transition(.opacity)
             }
+        }
+        // The saved copy shows at once; the Mac re-reads limits, CLI status and PR checks behind it.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, store.mode == .live { Task { await store.refreshLive() } }
         }
         .overlay(alignment: .top) {
             if let toast = store.toast {
@@ -99,9 +106,22 @@ struct Shell: View {
             }
         }
         .environment(nav)
+        // A tapped notification opens its workspace, then pushes the task or PR on that stack.
+        .onChange(of: store.deepLink) { _, _ in openDeepLink() }
+        .onAppear { openDeepLink() }
         .sheet(isPresented: $store.openNewWorkspace) {
             NewWorkspaceSheet { id in nav.show(.workspace(id)) }
         }
+    }
+}
+
+extension Shell {
+    private func openDeepLink() {
+        guard let raw = store.deepLink else { return }
+        store.deepLink = nil
+        guard let target = store.open(deepLink: raw) else { return }
+        if let route = target.route { store.pendingPush = PendingPush(screen: target.screen, route: route) }
+        nav.show(target.screen)
     }
 }
 
@@ -123,7 +143,9 @@ struct ScreenStack: View {
         switch parts[0] {
         case "task": return Int(parts[1]).map { [.task($0)] } ?? []
         case "pr": return Int(parts[1]).map { [.pr($0)] } ?? []
+        case "transcript": return Int(parts[1]).map { [.task($0), .transcript($0)] } ?? []
         case "workspaceSettings": return [.workspaceSettings(parts[1])]
+        case "decisions": return [.decisions(parts[1])]
         case "settings": return SettingsPage(rawValue: parts[1]).map { [.settings($0)] } ?? []
         default: return []
         }
@@ -150,11 +172,22 @@ struct ScreenStack: View {
                 case .transcript(let id): TranscriptView(taskID: id)
                 case .workspace(let id): WorkspaceView(id: id)
                 case .workspaceSettings(let id): WorkspaceSettingsView(id: id)
+                case .decisions(let id): DecisionsView(id: id)
+                case .repoPRs(let ws, let repo): RepoPRsView(workspace: ws, repo: repo)
+                case .ghPR(let ws, let repo, let n): GhPRDetailView(workspace: ws, repo: repo, number: n)
                 }
             }
         }
         .environment(\.push) { path.append($0) }
         .environment(\.machine, machine)
+        .onAppear { takePendingPush() }
+        .onChange(of: store.pendingPush) { _, _ in takePendingPush() }
+    }
+
+    private func takePendingPush() {
+        guard let p = store.pendingPush, p.screen == screen else { return }
+        store.pendingPush = nil
+        path.append(p.route)
     }
 
     /// The machine of the workspace this stack shows; other screens act on mac-mini.

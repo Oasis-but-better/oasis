@@ -141,6 +141,15 @@ describe("update, archive, restore", () => {
     expect(getWs("pebble")!.repos[0]!.check).toBeNull();
     expect(getWs("pebble")!.memory).toEqual(["use pnpm"]);
     await expect(run("workspace.update", { workspace: "pebble", checks: { "you/nope": "x" } })).rejects.toThrow(/unknown repo/);
+
+    // Worker models: merged per CLI, null clears one, a bad id is refused.
+    await run("workspace.update", { workspace: "pebble", worker_models: { codex: "gpt-5.6-terra", "claude-code": "opus" } });
+    expect(getWs("pebble")?.worker_models).toEqual({ codex: "gpt-5.6-terra", "claude-code": "opus" });
+    await run("workspace.update", { workspace: "pebble", worker_models: { codex: null } });
+    expect(getWs("pebble")?.worker_models).toEqual({ "claude-code": "opus" });
+    await expect(run("workspace.update", { workspace: "pebble", worker_models: { antigravity: "--help" } })).rejects.toThrow(/bad model id/);
+    await run("workspace.update", { workspace: "pebble", worker_models: { "claude-code": null } });
+    expect(getWs("pebble")?.worker_models).toBeUndefined();
   });
 
   it("archive calls the workers hook, restore flips back", async () => {

@@ -53,6 +53,27 @@ describe("claude adapter", () => {
     expect(calls[0]?.stdin).toBe("ignore");
   });
 
+  it("passes --model only when a model is chosen, on a resume too", async () => {
+    const { dir, calls, run, spec } = setup();
+    const a = new ClaudeAdapter({ run, rawDir: dir, bin: process.execPath, prefixArgs: [fakeCli, rec("claude-hello.ndjson")] });
+    await a.start({ ...spec, model: "sonnet" });
+    await collect(a.events(1));
+    await a.result(1);
+    const first = (calls[0]?.args ?? []).slice(2);
+    expect(first[first.indexOf("--model") + 1]).toBe("sonnet");
+    a.setModel(1, "haiku");
+    await a.send(1, "more");
+    await collect(a.events(1));
+    const second = (calls[1]?.args ?? []).slice(2);
+    expect(second[second.indexOf("--model") + 1]).toBe("haiku");
+    expect(second).toContain("--resume");
+    const b = setup();
+    const plain = new ClaudeAdapter({ run: b.run, rawDir: b.dir, bin: process.execPath, prefixArgs: [fakeCli, rec("claude-hello.ndjson")] });
+    await plain.start(b.spec);
+    await collect(plain.events(1));
+    expect(b.calls[0]?.args).not.toContain("--model");
+  });
+
   it("keeps a raw log with secrets scrubbed, and resumes with --resume", async () => {
     const { dir, calls, run, spec } = setup();
     const file = join(dir, "s.ndjson");
@@ -99,6 +120,19 @@ describe("claude adapter", () => {
 });
 
 describe("codex adapter", () => {
+  it("passes -m for a chosen model, on a resume too", async () => {
+    const { dir, calls, run, spec } = setup();
+    const a = new CodexAdapter({ run, rawDir: dir, bin: process.execPath, prefixArgs: [fakeCli, rec("codex-hello.ndjson")], sessionsDir: join(dir, "none") });
+    await a.start({ ...spec, model: "gpt-5.6-luna" });
+    await collect(a.events(1));
+    await a.result(1);
+    expect((calls[0]?.args ?? []).slice(2)).toEqual(["exec", "--json", "--sandbox", "workspace-write", "-m", "gpt-5.6-luna", "do the thing"]);
+    a.setModel(1, undefined);
+    await a.send(1, "more");
+    await collect(a.events(1));
+    expect(calls[1]?.args ?? []).not.toContain("-m");
+  });
+
   it("launches exec --json with the workspace-write sandbox and resumes by thread id", async () => {
     const { dir, calls, run, spec } = setup();
     const a = new CodexAdapter({ run, rawDir: dir, bin: process.execPath, prefixArgs: [fakeCli, rec("codex-hello.ndjson")], sessionsDir: join(dir, "none") });
@@ -141,6 +175,25 @@ describe("antigravity adapter", () => {
     expect(calls[0]?.args.at(-1)).toBe("acp");
     expect(calls[0]?.stdin).toBe("pipe");
     expect(readFileSync(a.rawLog(1) as string, "utf8")).toContain("session/update");
+    await a.stop(1);
+  });
+
+  it("sets the chosen model on the ACP session before the prompt, and again after a retry changes it", async () => {
+    const { a, spec } = make(["--echo-model"]);
+    await a.start({ ...spec, model: "claude-sonnet-4-6" });
+    const first = await collect(a.events(1));
+    expect(first.find((e) => e.type === "message")).toMatchObject({ text: expect.stringContaining("model=claude-sonnet-4-6") });
+    a.setModel(1, "gpt-oss-120b-medium");
+    await a.send(1, "again");
+    const second = await collect(a.events(1));
+    expect(JSON.stringify(second)).toContain("model=gpt-oss-120b-medium");
+    await a.stop(1);
+  });
+
+  it("sets no model when none is chosen", async () => {
+    const { a, spec } = make(["--echo-model"]);
+    await a.start(spec);
+    expect(JSON.stringify(await collect(a.events(1)))).not.toContain("model=");
     await a.stop(1);
   });
 

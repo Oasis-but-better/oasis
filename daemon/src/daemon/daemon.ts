@@ -3,14 +3,15 @@
 
 import { join } from "node:path";
 import { BalancePoller, LeadAgent, type RetryOptions } from "../agent/index.ts";
-import type { LogEvent, Plan, Settings, UsageSummary, WorkerProvider, Workspace } from "../contract/index.ts";
+import type { LeadCatalogProvider, WorkerCliStatus, LogEvent, Plan, Settings, UsageSummary, WorkerProvider, Workspace } from "../contract/index.ts";
 import { createBus } from "../core/bus.ts";
 import { systemClock } from "../core/clock.ts";
 import type { Bus, BusTopics, Clock, LeadTool } from "../core/index.ts";
 import { DictationSession, KeyPool } from "../dictation/index.ts";
 import type { FetchLike } from "../dictation/index.ts";
-import { GitHub, createPrHandlers, execRunner, type Runner } from "../github/index.ts";
+import { GitHub, RepoReader, createPrHandlers, execRunner, startPrSync, syncPrs, type Runner } from "../github/index.ts";
 import { createServer, type DictationHost, type MachineInfo, type OasisServer } from "../server/index.ts";
+import { PushService, createPushHandlers, http2Transport, type ApnsTransport } from "../push/index.ts";
 import { Store } from "../store/index.ts";
 import { createLeadTools, type BrowserLauncher } from "../tools/index.ts";
 import {
@@ -20,10 +21,14 @@ import {
 import { WorkspaceManager, createWorkspaceHandlers } from "../workspace/index.ts";
 import { SETTINGS_ID } from "../github/handlers.ts";
 import { createLeadHandlers, createReader, createUnimplemented, dedupEvents, forwardEvents, planKey } from "./handlers.ts";
-import { apiKeyOnly, keychainCredentialStore } from "./credentials.ts";
+import { apiKeyOnly, isOAuthMarker, keychainCredentialStore } from "./credentials.ts";
 import type { KeySource } from "./keys.ts";
-import { piAiProviders, type ProviderResolver } from "./provider.ts";
+import { piAiCatalog, piAiProviders, type ProviderResolver } from "./provider.ts";
+import { buildLeadCatalog } from "./catalog.ts";
+import { probeWorkerClis } from "./workerStatus.ts";
+import type { Runner as CliRunner } from "../cli/runner.ts";
 import { usageSummary } from "./usage.ts";
+import { LIMITS_EVERY_MS, Refresher, createRefreshHandler, startEvery } from "./refresh.ts";
 
 export interface DaemonOptions {
   /** Store directory: oasis.db, blobs, attachments. */
@@ -49,7 +54,13 @@ export interface DaemonOptions {
   fetch?: FetchLike;
   /** Poll the DeepSeek balance with this fetch. Omit to skip the poller. */
   balanceFetch?: typeof globalThis.fetch;
+  /** Checks each worker CLI's install, sign-in and plan with this runner (at start, then every 15 minutes). Omit to skip. */
+  cliRunner?: CliRunner;
+  /** How often plan limits are re-read. Default 10 minutes. */
+  limitsEveryMs?: number;
   retry?: RetryOptions;
+  /** Sends to APNs. Default: HTTP/2 to Apple. Tests pass a fake; push is off until the user sets a key and turns it on. */
+  apns?: ApnsTransport;
   /** Start the idle-compaction sweep (once a minute). Default true. */
   idleTimer?: boolean;
 }
@@ -157,8 +168,19 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
           store, clock, bus, model: p.model, streamFn: p.streamFn, tools: leadTools.tools,
           // A raw key wins; with an OAuth sign-in stored there is none and pi-ai uses the stored credential.
           getApiKey: async (provider) => apiKeyOnly(await opts.keys.get(provider)),
+          // An OAuth sign-in (e.g. a Claude plan) is a subscription: usage shows plan windows, not money.
+          getBilling: async () => (isOAuthMarker(await opts.keys.get(ws.agent_provider)) ? "subscription" : "api"),
           // The workspace's own limit, else the settings' limit (`oasis` terminal setup).
           contextLimit: (w) => store.get<Workspace>("workspaces", w)?.context_limit ?? store.get<Partial<Settings>>("settings", SETTINGS_ID)?.context_limit,
+          // `compact_model` names another provider/model to write summaries; unresolved: the lead's own.
+          summaryModel: (spec) => {
+            const at = spec.indexOf("/");
+            try {
+              return at > 0 ? providers(spec.slice(0, at), spec.slice(at + 1)) : undefined;
+            } catch {
+              return undefined;
+            }
+          },
           ...(opts.retry ? { retry: opts.retry } : {}),
           ...(balance ? { balance } : {}),
         });
@@ -168,17 +190,70 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       return l;
     };
 
+    // The lead's provider and model choices: pi-ai's catalog plus which providers have a key or sign-in here.
+    let catalog: LeadCatalogProvider[] = [];
+    const refreshCatalog = async (): Promise<void> => {
+      if (opts.providers) return; // a test resolver has no catalog
+      const s = store.get<Partial<Settings>>("settings", SETTINGS_ID);
+      const extra = [s?.agent_provider, ...store.list<Workspace>("workspaces").map((w) => w.agent_provider), ...Object.keys(s?.api_keys ?? {})]
+        .filter((x): x is string => typeof x === "string");
+      catalog = await buildLeadCatalog(piAiCatalog(), opts.keys, extra);
+      bus.emit("state", { entity: "lead_catalog", id: "global", value: { providers: catalog } });
+    };
+
+    // Worker CLIs: read in the background so a slow CLI never delays the server; each change goes out as a state frame.
+    let workerClis: WorkerCliStatus[] = [];
+    const checkClis = async (): Promise<void> => {
+      if (!opts.cliRunner) return;
+      const next = await probeWorkerClis(opts.cliRunner, clock.now());
+      for (const s of next) {
+        const old = workerClis.find((o) => o.provider === s.provider);
+        const key = (x: WorkerCliStatus) => JSON.stringify({ ...x, checked_at: "" });
+        if (!old || key(old) !== key(s)) bus.emit("state", { entity: "worker_cli", id: s.provider, value: s });
+      }
+      workerClis = next;
+    };
+
+    // The Repos tab's reads share one 30 s cache; a `refresh` of kind `repos` drops it.
+    const repos = new RepoReader({ store, gh, clock });
+
+    // `refresh` re-reads what must stay current. Real `gh` only for PRs (a test `gh` runner is never polled).
+    const refresher = new Refresher({
+      limits: () => manager.refreshLimits(),
+      worker_clis: checkClis,
+      repos: async () => repos.clear(),
+      ...(opts.gh ? {} : { prs: () => syncPrs({ store, bus, gh }) }),
+      ...(balance ? { balance: () => balance.poll() } : {}),
+    }, clock);
+
+    // Push goes out only when set up and on; `server` is created below, so the connection check looks it up late.
+    let serverRef: OasisServer | undefined;
+    const push = new PushService({
+      store, bus, keys: opts.keys, clock, transport: opts.apns ?? http2Transport(), appConnected: () => serverRef?.appConnected ?? false,
+    });
     const pool = new KeyPool({ cooldownMinutes: 5, clock });
     const all = forwardEvents(
       [
         ...createWorkspaceHandlers({ manager: workspaces, workers: manager }),
         ...createPrHandlers({ gh, onRebaseConflict: (r) => manager.onRebaseConflict(r) }),
-        ...createWorkerHandlers({ manager }),
+        ...createWorkerHandlers({
+          manager,
+          onApprovalAnswered: (task, text, ok) => {
+            const ws = store.get<{ workspace: string }>("tasks", String(task))?.workspace;
+            if (ws) void lead(ws).resumeApproval(ws, task, { text, ok }).catch(() => undefined);
+          },
+        }),
         ...createLeadHandlers({
           store, keys: opts.keys, lead,
           setMaxWorkers: (n) => manager.setMaxWorkers(n),
-          keyChanged: (provider, key) => (key ? keyCache.set(provider, key) : keyCache.delete(provider)),
+          keyChanged: (provider, key) => {
+            if (key) keyCache.set(provider, key);
+            else keyCache.delete(provider);
+            void refreshCatalog().catch(() => undefined);
+          },
         }),
+        ...createPushHandlers({ keys: opts.keys, changed: () => push.jwt.reset() }),
+        createRefreshHandler(refresher),
         ...createUnimplemented(),
       ],
       bus,
@@ -208,9 +283,15 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
 
     // ---- Server ----
     const usage = (): UsageSummary => usageSummary(store, clock);
+    await refreshCatalog();
+    if (opts.cliRunner) {
+      void checkClis().catch(() => undefined);
+      const timer = setInterval(() => void checkClis().catch(() => undefined), 15 * 60_000);
+      stops.push(() => clearInterval(timer));
+    }
     const server = createServer({
       store, bus, clock, machine: opts.machine, port: opts.port ?? 7878,
-      handlers: all, reader: createReader({ store, gh }), usage, dictation,
+      handlers: all, reader: createReader({ store, gh, repos }), usage, dictation, leadCatalog: () => catalog, workerClis: () => workerClis,
     });
 
     // The lead wakes on a typed message, a worker report, or a merge or close; it also frees its browser tab at turn end.
@@ -229,6 +310,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       }),
     );
 
+    serverRef = server;
     const { host, port } = await server.listen();
     closers.unshift(() => server.close());
 
@@ -242,7 +324,14 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         // no model for this provider yet: the user sees it on the next message
       }
     }
+    // After recovery, so tasks a restart marks stuck do not push.
+    stops.push(push.start());
     if (balance) stops.push(balance.start());
+    // Plan limits otherwise move only when a worker ends: read them every 10 minutes too.
+    stops.push(startEvery(() => void refresher.run(["limits"]), opts.limitsEveryMs ?? LIMITS_EVERY_MS));
+    // PR descriptions from before Oasis kept them, then GitHub state every minute (only against the real gh).
+    try { manager.backfillPrContent(); } catch { /* a missing worktree leaves that PR as it was */ }
+    if (!opts.gh) stops.push(startPrSync({ store, bus, gh }));
 
     return {
       host, port, store, bus, server, manager, lead,

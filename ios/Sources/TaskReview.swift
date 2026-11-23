@@ -10,13 +10,16 @@ struct TaskDetailView: View {
     @State private var confirmStop = false
     @State private var note = ""
     @State private var open: Set<UUID> = []
+    /// The model chosen for a retry; nil = the task's current one.
+    @State private var retryModel: String?
 
     var body: some View {
         if let t = store.task(id) {
             Page(spacing: 24) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(t.title).font(.sans(24, .bold, relativeTo: .title)).foregroundStyle(T.ink)
-                    Text("\(t.branch) · turn \(t.turn)").font(.mono(12)).foregroundStyle(T.ink2)
+                    Text(([t.branch, "turn \(t.turn)"] + [t.model.map { store.workerModelName(t.provider, $0) }].compactMap { $0 }).joined(separator: " · "))
+                        .font(.mono(12)).foregroundStyle(T.ink2)
                 }
                 VStack(spacing: 8) {
                     PhaseBar(status: t.status)
@@ -38,8 +41,15 @@ struct TaskDetailView: View {
                                 Text(reason).font(.sans(14)).foregroundStyle(T.ink2)
                             }
                         }
-                        HStack(spacing: 8) {
-                            Button("Retry with hint") { store.retry(id, note: "Start the timer from the set-logged signal") }.buttonStyle(.oasis(.primary, compact: true)).needsMac("Retry")
+                        Row(icon: "cpu", title: "Worker model", detail: "For the retry") {
+                            WorkerModelPicker(provider: t.provider, selection: Binding(get: { retryModel ?? t.model }, set: { retryModel = $0 ?? "" }),
+                                              inherited: store.workspace(t.workspace)?.workerModels[t.provider] != nil
+                                                  ? ("Workspace default", store.workspace(t.workspace)?.workerModels[t.provider])
+                                                  : ("Mac default", store.macWorkerModels[t.provider]))
+                        }
+                        AdaptiveStack(spacing: 8) {
+                            Button("Retry") { store.retry(id, model: retryModel) }.buttonStyle(.oasis(.primary, compact: true)).needsMac("Retry")
+                            Button("Retry with hint") { store.retry(id, note: "Start the timer from the set-logged signal", model: retryModel) }.buttonStyle(.oasis(.secondary, compact: true)).needsMac("Retry")
                             Button("My own note") { showMessage = true }.buttonStyle(.oasis(.secondary, compact: true))
                         }
                         Text("Workers stop after \(store.retryLimit) failed checks so they do not burn your plan.").font(.sans(12)).foregroundStyle(T.ink3)
@@ -68,7 +78,7 @@ struct TaskDetailView: View {
                 }
                 if case .prReady(let n) = t.status {
                     Button { push(.pr(n)) } label: {
-                        Row(icon: "git-pull-request", title: "Review PR #\(n)", detail: "Checks passed") { Chevron() }
+                        Row(icon: "git-pull-request", title: "Review PR \(store.prLabel(n))", detail: "Checks passed") { Chevron() }
                     }
                     .buttonStyle(.plain)
                     .background(T.success.opacity(0.08), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -148,7 +158,8 @@ struct TaskDetailView: View {
             .confirmSheet("Stop this worker?", isPresented: $confirmStop, message: "The worktree stays so you or another worker can pick it up.", confirm: "Stop and keep the branch") { store.stop(id) }
             .sheet(isPresented: $showMessage) {
                 NoteSheet(title: "Message the worker", placeholder: "Tell the worker what to try", text: $note) {
-                    store.retry(id, note: note.isEmpty ? "your note" : note)
+                    let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !text.isEmpty { store.note(id, text) }
                     note = ""
                 }
             }
@@ -223,6 +234,46 @@ struct ReviewView: View {
     @State private var commenting: LineComment?
     @State private var commentDraft = ""
     @State private var confirmClose = false
+    @State private var showDescription = false
+
+    /// The description without its image lines (the screenshots show in Evidence) and HTML comments.
+    static func prose(_ md: String) -> String {
+        md.split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { l in
+                let t = l.trimmingCharacters(in: .whitespaces)
+                return !(t.hasPrefix("![") || t.hasPrefix("<img") || t.hasPrefix("<!--"))
+            }
+            .joined(separator: "\n")
+            .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    enum Segment { case text(String), photo(Evidence) }
+
+    /// The description split at its image lines; each image becomes the matching screenshot from the Mac.
+    static func segments(_ md: String, _ evidence: [Evidence]) -> [Segment] {
+        var out: [Segment] = []
+        var buf: [Substring] = []
+        func flush() {
+            let t = prose(buf.joined(separator: "\n"))
+            if !t.isEmpty { out.append(.text(t)) }
+            buf = []
+        }
+        for line in md.split(separator: "\n", omittingEmptySubsequences: false) {
+            let refs = line.matches(of: /(?:\]\(\s*<?|src=["'])([^)\s>"']+)/).map { String($0.1).split(separator: "/").last.map(String.init) ?? "" }
+            let shots = refs.compactMap { name in evidence.first { e in
+                if case .photo = e.kind { return e.caption == name } else { return false } } }
+            if shots.isEmpty { buf.append(line); continue }
+            flush()
+            out += shots.map(Segment.photo)
+        }
+        flush()
+        return out
+    }
+
+    private func checkColor(_ c: String?) -> Color {
+        switch c { case "failing": T.danger; case "pending": T.warning; default: T.success }
+    }
 
     var body: some View {
         if let pr = store.pr(number) {
@@ -235,27 +286,66 @@ struct ReviewView: View {
                     Text(pr.title).font(.sans(24, .bold, relativeTo: .title)).foregroundStyle(T.ink)
                     HStack(spacing: 6) {
                         Icon("git-branch", size: 14, color: T.ink3)
-                        Text("\(pr.branch) → main").font(.mono(12)).foregroundStyle(T.ink2)
+                        Text("\(pr.branch) → \(pr.base ?? "main")").font(.mono(12)).foregroundStyle(T.ink2)
                     }
                 }
 
-                SectionLabel(text: "Summary from the agent")
-                Card(padding: 16) {
-                    Text(pr.summary).font(.sans(15)).foregroundStyle(T.ink).lineSpacing(3)
+                if let body = pr.body, !Self.prose(body).isEmpty {
+                    // The description as it reads on GitHub, with its screenshots where the worker put them.
+                    SectionLabel(text: "Description")
+                    Card(padding: 16) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                ForEach(Array(Self.segments(body, pr.evidence).enumerated()), id: \.offset) { _, seg in
+                                    switch seg {
+                                    case .text(let t): Markdown(text: t, size: 15)
+                                    case .photo(let e): PhotoTile(evidence: e)
+                                    }
+                                }
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxHeight: showDescription ? nil : 460, alignment: .top)
+                            .clipped()
+                            .overlay(alignment: .bottom) {
+                                if !showDescription {
+                                    LinearGradient(colors: [T.card.opacity(0), T.card], startPoint: .top, endPoint: .bottom).frame(height: 70).allowsHitTesting(false)
+                                }
+                            }
+                            Button(showDescription ? "Show less" : "Show all") { withAnimation(.snappy) { showDescription.toggle() } }
+                                .font(.sans(14, .semibold)).foregroundStyle(T.accent).padding(.top, 10)
+                        }
+                    }
+                } else {
+                    SectionLabel(text: "Summary from the agent")
+                    Card(padding: 16) {
+                        Text(pr.summary.trimmingCharacters(in: .whitespacesAndNewlines)).font(.sans(15)).foregroundStyle(T.ink).lineSpacing(3)
+                    }
                 }
 
                 builtBy(pr)
 
-                EvidenceSection(pr: pr)
+                EvidenceSection(pr: pr, photosInline: pr.body.map { b in Self.segments(b, pr.evidence).contains { if case .photo = $0 { true } else { false } } } ?? false)
 
                 SectionLabel(text: "Checks")
                 Card {
-                    Row(icon: "shield-check", title: "Oasis check", detail: "Run on mac-mini, not by the worker") {
-                        Text(pr.oasisCheck).font(.mono(13, .medium)).foregroundStyle(T.success)
+                    // "Passed: <command>" from the Mac: the verdict on the right, the command under the title.
+                    let verdict = pr.oasisCheck.split(separator: ":", maxSplits: 1).first.map(String.init) ?? pr.oasisCheck
+                    let command = pr.oasisCheck.split(separator: ":", maxSplits: 1).dropFirst().first.map { $0.trimmingCharacters(in: .whitespaces) }
+                    Row(icon: "shield-check", title: "Oasis check", detail: command.map { String($0.prefix(90)) } ?? "Run on your Mac, not by the worker") {
+                        Text(command == nil ? pr.oasisCheck : verdict).font(.mono(13, .medium)).foregroundStyle(verdict.hasPrefix("Failed") ? T.danger : T.success)
                     }
-                    Hairline()
-                    Row(icon: "cloud-sync", title: "GitHub Actions") {
-                        Text(pr.actions).font(.mono(13, .medium)).foregroundStyle(T.success)
+                    if store.live == nil || pr.githubChecks != nil {
+                        Hairline()
+                        Row(icon: "cloud-sync", title: "GitHub checks") {
+                            Text(pr.githubChecks?.capitalized ?? pr.actions).font(.mono(13, .medium)).foregroundStyle(checkColor(pr.githubChecks))
+                        }
+                    }
+                    if let r = pr.review {
+                        Hairline()
+                        Row(icon: r == "approved" ? "check-circle" : "eye", title: "Review on GitHub") {
+                            Text(r.replacingOccurrences(of: "_", with: " ").capitalized).font(.mono(13, .medium))
+                                .foregroundStyle(r == "approved" ? T.success : r == "changes_requested" ? T.danger : T.ink2)
+                        }
                     }
                     if store.mergeConflict && pr.state == .open {
                         Hairline()
@@ -314,10 +404,13 @@ struct ReviewView: View {
                 .onAppear { if let first = pr.files.first { open.insert(first.path) } }
             }
             // Live mode asks the Mac for the diff lines; the reply arrives as a `pr_diff` state frame.
-            .task { store.live?.read("pr.diff", .obj(["pr": .num(number)]), machine: store.machine(of: pr.workspace)) }
-            .floatingHeader { BackButton() } center: { HeaderTitle(title: "PR #\(number)", subtitle: [store.workspace(pr.workspace)?.name, store.task(pr.taskID).flatMap(store.repoName)].compactMap { $0 }.joined(separator: " · ")) } trailing: {
+            .task {
+                store.live?.read("pr.diff", .obj(["pr": .num(number)]), machine: store.machine(of: pr.workspace))
+                store.live?.read("evidence.get", .obj(["pr": .num(number)]), machine: store.machine(of: pr.workspace))
+            }
+            .floatingHeader { BackButton() } center: { HeaderTitle(title: "PR \(pr.label)", subtitle: [store.workspace(pr.workspace)?.name, store.task(pr.taskID).flatMap(store.repoName)].compactMap { $0 }.joined(separator: " · ")) } trailing: {
                 CircleMenu(icon: "more-horiz", label: "PR actions", items: [
-                    MenuItem(title: "Open on GitHub", icon: "open-new-window") { UIApplication.shared.open(URL(string: "https://github.com")!) },
+                    MenuItem(title: "Open on GitHub", icon: "open-new-window") { UIApplication.shared.open(pr.url ?? URL(string: "https://github.com")!) },
                 ] + (pr.state == .open ? [MenuItem(title: "Close PR", icon: "xmark-circle", destructive: true) { if store.reachable("Close PR", on: store.machine(of: pr.workspace)) { confirmClose = true } }] : []))
             }
             .safeAreaInset(edge: .bottom) {
@@ -355,16 +448,16 @@ struct ReviewView: View {
                     .transition(.blurReplace)
                 }
             }
-            .confirmationDialog("Merge PR #\(number) into main?", isPresented: $confirmMerge, titleVisibility: .visible) {
+            .confirmationDialog("Merge PR \(store.prLabel(number)) into \(pr.base ?? "main")?", isPresented: $confirmMerge, titleVisibility: .visible) {
                 // The setting's method comes first; the others override it for this PR only.
                 ForEach([store.mergeMethod] + MergeMethod.allCases.filter { $0 != store.mergeMethod }, id: \.self) { m in
                     Button(m.action) { merge(m) }
                 }
             } message: { Text(mergeMessage(pr)) }
-            .confirmationDialog("Close PR #\(number) without merging?", isPresented: $confirmClose, titleVisibility: .visible) {
+            .confirmationDialog("Close PR \(store.prLabel(number)) without merging?", isPresented: $confirmClose, titleVisibility: .visible) {
                 Button("Close and delete branch", role: .destructive) { store.close(number, deleteBranch: true) }
                 Button("Close, keep branch") { store.close(number, deleteBranch: false) }
-            } message: { Text("Deleting the branch also removes the worker's worktree on mac-mini.") }
+            } message: { Text("Deleting the branch also removes the worker's worktree on \(store.machine(of: pr.workspace)).") }
             .sheet(item: $commenting) { c in
                 NoteSheet(title: "\(c.path.split(separator: "/").last.map(String.init) ?? c.path) · line \(c.line + 1)", placeholder: "Comment on this line", text: $commentDraft,
                           footnote: "Line comments collect on the PR. Request changes sends them to the worker together.", quote: c.code) {
@@ -372,9 +465,9 @@ struct ReviewView: View {
                 }
             }
             .alert("Merge blocked", isPresented: $conflict) {
-                Button("Ask the worker to rebase") { store.requestChanges(number, note: "Rebase on main and fix the conflict") }
+                Button("Ask the worker to rebase") { store.requestChanges(number, note: "Rebase on \(pr.base ?? "main") and fix the conflict") }
                 Button("Cancel", role: .cancel) { }
-            } message: { Text("This branch conflicts with main in sets/models.py.") }
+            } message: { Text("This branch conflicts with \(pr.base ?? "main").") }
         } else {
             EmptyState(icon: "git-pull-request", title: "Not found", detail: "This pull request was removed.")
                 .floatingHeader { BackButton() } center: { EmptyView() } trailing: { HeaderSpacer() }
@@ -387,7 +480,7 @@ struct ReviewView: View {
             SectionLabel(text: "Built by")
             Card {
                 Button { push(.task(t.id)) } label: {
-                    Row(icon: t.provider.icon, title: "Task \(t.id) worker", detail: "\(t.provider.title) · turn \(t.turn)") { Chevron() }
+                    Row(icon: t.provider.icon, title: "Task \(t.id) worker", detail: ["\(t.provider.title)", t.model.map { store.workerModelName(t.provider, $0) }, "turn \(t.turn)"].compactMap { $0 }.joined(separator: " · ")) { Chevron() }
                 }
                 .buttonStyle(.plain)
                 Hairline()

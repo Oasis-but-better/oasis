@@ -366,6 +366,18 @@ describe("commands", () => {
     expect(c.ofType("ack")).toHaveLength(2);
   });
 
+  it("repo reads reply under their entity keys", async () => {
+    await start({ reader: { read: async (cmd) => ({ cmd }) } });
+    const c = await hello(issueToken(store, "d"));
+    await c.waitType("snapshot");
+    c.send({ type: "command", id: "r1", cmd: "repo.overview", args: { workspace: "w", repo: "a/b" } });
+    c.send({ type: "command", id: "r2", cmd: "repo.prs", args: { workspace: "w", repo: "a/b", state: "merged", cursor: "20" } });
+    c.send({ type: "command", id: "r3", cmd: "pr.view", args: { workspace: "w", repo: "a/b", number: 8 } });
+    await c.waitType("state", 3);
+    const ids = c.ofType("state").map((x) => `${x.entity}:${x.id}`);
+    expect(ids).toEqual(expect.arrayContaining(["repo_overview:w|a/b", "repo_prs:w|a/b|merged|20", "gh_pr:w|a/b|8"]));
+  });
+
   it("read command without a reader acks ok:false", async () => {
     await start();
     const c = await hello(issueToken(store, "d"));
@@ -424,7 +436,7 @@ describe("attachment.upload", () => {
     c.bin(Buffer.from("too many bytes"));
     c.bin(new Uint8Array(0));
     await c.waitType("ack");
-    expect(c.ofType("ack")[0]).toMatchObject({ ok: false, error: "attachment too large" });
+    expect(c.ofType("ack")[0]).toMatchObject({ ok: false, error: "attachment too large (max 4 bytes)" });
   });
 
   it("refuses an id that already exists and keeps the first file", async () => {
@@ -450,7 +462,7 @@ describe("attachment.upload", () => {
     c.bin(Buffer.from("456"));
     c.bin(new Uint8Array(0));
     await c.waitType("ack");
-    expect(c.ofType("ack")[0]).toMatchObject({ ok: false, error: "attachment too large" });
+    expect(c.ofType("ack")[0]).toMatchObject({ ok: false, error: "attachment too large (max 4 bytes)" });
     expect(existsSync(join(dir, "attachments", "cap"))).toBe(false);
     expect(readdirSync(join(dir, "attachments"))).toEqual([]);
   });

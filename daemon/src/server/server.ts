@@ -16,9 +16,10 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
 import type { RawData } from "ws";
 import type {
-  AckFrame, ClientFrame, CommandName, HelloFrame, ServerFrame, StateFrame, TypedCommandFrame, UsageSummary,
+  AckFrame, ClientFrame, CommandName, HelloFrame, LeadCatalogProvider, ServerFrame, WorkerCliStatus, StateFrame, TypedCommandFrame, UsageSummary,
 } from "../contract/index.ts";
 import { parseClientFrame } from "../contract/index.ts";
+import { MAX_ATTACHMENT_BYTES } from "../agent/attachments.ts";
 import { systemClock } from "../core/clock.ts";
 import type { Bus, Clock, CommandContext, CommandHandler } from "../core/interfaces.ts";
 import type { Store } from "../store/index.ts";
@@ -26,7 +27,7 @@ import { consumePairCode, hashToken, issueToken, revokeDevice } from "./pairing.
 import { buildSnapshot } from "./snapshot.ts";
 import type { MachineInfo } from "./snapshot.ts";
 
-export const READ_COMMANDS = ["pr.diff", "task.transcript", "evidence.get"] as const;
+export const READ_COMMANDS = ["pr.diff", "repo.overview", "repo.prs", "pr.view", "task.transcript", "evidence.get"] as const;
 export type ReadCommandName = (typeof READ_COMMANDS)[number];
 
 /** Answers read commands. The returned value becomes the `state` frame's `value`. */
@@ -34,7 +35,21 @@ export interface ReadCommandReader {
   read(cmd: ReadCommandName, args: unknown): Promise<unknown>;
 }
 
-const READ_ENTITY = { "pr.diff": "pr_diff", "task.transcript": "transcript", "evidence.get": "evidence" } as const;
+const READ_ENTITY = {
+  "pr.diff": "pr_diff", "repo.overview": "repo_overview", "repo.prs": "repo_prs", "pr.view": "gh_pr", "task.transcript": "transcript", "evidence.get": "evidence",
+} as const;
+
+/** The `id` of a read's state frame: the entity's key, which the app files the reply under. */
+function readId(cmd: ReadCommandName, args: unknown): string {
+  const a = args as { pr?: number; task?: number; workspace?: string; repo?: string; state?: string; cursor?: string; number?: number };
+  switch (cmd) {
+    case "task.transcript": return String(a.task);
+    case "repo.overview": return `${a.workspace}|${a.repo}`;
+    case "repo.prs": return `${a.workspace}|${a.repo}|${a.state}|${a.cursor ?? "0"}`;
+    case "pr.view": return `${a.workspace}|${a.repo}|${a.number}`;
+    default: return String(a.pr);
+  }
+}
 
 /** One live dictation: PCM in, frames out through the `send` given at start. */
 export interface DictationHandle {
@@ -58,9 +73,13 @@ export interface ServerOptions {
   reader?: ReadCommandReader;
   /** Default `<store.dataDir>/attachments`. */
   attachmentsDir?: string;
-  /** Total bytes allowed per attachment. Default 100 MB. */
+  /** Total bytes allowed per attachment. Default 20 MB. */
   maxAttachmentBytes?: number;
   usage?: () => UsageSummary;
+  /** The lead's provider and model choices, for the snapshot. */
+  leadCatalog?: () => LeadCatalogProvider[];
+  /** Worker CLI statuses, for the snapshot. */
+  workerClis?: () => WorkerCliStatus[];
   /** Handles `dictation.start` / `dictation.stop` and the binary frames between them. */
   dictation?: DictationHost;
   /** Bad pairing attempts before a connection is closed. Default 3. */
@@ -74,6 +93,8 @@ export interface OasisServer {
   /** Close live connections that use this token hash. */
   dropToken(hash: string): void;
   readonly connectionCount: number;
+  /** True while a paired phone app has an open socket (the terminal UI does not count). */
+  readonly appConnected: boolean;
 }
 
 interface Upload {
@@ -97,13 +118,14 @@ interface Conn {
   dictation: { id: string; handle: DictationHandle } | null;
 }
 
+const limitText = (n: number): string => (n >= 1024 * 1024 ? `${Math.round(n / 1024 / 1024)} MB` : `${n} bytes`);
 const SAFE_ID = /^[A-Za-z0-9._-]{1,128}$/;
 
 export function createServer(opts: ServerOptions): OasisServer {
   const { store, bus } = opts;
   const clock = opts.clock ?? systemClock;
   const attachmentsDir = opts.attachmentsDir ?? join(store.dataDir, "attachments");
-  const maxAttachment = opts.maxAttachmentBytes ?? 100 * 1024 * 1024;
+  const maxAttachment = opts.maxAttachmentBytes ?? MAX_ATTACHMENT_BYTES;
   const maxBadPer = opts.maxBadCodesPerConnection ?? 3;
   const handlers = new Map<string, CommandHandler<CommandName, never>>();
   for (const h of opts.handlers ?? []) handlers.set(h.cmd, h);
@@ -119,14 +141,16 @@ export function createServer(opts: ServerOptions): OasisServer {
     send(c, { type: "error", code, ...(message ? { message } : {}) });
     if (close) c.ws.close(code === "unpaired" ? 4401 : 1008, code);
   };
-  const ctx = (): Omit<CommandContext, "tx"> => ({ store, clock, bus });
+  const ctx = (source?: string, device?: string): Omit<CommandContext, "tx"> => ({ store, clock, bus, ...(source ? { source } : {}), ...(device ? { device } : {}) });
+  /** The terminal UI pairs as device "terminal" (see tui/localPair.ts); every other device is the phone. */
+  const sourceOf = (c: Conn): string => (c.tokenHash && store.tokenDevice(c.tokenHash) === "terminal" ? "tui" : "ios");
 
   // ---- hello: snapshot, replay, then live (all synchronous, so no event slips between) ----
   function onHello(c: Conn, f: HelloFrame) {
     const hash = hashToken(f.token);
     if (!store.isTokenValid(hash)) return fail(c, "unpaired", undefined, true);
     c.tokenHash = hash;
-    send(c, buildSnapshot(store, opts.machine, opts.usage));
+    send(c, buildSnapshot(store, opts.machine, opts.usage, opts.leadCatalog, opts.workerClis));
     const sessions = new Set([...store.listSessions(), ...Object.keys(f.cursors)]);
     for (const session of sessions) {
       for (const event of store.readEvents(session as never, f.cursors[session] ?? 0)) send(c, { type: "event", event });
@@ -144,12 +168,12 @@ export function createServer(opts: ServerOptions): OasisServer {
   }
 
   // ---- commands ----
-  async function runCommand(f: TypedCommandFrame): Promise<AckFrame> {
+  async function runCommand(f: TypedCommandFrame, source?: string, device?: string): Promise<AckFrame> {
     const handler = handlers.get(f.cmd);
     if (!handler) return { type: "ack", id: f.id, ok: false, error: `unknown command: ${f.cmd}` };
     try {
-      const prepared = handler.prepare ? await handler.prepare(f.args as never, ctx()) : undefined;
-      const { result } = store.runCommand(f.id, (tx) => handler.apply(tx, f.args as never, prepared as never, ctx()));
+      const prepared = handler.prepare ? await handler.prepare(f.args as never, ctx(source, device)) : undefined;
+      const { result } = store.runCommand(f.id, (tx) => handler.apply(tx, f.args as never, prepared as never, ctx(source, device)));
       const plain = result !== null && typeof result === "object" && !Array.isArray(result);
       return { type: "ack", id: f.id, ok: true, ...(plain ? { result: result as Record<string, unknown> } : {}) };
     } catch (e) {
@@ -157,13 +181,13 @@ export function createServer(opts: ServerOptions): OasisServer {
     }
   }
 
-  function dispatch(f: TypedCommandFrame): Promise<AckFrame> {
+  function dispatch(f: TypedCommandFrame, source?: string, device?: string): Promise<AckFrame> {
     // A repeat id returns the first result and skips prepare and apply.
     // Repeats return ok:true only because failed commands are never recorded (store.runCommand rolls back on throw).
     if (store.getCommandResult(f.id).found) return Promise.resolve({ type: "ack", id: f.id, ok: true });
     const running = inflight.get(f.id);
     if (running) return running;
-    const p = runCommand(f).finally(() => inflight.delete(f.id));
+    const p = runCommand(f, source, device).finally(() => inflight.delete(f.id));
     inflight.set(f.id, p);
     return p;
   }
@@ -173,8 +197,7 @@ export function createServer(opts: ServerOptions): OasisServer {
     if (!opts.reader) return send(c, { type: "ack", id: f.id, ok: false, error: `no reader for ${cmd}` });
     try {
       const value = await opts.reader.read(cmd, f.args);
-      const a = f.args as { pr?: number; task?: number };
-      const id = String(cmd === "task.transcript" ? a.task : a.pr);
+      const id = readId(cmd, f.args);
       send(c, { type: "ack", id: f.id, ok: true });
       send(c, { type: "state", entity: READ_ENTITY[cmd], id, value } satisfies StateFrame);
     } catch (e) {
@@ -220,7 +243,7 @@ export function createServer(opts: ServerOptions): OasisServer {
     const u = c.upload;
     c.upload = null;
     if (!u || u.skip) return;
-    if (u.tooBig) return send(c, { type: "ack", id: u.cmdId, ok: false, error: "attachment too large" });
+    if (u.tooBig) return send(c, { type: "ack", id: u.cmdId, ok: false, error: `attachment too large (max ${limitText(maxAttachment)})` });
     try {
       if (u.fd !== null) closeSync(u.fd);
       u.fd = null;
@@ -313,7 +336,7 @@ export function createServer(opts: ServerOptions): OasisServer {
     if (f.cmd === "dictation.start") return void onDictationStart(c, f as Extract<TypedCommandFrame, { cmd: "dictation.start" }>);
     if (f.cmd === "dictation.stop") return void onDictationStop(c, f as Extract<TypedCommandFrame, { cmd: "dictation.stop" }>);
     if (f.cmd === "attachment.upload") return beginUpload(c, f as Extract<TypedCommandFrame, { cmd: "attachment.upload" }>);
-    void dispatch(f).then((ack) => send(c, ack));
+    void dispatch(f, sourceOf(c), c.tokenHash ?? undefined).then((ack) => send(c, ack));
   }
 
   function onConnection(ws: WebSocket) {
@@ -376,6 +399,10 @@ export function createServer(opts: ServerOptions): OasisServer {
     },
     get connectionCount() {
       return conns.size;
+    },
+    get appConnected() {
+      for (const c of conns) if (c.tokenHash && c.ws.readyState === WebSocket.OPEN && sourceOf(c) === "ios") return true;
+      return false;
     },
   };
 }

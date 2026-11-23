@@ -10,6 +10,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { PlanLimit, ToolKind, WorkerEvent } from "../contract/index.ts";
+import { modelArgs } from "./model.ts";
 import { StreamAdapter, type LaunchInput } from "./streamAdapter.ts";
 import type { AdapterDeps, Blocked, LineMapper, RunOutcome } from "./types.ts";
 import { AUTH_TEXT, BLOCKED_TEXT, LIMIT_TEXT, firstLine, packOutput, toolKind, type BlobWriter } from "./util.ts";
@@ -329,6 +330,7 @@ export class ClaudeAdapter extends StreamAdapter {
       "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "auto",
       "--setting-sources", "project", "--settings", settings,
     ];
+    args.push(...modelArgs("claude-code", i.spec.model));
     if (i.spec.contextLimit) args.push("--autocompact", String(Math.min(1_000_000, Math.max(100_000, Math.round(i.spec.contextLimit)))));
     if (i.resume) args.push("--resume", i.resume);
     args.push(i.prompt);

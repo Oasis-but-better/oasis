@@ -17,7 +17,7 @@ struct SearchSheet: View {
     private var workspaces: [Workspace] { store.activeWorkspaces.filter { matches($0.name, $0.repo) } }
     private var active: Set<String> { Set(store.activeWorkspaces.map(\.id)) }
     private var tasks: [WorkerTask] { store.tasks.filter { active.contains($0.workspace) && matches($0.title, $0.branch, "\($0.id)") } }
-    private var prs: [PullRequest] { store.prs.filter { active.contains($0.workspace) && matches($0.title, $0.branch, "#\($0.id)", "\($0.id)") } }
+    private var prs: [PullRequest] { store.prs.filter { active.contains($0.workspace) && matches($0.title, $0.branch, $0.label, "\($0.number ?? $0.id)") } }
 
     var body: some View {
         NavigationStack {
@@ -68,7 +68,7 @@ struct SearchSheet: View {
                     Card {
                         ForEach(Array(prs.enumerated()), id: \.element.id) { i, pr in
                             if i > 0 { Hairline() }
-                            result(icon: pr.state == .merged ? "git-merge" : "git-pull-request", title: pr.title, detail: "#\(pr.id) · \(pr.branch)") {
+                            result(icon: pr.state == .merged ? "git-merge" : "git-pull-request", title: pr.title, detail: "\(pr.label) · \(pr.branch)") {
                                 dismiss(); push(.pr(pr.id))
                             }
                         }

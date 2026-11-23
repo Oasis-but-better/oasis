@@ -2,14 +2,19 @@
 // reader for read commands. Plus the wrapper that puts every appended log line on the Bus.
 
 import type { LeadAgent } from "../agent/index.ts";
+import { decisionsFrom } from "../agent/decisions.ts";
+import { attachmentsDir, checkAttachments, saveForMessage } from "../agent/attachments.ts";
 import type {
-  ApiKeyStatus, CommandArgs, CommandName, LogEvent, Plan, PullRequest, Repo, Settings, Task, Workspace,
+  AgentLogEvent, ApiKeyStatus, CommandArgs, CommandName, LogEvent, Plan, PullRequest, Repo, Settings, Task, WorkerProvider, Workspace,
 } from "../contract/index.ts";
 import type { Bus, CommandContext, CommandHandler } from "../core/index.ts";
 import type { GitHub } from "../github/gh.ts";
+import type { RepoReader } from "../github/overview.ts";
 import { SETTINGS_ID } from "../github/handlers.ts";
 import type { ReadCommandName, ReadCommandReader } from "../server/index.ts";
 import type { Tx } from "../store/index.ts";
+import { pushStatus } from "../push/service.ts";
+import { checkModel } from "../workers/model.ts";
 import type { Store } from "../store/index.ts";
 import type { KeySource } from "./keys.ts";
 
@@ -121,12 +126,17 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
 
   const chatSend: CommandHandler<"chat.send", undefined> = {
     cmd: "chat.send",
-    apply(tx, args) {
-      liveWorkspace((i) => tx.get("workspaces", i), args.workspace);
-      if (args.text.trim() === "") throw new Error("message is empty");
+    apply(tx, args, _p, ctx) {
+      const ws = liveWorkspace((i) => tx.get("workspaces", i), args.workspace);
+      const files = args.attachments ?? [];
+      if (args.text.trim() === "" && files.length === 0) throw new Error("message is empty");
+      const dir = attachmentsDir(store.dataDir);
+      checkAttachments(dir, files);
+      // Save the copies a worker will need next to the workspace; the lead's request builder does the same if one is missing.
+      if (files.length) tx.afterCommit(() => { try { saveForMessage(dir, ws.folder, files); } catch { /* the request builder retries */ } });
       // The bus subscriber in `startDaemon` wakes the lead from this line.
       tx.appendEvent(`agent:${args.workspace}`, {
-        type: "user_message", source: "ios", text: args.text, ...(args.attachments?.length ? { attachments: args.attachments } : {}),
+        type: "user_message", source: ctx.source ?? "ios", text: args.text, ...(args.attachments?.length ? { attachments: args.attachments } : {}),
       });
       return { ok: true };
     },
@@ -152,7 +162,7 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
         }
       }
       tx.appendEvent(`agent:${args.workspace}`, {
-        type: "user_answer", ask: args.call, source: "ios",
+        type: "user_answer", ask: args.call, source: ctx.source ?? "ios",
         ...(args.answers ? { answers: args.answers } : {}), ...(args.skipped ? { skipped: true } : {}),
       });
       later(tx, () => deps.lead(args.workspace).resume(args.workspace, args.call, { text }));
@@ -166,13 +176,14 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
       const plan = tx.get<Plan>("plans", planKey(args.plan, args.version));
       if (!plan) throw new Error(`unknown plan: ${args.plan} v${args.version}`);
       if (plan.started) throw new Error(`plan ${args.plan} v${args.version} is already started`);
-      const next: Plan = { ...plan, started: true };
+      const model = checkModel(args.model);
+      const next: Plan = { ...plan, started: true, ...(model ? { worker_model: model } : {}) };
       tx.upsert("plans", planKey(plan.id, plan.version), next, plan.workspace);
-      tx.appendEvent(`agent:${plan.workspace}`, { type: "user_action", action: "start_plan", plan: plan.id, source: "ios" });
+      tx.appendEvent(`agent:${plan.workspace}`, { type: "user_action", action: "start_plan", plan: plan.id, source: ctx.source ?? "ios" });
       tx.afterCommit(() => ctx.bus.emit("state", { entity: "plan", id: planKey(plan.id, plan.version), value: next }));
       later(tx, () =>
         deps.lead(plan.workspace).resume(plan.workspace, plan.id, {
-          text: `The user started plan ${plan.id} version ${plan.version}. Start its tasks with oasis.start_task.`,
+          text: `The user started plan ${plan.id} version ${plan.version}.${model ? ` The user chose worker model ${model}: do not pass a model to oasis.start_worker.` : ""} Start its tasks with oasis.start_worker.`,
         }),
       );
       return { ok: true };
@@ -186,6 +197,21 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
       return (await deps.lead(args.workspace).compact(args.workspace)) !== undefined;
     },
     apply: (_tx, _args, compacted) => ({ compacted }),
+  };
+
+  /** Only the user changes a decision. Appends `decision_updated`; the earlier lines stay. */
+  const decisionUpdate: CommandHandler<"decision.update", undefined> = {
+    cmd: "decision.update",
+    apply(tx, args, _p, ctx) {
+      liveWorkspace((i) => tx.get("workspaces", i), args.workspace);
+      const session = `agent:${args.workspace}` as const;
+      const d = decisionsFrom(tx.readEvents(session) as AgentLogEvent[]).find((x) => x.id === args.id);
+      if (!d) throw new Error(`unknown decision: ${args.id}`);
+      const note = args.note?.trim();
+      if (d.status === args.status && !note) return { ok: true };
+      tx.appendEvent(session, { type: "decision_updated", id: args.id, status: args.status, ...(note ? { note } : {}), source: ctx.source ?? "ios" });
+      return { ok: true };
+    },
   };
 
   const settingsUpdate: CommandHandler<"settings.update", undefined> = {
@@ -208,9 +234,47 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
         else if (!Number.isInteger(n) || n < 1) throw new Error("context_limit must be a whole number of tokens, 1 or more");
         else next.context_limit = n;
       }
+      if (args.worker_models !== undefined) {
+        const models = { ...(cur.worker_models ?? {}) };
+        for (const [p, m] of Object.entries(args.worker_models) as [WorkerProvider, string | null][]) {
+          const id = m === null ? undefined : checkModel(m);
+          if (id) models[p] = id;
+          else delete models[p];
+        }
+        if (Object.keys(models).length) next.worker_models = models;
+        else delete next.worker_models;
+      }
+      for (const key of ["compact_prune_ratio", "compact_summary_ratio"] as const) {
+        const v = args[key];
+        if (v === undefined) continue;
+        if (!(v > 0 && v <= 1)) throw new Error(`${key} must be above 0 and at most 1`);
+        next[key] = v;
+      }
+      if (next.compact_prune_ratio !== undefined || next.compact_summary_ratio !== undefined) {
+        const prune = next.compact_prune_ratio ?? 0.5;
+        const summary = next.compact_summary_ratio ?? 0.8;
+        if (prune >= summary) throw new Error("compact_prune_ratio must be below compact_summary_ratio");
+      }
+      if (args.compact_keep_turns !== undefined) {
+        const n = args.compact_keep_turns;
+        if (!Number.isInteger(n) || n < 2 || n > 100) throw new Error("compact_keep_turns must be a whole number from 2 to 100");
+        next.compact_keep_turns = n;
+      }
+      if (args.compact_model !== undefined) {
+        const m = args.compact_model?.trim();
+        if (!m) delete next.compact_model;
+        else if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._:/-]+$/.test(m)) throw new Error("compact_model must look like provider/model");
+        else next.compact_model = m;
+      }
+      if (args.decisions_export !== undefined) next.decisions_export = args.decisions_export;
       if (args.worker_provider !== undefined) next.worker_provider = args.worker_provider;
       if (args.auto_rebase !== undefined) next.auto_rebase = args.auto_rebase;
       if (args.lead_can_merge !== undefined) next.lead_can_merge = args.lead_can_merge;
+      if (args.delete_branch !== undefined) next.delete_branch = args.delete_branch;
+      if (args.push_enabled !== undefined) {
+        next.push_enabled = args.push_enabled;
+        next.push = pushStatus(tx, args.push_enabled);
+      }
       if (args.max_workers !== undefined) {
         if (!Number.isInteger(args.max_workers) || args.max_workers < 1) throw new Error("max_workers must be a whole number of 1 or more");
         next.max_workers = args.max_workers;
@@ -261,7 +325,7 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
     },
   };
 
-  return asAny([chatSend, askAnswer, planStart, compact, settingsUpdate, apikeySet, apikeyRemove]);
+  return asAny([chatSend, askAnswer, planStart, compact, decisionUpdate, settingsUpdate, apikeySet, apikeyRemove]);
 }
 
 /** Commands with no implementation yet: they answer with a clear error instead of "unknown command". */
@@ -278,8 +342,8 @@ export function createUnimplemented(): AnyHandler[] {
 
 // ---- Read commands ----
 
-export function createReader(deps: { store: Store; gh: GitHub }): ReadCommandReader {
-  const { store, gh } = deps;
+export function createReader(deps: { store: Store; gh: GitHub; repos: RepoReader }): ReadCommandReader {
+  const { store, gh, repos } = deps;
   const pr = (id: number): PullRequest => {
     const p = store.get<PullRequest>("prs", String(id));
     if (!p) throw new Error(`unknown pr: ${id}`);
@@ -295,6 +359,9 @@ export function createReader(deps: { store: Store; gh: GitHub }): ReadCommandRea
           if (!repo) throw new Error(`pr ${p.id} has no repo`);
           return { pr: p.id, files: await gh.diffPr(repo.id, p.number ?? p.id) };
         }
+        case "repo.overview": return repos.overview(args as CommandArgs<"repo.overview">);
+        case "repo.prs": return repos.prs(args as CommandArgs<"repo.prs">);
+        case "pr.view": return repos.view(args as CommandArgs<"pr.view">);
         case "task.transcript": {
           const { task } = args as CommandArgs<"task.transcript">;
           if (!store.get<Task>("tasks", String(task))) throw new Error(`unknown task: ${task}`);
@@ -303,10 +370,17 @@ export function createReader(deps: { store: Store; gh: GitHub }): ReadCommandRea
         case "evidence.get": {
           const a = args as CommandArgs<"evidence.get">;
           const p = pr(a.pr);
-          const items = store
-            .readEvents(`worker:${p.task}`)
-            .filter((e) => e.type === "check" || e.type === "evidence")
-            .map((e) => ({ ...e, id: String(e.seq) }));
+          const log = store.readEvents(`worker:${p.task}`);
+          // Only the latest description's screenshots: a rewritten description replaces its images.
+          const ev = log.filter((e) => e.type === "evidence");
+          const batch = (ev[ev.length - 1] as { batch?: string } | undefined)?.batch;
+          const items = log
+            .filter((e) => e.type === "check" || (e.type === "evidence" && (e as { batch?: string }).batch === batch))
+            .map((e) => {
+              const file = (e as { file?: string }).file;
+              const data = e.type === "evidence" && file ? store.getBlob(file)?.toString("base64") : undefined;
+              return { ...e, id: String(e.seq), ...(data ? { data, mime: "image/jpeg" } : {}) };
+            });
           return { pr: p.id, items: a.item ? items.filter((i) => i.id === a.item) : items };
         }
       }

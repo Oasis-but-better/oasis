@@ -109,12 +109,27 @@ describe("chat view", () => {
     applyFrame(s, { type: "state", entity: "task", id: "7", value: { id: 7, workspace: "pebble", title: "W", branch: "b", check_command: "", status: { kind: "waiting", command: "rm x" }, turn: 1, criteria: [], provider: "antigravity" } });
     applyFrame(s, ev(2, S, { type: "tool_call", call: "a", tool: "oasis.request_approval", input: { id: "ap1", task: 7, command: "rm x" } }));
     expect(chatView(s, "pebble").card).toMatchObject({ kind: "approval", task: 7, open: true });
+    applyFrame(s, ev(1, "worker:7", { type: "approval_needed", call: "call_42", command: "rm x" }));
+    expect(chatView(s, "pebble").card).toMatchObject({ kind: "approval", call: "ap1", workerCall: "call_42" });
     applyFrame(s, { type: "state", entity: "task", id: "7", value: { id: 7, workspace: "pebble", title: "W", branch: "b", check_command: "", status: { kind: "running", phase: "build" }, turn: 1, criteria: [], provider: "antigravity" } });
     expect(chatView(s, "pebble").card).toBeUndefined();
     expect(chatView(s, "pebble").workers[0]!.status).toEqual({ kind: "running", phase: "build" });
 
     applyFrame(s, ev(3, S, { type: "tool_call", call: "m", tool: "oasis.propose_memory", input: { id: "mem1", note: "use pnpm", reason: "r" } }));
     expect(chatView(s, "pebble").card).toMatchObject({ kind: "memory", note: "use pnpm" });
+  });
+
+  it("each plan row keeps its own version; only the latest is open", () => {
+    const s = emptyState();
+    const t1 = [{ title: "One", repo: "o/r", criteria: ["a"] }];
+    const t2 = [{ title: "Two", repo: "o/r", criteria: ["b"] }];
+    applyFrame(s, ev(1, S, { type: "tool_call", call: "p1", tool: "oasis.propose_plan", input: { id: "pl", tasks: t1 } }));
+    applyFrame(s, ev(2, S, { type: "tool_call", call: "p2", tool: "oasis.propose_plan", input: { id: "pl", tasks: t2 } }));
+    applyFrame(s, { type: "state", entity: "plan", id: "pl:1", value: { id: "pl", workspace: "pebble", version: 1, started: false, tasks: t1 } });
+    applyFrame(s, { type: "state", entity: "plan", id: "pl:2", value: { id: "pl", workspace: "pebble", version: 2, started: false, tasks: t2 } });
+    const plans = chatView(s, "pebble").rows.filter((r) => r.kind === "plan");
+    expect(plans.map((r) => [r.kind === "plan" && r.version, r.kind === "plan" && r.open])).toEqual([[1, false], [2, true]]);
+    expect(chatView(s, "pebble").card).toMatchObject({ kind: "plan", version: 2 });
   });
 
   it("builds ask.answer args from picks and typed text", () => {

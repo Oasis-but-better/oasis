@@ -1,5 +1,5 @@
 // Antigravity adapter over ACP (`agy acp`, JSON-RPC lines on stdio; recorded 2026-11-21, agy 1.5.14).
-// Flow: initialize, session/new {cwd}, session/set_mode {modeId:"auto"}, then session/prompt.
+// Flow: initialize, session/new {cwd}, session/set_mode {modeId:"auto"}, session/set_model {modelId} (only when a model is chosen), then session/prompt.
 // A new message is another session/prompt on the same session; after a restart, session/load.
 //
 // Settled while building:
@@ -12,6 +12,7 @@ import { join } from "node:path";
 import type { PlanLimit, ToolKind, WorkerEvent } from "../contract/index.ts";
 import type { WorkerStartSpec } from "../core/index.ts";
 import { Channel } from "./channel.ts";
+import { commonGitDir } from "./claude.ts";
 import { runToEnd, type Proc } from "./process.ts";
 import type { AdapterDeps, Blocked, RunOutcome, WorkerRunAdapter } from "./types.ts";
 import { AUTH_TEXT, BLOCKED_TEXT, LIMIT_TEXT, RawLog, firstLine, packOutput, toolKind, type BlobWriter } from "./util.ts";
@@ -131,7 +132,7 @@ export class AcpMapper {
     } else if (ok) this.tail = null;
     out.push({
       type: "tool_result", ok,
-      summary: firstLine(text) || (ok ? "ok" : "failed"),
+      summary: agyResultSummary(text) || (ok ? "ok" : "failed"),
       ...packOutput(text, this.opts.putBlob),
       call: id,
     });
@@ -269,6 +270,8 @@ interface AgyTask {
   pending: Map<number, Pending>;
   session?: string;
   ready?: Promise<void>;
+  /** The model last set on the live ACP session (`undefined` = the CLI's own). */
+  appliedModel?: string;
   alive: boolean;
   runs: number;
   stopped: boolean;
@@ -296,6 +299,13 @@ export class AntigravityAdapter implements WorkerRunAdapter {
     const t: AgyTask = { spec, nextId: 0, pending: new Map(), alive: false, runs: 0, stopped: false };
     this.tasks.set(spec.task, t);
     this.prompt(t, spec.brief);
+  }
+
+  setModel(task: number, model: string | undefined): void {
+    const t = this.tasks.get(task);
+    if (!t) return;
+    const { model: _old, ...rest } = t.spec;
+    t.spec = model ? { ...rest, model } : rest;
   }
 
   async send(task: number, message: string): Promise<void> {
@@ -364,7 +374,7 @@ export class AntigravityAdapter implements WorkerRunAdapter {
 
   private spawn(t: AgyTask): void {
     const proc = this.deps.run({
-      cmd: this.bin(), args: [...(this.deps.prefixArgs ?? []), "acp"], cwd: t.spec.cwd, env: t.spec.env, stdin: "pipe",
+      cmd: this.bin(), args: [...(this.deps.prefixArgs ?? []), "acp", ...agyAddDirs(t.spec.cwd)], cwd: t.spec.cwd, env: t.spec.env, stdin: "pipe",
     });
     t.proc = proc;
     t.alive = true;
@@ -409,14 +419,27 @@ export class AntigravityAdapter implements WorkerRunAdapter {
   }
 
   private async ensureSession(t: AgyTask): Promise<string> {
-    if (t.alive && t.session) return t.session;
+    if (t.alive && t.session) {
+      await this.applyModel(t, t.session);
+      return t.session;
+    }
     this.spawn(t);
+    t.appliedModel = undefined;
     await this.call(t, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "oasis", version: "0" } });
     const cwd = t.spec.cwd;
     if (t.session) await this.call(t, "session/load", { sessionId: t.session, cwd, mcpServers: [] });
     else t.session = str((await this.call(t, "session/new", { cwd, mcpServers: [] })).sessionId);
     await this.call(t, "session/set_mode", { sessionId: t.session, modeId: "auto" });
+    await this.applyModel(t, t.session);
     return t.session;
+  }
+
+  /** The model is an ACP `session/set_model {sessionId, modelId}` (ids from `session/new`'s `models.availableModels`, as `agy models` lists). No model set = the CLI's default. */
+  private async applyModel(t: AgyTask, sessionId: string): Promise<void> {
+    const want = t.spec.model;
+    if (want === t.appliedModel || !want) return;
+    await this.call(t, "session/set_model", { sessionId, modelId: want });
+    t.appliedModel = want;
   }
 
   private prompt(t: AgyTask, text: string): void {
@@ -440,4 +463,25 @@ export class AntigravityAdapter implements WorkerRunAdapter {
       return { ...mapper.outcome(), stopped: t.stopped };
     })();
   }
+}
+
+/**
+ * A linked worktree keeps its git data in the main repo's `.git`, outside the cwd. Antigravity's sandbox
+ * then fails every git command ("not a git repository"). `--add-dir` puts that dir in the workspace.
+ */
+export function agyAddDirs(worktree: string): string[] {
+  const gitDir = commonGitDir(worktree);
+  return gitDir && gitDir !== join(worktree, ".git") ? ["--add-dir", gitDir] : [];
+}
+
+/**
+ * Antigravity's run_command output starts with "Created At / Completed At / Command exited with code N"
+ * and a sandbox note before "Command output:". The summary shows the exit code and the first output line.
+ */
+export function agyResultSummary(text: string): string {
+  if (!/^Created At:/.test(text)) return firstLine(text);
+  const code = /Command exited with code (\d+)/.exec(text)?.[1];
+  const i = text.indexOf("Command output:");
+  const out = i >= 0 ? firstLine(text.slice(i + "Command output:".length)) : "";
+  return [code !== undefined && code !== "0" ? `exit ${code}` : "", out].filter(Boolean).join(" · ");
 }

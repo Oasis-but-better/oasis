@@ -5,6 +5,7 @@
 import type { CommandArgs, CommandName, LineComment, PullRequest } from "../contract/index.ts";
 import type { CommandHandler } from "../core/index.ts";
 import type { WorkerManager } from "./manager.ts";
+import { checkModel } from "./model.ts";
 import { truncate } from "./util.ts";
 
 export function formatChangeRequest(note: string, comments: readonly LineComment[] = []): string {
@@ -19,14 +20,19 @@ interface Ran {
   output: string;
 }
 
-export function createWorkerHandlers(deps: { manager: WorkerManager }): CommandHandler<CommandName, never>[] {
+export function createWorkerHandlers(deps: {
+  manager: WorkerManager;
+  /** After an approval is answered: lets the lead close its paused `request_approval` card. */
+  onApprovalAnswered?: (task: number, text: string, ok: boolean) => void;
+}): CommandHandler<CommandName, never>[] {
   const m = deps.manager;
 
-  const allow: CommandHandler<"approval.allow", Ran> = {
+  const allow: CommandHandler<"approval.allow", Ran & { call: string }> = {
     cmd: "approval.allow",
     async prepare(args: CommandArgs<"approval.allow">) {
-      const command = m.approvalCommand(args.task, args.call);
-      return { command, ...(await m.runAllowed(args.task, command, args.call)) };
+      const call = m.resolveApproval(args.task, args.call);
+      const command = m.approvalCommand(args.task, call);
+      return { call, command, ...(await m.runAllowed(args.task, command, call)) };
     },
     apply(tx, args, ran) {
       const out = truncate(ran.output, 6000);
@@ -34,12 +40,13 @@ export function createWorkerHandlers(deps: { manager: WorkerManager }): CommandH
       m.answerApproval(
         tx, args.task,
         [
-          { type: "tool_call", kind: "bash", target: ran.command, vendor_tool: "oasis.allow_once", call: args.call },
-          { type: "tool_result", ok: ran.code === 0, summary: `exit ${ran.code ?? "?"} (allowed once)`, ...(out ? { output: out } : {}), call: args.call },
+          { type: "tool_call", kind: "bash", target: ran.command, vendor_tool: "oasis.allow_once", call: ran.call },
+          { type: "tool_result", ok: ran.code === 0, summary: `exit ${ran.code ?? "?"} (allowed once)`, ...(out ? { output: out } : {}), call: ran.call },
           { type: "message", role: "user", text },
         ],
         text,
       );
+      tx.afterCommit(() => deps.onApprovalAnswered?.(args.task, `The user allowed it once. Exit code ${ran.code ?? "?"}. The worker continues.`, true));
       return { ok: ran.code === 0, code: ran.code };
     },
   };
@@ -47,13 +54,14 @@ export function createWorkerHandlers(deps: { manager: WorkerManager }): CommandH
   const deny: CommandHandler<"approval.deny", string> = {
     cmd: "approval.deny",
     async prepare(args: CommandArgs<"approval.deny">) {
-      return m.approvalCommand(args.task, args.call);
+      return m.approvalCommand(args.task, m.resolveApproval(args.task, args.call));
     },
     apply(tx, args, command) {
       const text = args.note?.trim()
         ? args.note.trim()
         : `The user denied this command: ${command}. Find another way, or stop and say what you could not do.`;
       m.answerApproval(tx, args.task, [{ type: "message", role: "user", text }], text);
+      tx.afterCommit(() => deps.onApprovalAnswered?.(args.task, `The user denied it.${args.note?.trim() ? ` Their note: ${args.note.trim()}` : ""}`, false));
       return { ok: true };
     },
   };
@@ -70,8 +78,9 @@ export function createWorkerHandlers(deps: { manager: WorkerManager }): CommandH
   const retry: CommandHandler<"task.retry", undefined> = {
     cmd: "task.retry",
     apply(tx, args) {
+      if (args.model !== undefined) checkModel(args.model); // refuse a bad id before anything is written
       if (args.note) tx.appendEvent(`worker:${args.task}`, { type: "message", role: "user", text: args.note });
-      tx.afterCommit(() => m.retry(args.task, args.note));
+      tx.afterCommit(() => m.retry(args.task, args.note, args.model));
       return { ok: true };
     },
   };

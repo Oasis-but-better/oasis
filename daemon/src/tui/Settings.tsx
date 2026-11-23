@@ -1,5 +1,7 @@
-// Settings: lead, keys and sign-ins (status only), worker CLI, max workers, pushback, auto-rebase, devices, autostart, update.
+// Settings: lead, keys and sign-ins (status only), worker CLI, max workers, pushback, auto-rebase, push notifications, devices, autostart, update.
 
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { Box, Text } from "ink";
 import { Fragment, useEffect, useState, type ReactElement } from "react";
 import { restartDaemon, daemonRunning } from "../cli/daemonctl.ts";
@@ -25,7 +27,7 @@ const WORKERS: { id: WorkerProvider; label: string }[] = [
 ];
 const PUSHBACK: Pushback[] = ["gentle", "balanced", "firm"];
 
-type Page = "menu" | "lead" | "keys" | "worker" | "max" | "pushback" | "devices" | "autostart" | "update";
+type Page = "menu" | "lead" | "keys" | "worker" | "max" | "pushback" | "push" | "devices" | "autostart" | "update";
 
 export function Settings({ client, onBack }: { client: DaemonClient; onBack: () => void }) {
   const svc = useServices();
@@ -49,6 +51,7 @@ export function Settings({ client, onBack }: { client: DaemonClient; onBack: () 
         { id: "max" as const, label: "Max workers", value: String(s.max_workers ?? 3) },
         { id: "pushback" as const, label: "Pushback", value: s.pushback ?? "balanced" },
         { id: "rebase" as const, label: "Auto-rebase", value: s.auto_rebase === false ? "off" : "on" },
+        { id: "push" as const, label: "Push notifications", value: pushLabel(s.push) },
         { id: "devices" as const, label: "Devices", value: "" },
         { id: "autostart" as const, label: "Autostart", value: autostartEnabled(svc.ctx) ? "on" : "off" },
         { id: "update" as const, label: "Update Oasis", value: "" },
@@ -59,7 +62,7 @@ export function Settings({ client, onBack }: { client: DaemonClient; onBack: () 
           <Title>Settings</Title>
           <Pick
             items={items}
-            height={10}
+            height={11}
             render={(i, sel) => <Text bold={sel}>{i.label.padEnd(20)}<Text dimColor>{i.value}</Text></Text>}
             onSelect={(i) => {
               setMsg(undefined);
@@ -100,6 +103,8 @@ export function Settings({ client, onBack }: { client: DaemonClient; onBack: () 
           <Pick items={PUSHBACK} render={(p) => <Text>{p}{p === s.pushback ? " (current)" : ""}</Text>} onSelect={(p) => void set({ pushback: p }, `pushback: ${p}`)} onCancel={back} />
         </Box>
       );
+    case "push":
+      return <Push client={client} onBack={back} />;
     case "devices":
       return <Devices onBack={back} />;
     case "autostart":
@@ -204,6 +209,82 @@ function Keys({ client, onBack }: { client: DaemonClient; onBack: () => void }) 
         items={items}
         render={(r, sel) => (r === "add" ? <Text bold={sel}>+ Add a key or sign-in</Text> : <Text bold={sel}>{r.id.padEnd(28)}<Text color="green">{r.kind === "key" ? "key set" : "signed in"}</Text></Text>)}
         onSelect={(r) => (r === "add" ? setMode({ m: "add" }) : setMode({ m: "act", row: r }))}
+        onCancel={onBack}
+      />
+      {msg ? <Note ok={msg.ok}>{msg.text}</Note> : null}
+    </Box>
+  );
+}
+
+const pushLabel = (p: { configured: boolean; enabled: boolean } | undefined): string => (!p?.configured ? "no APNs key" : p.enabled ? "on" : "off");
+
+/** A path typed or dragged into the terminal: quotes, `\ ` escapes and `~` removed. */
+const cleanPath = (v: string): string => v.trim().replace(/^['"]|['"]$/g, "").replace(/\\(.)/g, "$1").replace(/^~(?=\/|$)/, homedir());
+
+type PushStep = { m: "menu" } | { m: "file" } | { m: "key_id"; key: string } | { m: "team"; key: string; key_id: string } | { m: "bundle"; key: string; key_id: string; team_id: string };
+
+function Push({ client, onBack }: { client: DaemonClient; onBack: () => void }) {
+  const [step, setStep] = useState<PushStep>({ m: "menu" });
+  const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
+  const p = client.state.settings.push;
+  const run = async (cmd: "settings.update" | "push.configure", args: never, done: string) => {
+    const a = await client.command(cmd as "push.configure", args);
+    setMsg({ ok: a.ok, text: a.ok ? done : a.error ?? "failed" });
+    setStep({ m: "menu" });
+  };
+  if (step.m === "file") {
+    return (
+      <Box key="file" flexDirection="column">
+        <TextField
+          label="Path to the APNs .p8 key file:"
+          onCancel={() => setStep({ m: "menu" })}
+          onSubmit={(v) => {
+            if (v.trim() === "") return setStep({ m: "menu" });
+            try {
+              setStep({ m: "key_id", key: readFileSync(cleanPath(v), "utf8") });
+            } catch {
+              setMsg({ ok: false, text: "Could not read that file." });
+              setStep({ m: "menu" });
+            }
+          }}
+        />
+        <Hint>The key goes to the Keychain. Drag the file into this window to paste its path.</Hint>
+      </Box>
+    );
+  }
+  if (step.m === "key_id") return <TextField key="kid" label="Key ID (10 characters, in the key's name AuthKey_XXXXXXXXXX.p8):" onCancel={() => setStep({ m: "menu" })} onSubmit={(v) => setStep({ m: "team", key: step.key, key_id: v.trim() })} />;
+  if (step.m === "team") return <TextField key="team" label="Team ID (10 characters, in your Apple developer account):" onCancel={() => setStep({ m: "menu" })} onSubmit={(v) => setStep({ m: "bundle", key: step.key, key_id: step.key_id, team_id: v.trim() })} />;
+  if (step.m === "bundle") {
+    return (
+      <TextField
+        key="bundle"
+        label="App bundle id:"
+        initial="dev.oasis.stub"
+        onCancel={() => setStep({ m: "menu" })}
+        onSubmit={(v) => void run("push.configure", { key: step.key, key_id: step.key_id, team_id: step.team_id, bundle_id: v.trim() || "dev.oasis.stub" } as never, "APNs key stored")}
+      />
+    );
+  }
+  const items = [
+    { id: "setup", label: p?.configured ? "Replace the APNs key and ids" : "Set up the APNs key" },
+    ...(p?.configured ? [{ id: "toggle", label: p.enabled ? "Turn push off" : "Turn push on" }, { id: "sandbox", label: p.sandbox ? "Use production APNs (App Store and TestFlight builds)" : "Use sandbox APNs (Xcode builds)" }, { id: "remove", label: "Remove the key" }] : []),
+    { id: "back", label: "Back" },
+  ];
+  return (
+    <Box flexDirection="column">
+      <Title>Push notifications: {pushLabel(p)}</Title>
+      <Text dimColor>Needs a paid Apple developer account: a .p8 key from Certificates, Identifiers & Profiles, Keys. A value is never shown.</Text>
+      <Pick
+        items={items}
+        render={(i) => <Text>{i.label}</Text>}
+        onSelect={(i) => {
+          setMsg(undefined);
+          if (i.id === "back") return onBack();
+          if (i.id === "setup") return setStep({ m: "file" });
+          if (i.id === "toggle") return void run("settings.update", { push_enabled: !p?.enabled } as never, p?.enabled ? "push is off" : "push is on");
+          if (i.id === "sandbox") return void run("push.configure", { sandbox: !p?.sandbox } as never, "APNs environment changed");
+          return void run("push.configure", { remove: true } as never, "APNs key removed");
+        }}
         onCancel={onBack}
       />
       {msg ? <Note ok={msg.ok}>{msg.text}</Note> : null}

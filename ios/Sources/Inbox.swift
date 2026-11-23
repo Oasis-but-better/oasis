@@ -62,6 +62,7 @@ struct InboxView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(T.canvas)
+        .refreshable { await store.refreshLive() }
         .animation(.snappy, value: items.map(\.id))
         .floatingHeader {
             MenuButton()
@@ -89,7 +90,7 @@ struct InboxView: View {
         case .stuck:
             if case .task(let id) = item.route {
                 quick {
-                    Button("Retry with hint") { store.retry(id, note: "Use the set-logged signal") }.buttonStyle(.oasis(.primary, compact: true)).needsMac("Retry")
+                    Button("Retry") { store.retry(id) }.buttonStyle(.oasis(.primary, compact: true)).needsMac("Retry")
                     Button("Stop") { store.stop(id) }.buttonStyle(.oasis(.secondary, compact: true)).needsMac("Stop")
                 }
             }

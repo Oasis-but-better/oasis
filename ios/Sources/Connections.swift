@@ -22,7 +22,7 @@ extension Connection {
     /// What the row says under the title: the account when connected, the vendor otherwise.
     @MainActor func detail(_ store: AppStore) -> String {
         switch self {
-        case .agent(let p): store.isConnected(p) ? "\(p.vendor) · \(p.plan)" : p.vendor
+        case .agent(let p): store.planLabel(p).map { "\(p.vendor) · \($0)" } ?? p.vendor
         case .github: store.githubConnected ? "@\(store.github) · 14 repos" : "Pull requests and checks"
         case .tailscale: store.tailscaleConnected ? "you.ts.net" : "Reach the Mac from anywhere"
         }
@@ -84,7 +84,7 @@ struct ConnectionView: View {
             } else {
                 VStack(spacing: 10) {
                     Button("Connect") { connect() }.buttonStyle(.primary).needsMac("Connect")
-                    Text(hint).font(.sans(13)).foregroundStyle(T.ink2).multilineTextAlignment(.center)
+                    Text(liveHint ?? hint).font(.sans(13)).foregroundStyle(T.ink2).multilineTextAlignment(.center)
                 }
             }
         }
@@ -98,9 +98,9 @@ struct ConnectionView: View {
     @ViewBuilder private func details(_ on: Bool) -> some View {
         switch connection {
         case .agent(let p):
-            Row(icon: nil, title: "Plan") { value(on ? p.plan : "—") }
+            Row(icon: nil, title: "Account") { value(store.planLabel(p) ?? "—") }
             Hairline(inset: 16)
-            Row(icon: nil, title: "Version") { value(p.version) }
+            Row(icon: nil, title: "Version") { value(store.versionLabel(p) ?? "Not installed") }
             Hairline(inset: 16)
             Row(icon: nil, title: "Used by") { value(usedBy(p)) }
         case .github:
@@ -124,6 +124,12 @@ struct ConnectionView: View {
     private func usedBy(_ p: Provider) -> String {
         let roles = [store.workerProvider == p ? "Workers" : nil].compactMap { $0 }
         return roles.isEmpty ? "Nothing yet" : roles.joined(separator: ", ")
+    }
+
+    /// The CLI's own sign-in hint when the Mac reports one.
+    private var liveHint: String? {
+        guard store.mode == .live, case .agent(let p) = connection else { return nil }
+        return store.workerClis[p]?.hint
     }
 
     private var hint: String {

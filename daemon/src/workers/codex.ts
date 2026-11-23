@@ -12,6 +12,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PlanLimit, ToolKind, WorkerEvent } from "../contract/index.ts";
+import { modelArgs } from "./model.ts";
 import { StreamAdapter, type LaunchInput } from "./streamAdapter.ts";
 import type { AdapterDeps, Blocked, LineMapper, RunOutcome } from "./types.ts";
 import { AUTH_TEXT, BLOCKED_TEXT, LIMIT_TEXT, firstLine, packOutput, toolKind, type BlobWriter } from "./util.ts";
@@ -282,7 +283,7 @@ export class CodexAdapter extends StreamAdapter {
   }
 
   protected buildArgs(i: LaunchInput): string[] {
-    const cfg: string[] = [];
+    const cfg: string[] = modelArgs("codex", i.spec.model);
     if (i.spec.contextLimit) cfg.push("-c", `model_auto_compact_token_limit=${Math.round(i.spec.contextLimit)}`);
     if (i.resume) {
       return ["exec", "resume", "--json", "-c", 'sandbox_mode="workspace-write"', ...cfg, i.resume, i.prompt];

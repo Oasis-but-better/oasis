@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PullRequest, Task, Workspace } from "../contract/index.ts";
@@ -99,6 +100,42 @@ describe("pr.merge", () => {
     expect(ev).toMatchObject({ type: "user_action", action: "merge_pr", pr: 1, source: "ios", repo: "you/pebble-api" });
     expect("method" in ev).toBe(false);
     expect(h.states.map((s) => s.entity)).toEqual(["pr", "task"]);
+  });
+
+  it("a local reviewed branch (no PR number) merges into the local default branch without gh; close skips gh", async () => {
+    const pr = addTask(1, "one.txt", "1");
+    h.store.upsert("prs", "1", { ...pr, number: undefined }, "pebble");
+    const pr2 = addTask(2, "two.txt", "2");
+    h.store.upsert("prs", "2", { ...pr2, number: undefined }, "pebble");
+    gh.calls.length = 0;
+    expect(((await run("pr.merge", { pr: 1 })) as { method: string }).method).toBe("squash");
+    expect(sh(repoPath, "log", "-1", "--format=%s", "main")).toBe("Task 1");
+    expect(existsSync(join(repoPath, "one.txt"))).toBe(true);
+    await run("pr.close", { pr: 2 });
+    expect(h.store.get<PullRequest>("prs", "2")!.state).toBe("closed");
+    expect(gh.calls.filter((c) => c.startsWith("pr ") || c.startsWith("repo "))).toEqual([]);
+  });
+
+  it("removes the worktree and branch after a merge unless delete_branch is off; close removes them only when asked", async () => {
+    addTask(1, "one.txt", "1");
+    const tree1 = join(base, "pebble", ".worktrees", "task-1");
+    const res = (await run("pr.merge", { pr: 1 })) as { kept?: string[] };
+    expect(existsSync(tree1)).toBe(false);
+    expect(sh(repoPath, "branch", "--list", "task/1-x")).toBe("");
+    expect(gh.calls).toContain("api -X DELETE repos/you/pebble-api/git/refs/heads/task/1-x");
+    expect(res.kept?.filter((k) => k !== "GitHub branch")).toEqual([]);
+
+    h.store.upsert("settings", SETTINGS_ID, { delete_branch: false });
+    addTask(2, "two.txt", "2");
+    await run("pr.merge", { pr: 2 });
+    expect(existsSync(join(base, "pebble", ".worktrees", "task-2"))).toBe(true);
+
+    addTask(3, "three.txt", "3");
+    await run("pr.close", { pr: 3 });
+    expect(existsSync(join(base, "pebble", ".worktrees", "task-3"))).toBe(true);
+    addTask(4, "four.txt", "4");
+    await run("pr.close", { pr: 4, delete_branch: true });
+    expect(existsSync(join(base, "pebble", ".worktrees", "task-4"))).toBe(false);
   });
 
   it("an explicit method wins and is logged", async () => {

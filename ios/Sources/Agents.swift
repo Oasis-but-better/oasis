@@ -10,6 +10,8 @@ struct LeadModelInfo: Hashable {
     let id: String
     /// Full context window in tokens, from pi-ai's catalog.
     let window: Int
+    /// The catalog's display name ("Claude Opus 5.5"); nil shows the id.
+    var name: String? = nil
 }
 
 /// A provider the lead can run on. `api` providers bill by the token and need a key on the Mac;
@@ -21,10 +23,22 @@ struct LeadProvider: Hashable, Identifiable {
     /// True when the provider has a balance API the daemon can read.
     let hasBalance: Bool
     let models: [LeadModelInfo]
+    /// From the daemon's catalog: a key or sign-in is stored on the Mac. Nil in demo mode.
+    var ready: Bool? = nil
 
-    var icon: String { billing == .api ? "key" : "sparks" }
+    /// The provider's own logo when the app has one, else a generic glyph for how it bills.
+    var icon: String {
+        switch id {
+        case "anthropic": "claude"
+        case "openai-codex": "codex"
+        default: billing == .api ? "key" : "sparks"
+        }
+    }
 
-    static let all: [LeadProvider] = [
+    /// The catalog the app shows: the daemon's `lead_catalog` once it arrives (`AppStore.leadCatalog` sets it), else the demo list.
+    nonisolated(unsafe) static var all: [LeadProvider] = demo
+
+    static let demo: [LeadProvider] = [
         LeadProvider(id: "deepseek", title: "DeepSeek API", billing: .api, hasBalance: true,
                      models: [LeadModelInfo(id: "deepseek-flash", window: 1_000_000), LeadModelInfo(id: "deepseek-pro", window: 1_000_000)]),
         LeadProvider(id: "anthropic", title: "Anthropic API", billing: .api, hasBalance: false,
@@ -39,6 +53,21 @@ struct LeadProvider: Hashable, Identifiable {
 
     /// Providers that need an API key on the Mac.
     static var keyed: [LeadProvider] { all.filter { $0.billing == .api } }
+
+}
+
+extension LeadProvider {
+    /// One provider of the daemon's `lead_catalog`.
+    init?(catalog j: JSON) {
+        guard let id = j["id"]?.string else { return nil }
+        let models = (j["models"]?.array ?? []).compactMap { m in m["id"]?.string.map { id in
+            LeadModelInfo(id: id, window: m["window"]?.int ?? 200_000,
+                          name: m["name"]?.string.map { $0.replacingOccurrences(of: " (latest)", with: "") }.flatMap { $0 == id ? nil : $0 })
+        } }
+        guard !models.isEmpty else { return nil }
+        self.init(id: id, title: j["name"]?.string ?? id, billing: j["billing"]?.string == "subscription" ? .subscription : .api,
+                  hasBalance: id == "deepseek", models: models, ready: j["ready"]?.bool)
+    }
 }
 
 enum Billing: String { case api, subscription }
@@ -58,13 +87,16 @@ struct LeadModel: Hashable, Identifiable {
     var billing: Billing { info.billing }
     /// "DeepSeek API · deepseek-flash".
     var title: String { "\(info.title) · \(model)" }
+    /// The catalog's name for the model ("Claude Opus 5.5"), else its id.
+    var displayName: String { info.models.first { $0.id == model }?.name ?? model }
 
     init(provider: String, model: String) { self.provider = provider; self.model = model }
 
-    /// From `agent_provider` and `agent_model`; no model means the provider's first one.
+    /// From `agent_provider` and `agent_model`; no model means the provider's first one. A model this build's
+    /// catalog lacks is kept as sent, so the app never shows a different model from the one the lead runs on.
     init?(provider: String?, model: String?) {
         guard let provider, let p = LeadProvider.all.first(where: { $0.id == provider }) else { return nil }
-        self.init(provider: p.id, model: model.flatMap { m in p.models.contains { $0.id == m } ? m : nil } ?? p.models[0].id)
+        self.init(provider: p.id, model: model.flatMap { $0.isEmpty ? nil : $0 } ?? p.models[0].id)
     }
 }
 
@@ -72,27 +104,30 @@ struct LeadModel: Hashable, Identifiable {
 struct LeadPicker: View {
     @Environment(AppStore.self) private var store
     @Binding var selection: LeadModel
+    @State private var open = false
 
     var body: some View {
-        Menu {
-            ForEach(LeadProvider.all) { p in
-                let ready = p.billing == .subscription || store.apiKeys[p.id]?.isSet == true
-                Section(p.title) {
-                    ForEach(p.models, id: \.id) { m in
-                        Button { selection = LeadModel(provider: p.id, model: m.id) } label: {
-                            Label {
-                                Text(m.id)
-                                Text(ready ? "\(Tokens.short(m.window)) window" : "Add an API key first")
-                            } icon: {
-                                if selection == LeadModel(provider: p.id, model: m.id) { Image(systemName: "checkmark") } else { MenuGlyph.image(p.icon) }
-                            }
-                        }
-                        .disabled(!ready)
-                    }
+        let _ = store.leadCatalog // redraws when the daemon's catalog arrives
+        Button { open = true } label: { ValueChevron(value: selection.displayName) }
+            .buttonStyle(.plain)
+            .sheet(isPresented: $open) {
+                ChoiceSheet(title: "Select model", sections: LeadProvider.all.map { p in
+                    // The provider the lead runs on now has working credentials, by key or by sign-in.
+                    let ready = p.ready ?? (p.billing == .subscription || store.apiKeys[p.id]?.isSet == true) || p.id == selection.provider
+                    let how = p.billing == .api ? "Billed by the token" : "Uses your plan"
+                    let missing = p.billing == .api ? "Add an API key" : "Sign in on the Mac"
+                    let current = p.id == selection.provider && !p.models.contains { $0.id == selection.model }
+                        ? [LeadModelInfo(id: selection.model, window: selection.window)] : []
+                    return (p.title, (current + p.models).map { m in
+                        Choice(id: LeadModel(provider: p.id, model: m.id).id, title: m.name ?? m.id,
+                               detail: "\(Tokens.short(m.window)) context · \(how)",
+                               tag: ready ? nil : missing, disabled: !ready)
+                    })
+                }, selected: selection.id) { id in
+                    let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
+                    if parts.count == 2 { selection = LeadModel(provider: parts[0], model: parts[1]) }
                 }
             }
-        } label: { ValueChevron(value: selection.model) }
-        .buttonStyle(.plain)
     }
 }
 
@@ -112,14 +147,18 @@ struct ContextLimitRow: View {
 
     var body: some View {
         let window = ws.agentModel.window
+        // With no limit of its own, the workspace uses the Mac's default (set in the `oasis` terminal), else the full window.
+        let inherited = store.defaultContextLimit.map { min($0, window) }
         Menu {
-            Button("Full window (\(Tokens.short(window)))") { set(nil) }
+            Button(inherited.map { "Mac default (\(Tokens.short($0)))" } ?? "Full window (\(Tokens.short(window)))") { set(nil) }
             ForEach([100_000, 200_000, 300_000, 500_000].filter { $0 < window }, id: \.self) { n in
                 Button("\(Tokens.short(n)) tokens") { set(n) }
             }
         } label: {
-            Row(icon: "stats-up-square", title: "Context limit", detail: "The agent compacts at 80% of this") {
-                ValueChevron(value: ws.contextLimit.map { Tokens.short(min($0, window)) } ?? "Full (\(Tokens.short(window)))")
+            Row(icon: "stats-up-square", title: "Context limit",
+                detail: ws.contextLimit == nil && inherited != nil ? "Set on the Mac" : "The agent compacts at 80% of this") {
+                ValueChevron(value: ws.contextLimit.map { Tokens.short(min($0, window)) }
+                             ?? inherited.map { Tokens.short($0) } ?? "Full (\(Tokens.short(window)))")
             }
         }
         .buttonStyle(.plain)
@@ -241,10 +280,14 @@ struct UsageCard: View {
                             HStack(alignment: .firstTextBaseline) {
                                 Text(w.label).font(.sans(14)).foregroundStyle(T.ink2)
                                 Spacer()
-                                Text("\(Int((w.used * 100).rounded()))% used").font(.sans(14)).monospacedDigit()
-                                    .foregroundStyle(w.used >= 0.7 ? usageTint(w.used) : T.ink2)
+                                if w.isStale() {
+                                    Text("—").font(.sans(14)).foregroundStyle(T.ink3)
+                                } else {
+                                    Text("\(Int((w.used * 100).rounded()))% used").font(.sans(14)).monospacedDigit()
+                                        .foregroundStyle(w.used >= 0.7 ? usageTint(w.used) : T.ink2)
+                                }
                             }
-                            Meter(value: w.used, color: usageTint(w.used))
+                            Meter(value: w.used, color: w.isStale() ? T.ink3 : usageTint(w.used)).opacity(w.isStale() ? 0.35 : 1)
                             Text(LimitText.resets(w.resets)).font(.sans(13)).foregroundStyle(T.ink3)
                         }
                     }

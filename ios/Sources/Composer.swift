@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 
 /// The bottom composer, modelled on apps/ios ComposerView. Unfocused and empty, it is a
 /// one-line Liquid Glass capsule; focus, a draft, an attachment or a dictation grows it into
@@ -18,6 +19,8 @@ struct Composer<Leading: View, Caption: View>: View {
     var isMention: ((Substring) -> Bool)? = nil
     /// Allows Send with no text, when something else carries the message (line comments on a PR).
     var sendsEmpty = false
+    /// The Mac that receives attachments (its id). Nil: the picks stay on this iPhone, as in demo mode.
+    var uploadTo: String? = nil
     /// Receives the attachments; the caller reads the text from its binding.
     var onSend: ([Attachment]) -> Void
     @ViewBuilder var leading: Leading
@@ -26,20 +29,30 @@ struct Composer<Leading: View, Caption: View>: View {
     @FocusState private var focused: Bool
     @State private var wantsFocus = false
     @State private var showAdd = false
+    @State private var showFiles = false
+    @State private var showCamera = false
+    /// What the Add sheet picked; it runs when the sheet has gone, because a second sheet cannot open over a closing one.
+    @State private var pendingPick: AddSheet.Pick?
     @State private var attachments: [Attachment] = []
     @State private var voice = Dictation()
     /// Set when a menu inside the card opens; the menu takes focus, and the card must stay open under it.
     @State private var menuOpen = false
 
     private var expanded: Bool {
-        focused || wantsFocus || !text.isEmpty || !attachments.isEmpty || voice.phase != .idle
+        focused || wantsFocus || !text.isEmpty || !attachments.isEmpty || voice.phase != .idle || voice.message != nil
     }
 
     var body: some View {
         Group {
             if expanded { card } else { capsule }
         }
-        .animation(.snappy(duration: 0.28), value: expanded)
+        .smooth(expanded, .snappy(duration: 0.28))
+        // Height follows the field: a new line, a pasted block, a send or a delete all resize on one curve.
+        .smooth(text)
+        .smooth(voice.phase == .idle)
+        .smooth(voice.message)
+        .smooth(attachments.count)
+        .smooth(canSend)
         .padding(.horizontal, 12)
         .padding(.bottom, 4)
         .background(alignment: .bottom) {
@@ -56,11 +69,31 @@ struct Composer<Leading: View, Caption: View>: View {
             wantsFocus = false
             if text.isEmpty && attachments.isEmpty && voice.phase == .idle { onDismiss?() }
         }
-        .sheet(isPresented: $showAdd) {
-            AddSheet { pick in
+        .sheet(isPresented: $showAdd, onDismiss: {
+            guard let pick = pendingPick else { return }
+            pendingPick = nil
+            handle(pick)
+        }) {
+            AddSheet(remaining: AttachmentPrep.maxCount - attachments.count, onPick: { pick in
+                pendingPick = pick
                 showAdd = false
-                handle(pick)
+            }, onPhotos: { datas in
+                showAdd = false
+                addPhotos(datas)
+            })
+        }
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls): addFiles(urls)
+            case .failure(let error): store.flash(error.localizedDescription)
             }
+        }
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraPicker { image in
+                guard let data = image.jpegData(compressionQuality: 0.95) else { return }
+                addPhotos([data])
+            }
+            .ignoresSafeArea()
         }
     }
 
@@ -92,10 +125,18 @@ struct Composer<Leading: View, Caption: View>: View {
             caption
                 .simultaneousGesture(TapGesture().onEnded { menuOpen = true })
                 .padding(.horizontal, 16).padding(.top, 12)
-            if !attachments.isEmpty { attachmentStrip }
+            if !attachments.isEmpty { attachmentStrip.transition(.opacity) }
+            if voice.phase == .idle, let message = voice.message {
+                Text(message)
+                    .font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.danger)
+                    .padding(.horizontal, 16).padding(.top, 10)
+                    .accessibilityLabel(message)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
             ZStack(alignment: .topLeading) {
                 if text.isEmpty && voice.phase != .idle {
                     Text(voice.interim.isEmpty ? voice.prompt : voice.interim)
+                        .transition(.opacity)
                         .font(.sans(16, relativeTo: .body))
                         .italic(!voice.interim.isEmpty)
                         .foregroundStyle(T.ink3)
@@ -119,7 +160,11 @@ struct Composer<Leading: View, Caption: View>: View {
             .padding(.top, attachments.isEmpty && Caption.self == EmptyView.self ? 14 : 4)
 
             Group {
-                if voice.phase == .idle { controlRow } else { recordingRow }
+                if voice.phase == .idle {
+                    controlRow.transition(.opacity)
+                } else {
+                    recordingRow.transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+                }
             }
             .padding(.horizontal, 9)
             .padding(.bottom, 9)
@@ -190,7 +235,10 @@ struct Composer<Leading: View, Caption: View>: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(attachments) { a in
-                    AttachmentTile(attachment: a) { attachments.removeAll { $0.id == a.id } }
+                    AttachmentTile(attachment: a) {
+                        attachments.removeAll { $0.id == a.id }
+                        store.discardAttachment(a.id)
+                    }
                 }
             }
             .padding(.horizontal, 12).padding(.top, 12)
@@ -207,7 +255,7 @@ struct Composer<Leading: View, Caption: View>: View {
     }
 
     private var micButton: some View {
-        Button { focused = false; voice.onLimit(deliver); voice.start(onDevice: store.macOffline) } label: {
+        Button { focused = false; voice.onLimit(deliver); voice.start(live: store.mode == .live ? store.live : nil) } label: {
             Icon("microphone", size: 19, color: T.ink2).frame(width: 34, height: 34)
         }
         .buttonStyle(.plain).accessibilityLabel("Dictate")
@@ -217,7 +265,7 @@ struct Composer<Leading: View, Caption: View>: View {
     /// reach, when attachments wait on this iPhone with the queued message.
     private var canSend: Bool {
         let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return (hasText || !attachments.isEmpty || sendsEmpty) && (store.macOffline || attachments.allSatisfy(\.uploaded))
+        return (hasText || !attachments.isEmpty || sendsEmpty) && (store.macOffline || attachments.allSatisfy { store.uploadState($0.id) == .done })
     }
 
     private var sendButton: some View {
@@ -243,6 +291,8 @@ struct Composer<Leading: View, Caption: View>: View {
     }
 
     private func deliver(_ transcript: String) {
+        let transcript = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !transcript.isEmpty else { return }
         text = text.isEmpty ? transcript : text + " " + transcript
         wantsFocus = true
         focused = true
@@ -250,26 +300,43 @@ struct Composer<Leading: View, Caption: View>: View {
 
     private func handle(_ pick: AddSheet.Pick) {
         switch pick {
-        case .camera: attach(Attachment(kind: .photo, name: "Camera photo", size: "2.1 MB"))
-        case .photos: attach(Attachment(kind: .photo, name: "IMG_\(4210 + attachments.count).heic", size: "1.8 MB"))
-        case .files: attach(Attachment(kind: .file, name: "crash-log.txt", size: "14 KB"))
+        case .camera:
+            if CameraPicker.available { showCamera = true } else { store.flash("The camera is not available on this device") }
+        case .files: showFiles = true
         case .mention: insert("@")
         case .command: insert("/")
+        }
+    }
+
+    /// Photos from the library or the camera: resized and compressed off the main thread, then added.
+    private func addPhotos(_ datas: [Data]) {
+        for data in datas {
+            Task {
+                do { attach(try await Task.detached { try AttachmentPrep.photo(data) }.value) }
+                catch { store.flash(error.localizedDescription) }
+            }
+        }
+    }
+
+    private func addFiles(_ urls: [URL]) {
+        for url in urls {
+            Task {
+                do { attach(try await Task.detached { try AttachmentPrep.file(url) }.value) }
+                catch { store.flash(error.localizedDescription) }
+            }
         }
     }
 
     /// Uploads start as soon as a file is picked, so Send is quick. While the Mac is out of reach
     /// the file stays on this iPhone and uploads with the queued message.
     private func attach(_ a: Attachment) {
-        var a = a
-        a.uploaded = store.macOffline
-        attachments.append(a)
-        guard !a.uploaded else { return }
-        let id = a.id
-        Task {
-            try? await Task.sleep(for: .seconds(1.2))
-            if let i = attachments.firstIndex(where: { $0.id == id }) { attachments[i].uploaded = true }
+        guard attachments.count < AttachmentPrep.maxCount else {
+            AttachmentStash.discard(a.id)
+            store.flash("At most \(AttachmentPrep.maxCount) attachments per message")
+            return
         }
+        attachments.append(a)
+        store.beginUpload(a, machine: uploadTo)
     }
 
     private func insert(_ token: String) {
@@ -279,195 +346,114 @@ struct Composer<Leading: View, Caption: View>: View {
     }
 }
 
-// MARK: - Dictation
-
-/// A scripted stand-in for dictation. The iPhone streams 16 kHz audio to mac-mini, which sends it
-/// to Groq Whisper (`whisper-large-v3-turbo`) through the key pool in the Oasis credential store,
-/// with the workspace's repo, file and task names as the prompt hint. A draft of the latest 10 s
-/// arrives about every 1.5 s; Stop sends the whole recording once for the final text. Recordings
-/// stop at 2 minutes. While mac-mini is out of reach, Apple's on-device recognizer is used instead.
-@MainActor @Observable
-final class Dictation {
-    enum Phase: Equatable {
-        case idle, recording, transcribing
-    }
-
-    /// The hint is why `EventChips.swift` comes back spelled right.
-    private static let script = "Also make the chips in EventChips.swift scroll sideways when a day has more than four events."
-    static let limitTenths = 1200
-
-    var phase: Phase = .idle
-    var levels = Array(repeating: CGFloat(0), count: 64)
-    var interim = ""
-    var onDevice = false
-    private var tenths = 0
-    private var loop: Task<Void, Never>?
-    private var finish: ((String) -> Void)?
-
-    var clock: String { String(format: "%d:%02d", tenths / 600, (tenths / 10) % 60) }
-    var prompt: String {
-        phase == .transcribing ? "Transcribing…" : onDevice ? "Listening on this iPhone…" : "Listening…"
-    }
-
-    func start(onDevice: Bool) {
-        guard phase == .idle else { return }
-        self.onDevice = onDevice
-        phase = .recording
-        tenths = 0
-        interim = ""
-        let words = Self.script.split(separator: " ")
-        loop = Task {
-            while !Task.isCancelled && phase == .recording {
-                try? await Task.sleep(for: .milliseconds(100))
-                tenths += 1
-                levels.removeFirst()
-                levels.append(CGFloat.random(in: 0.1...1))
-                // On-device results stream word by word; Groq drafts land in steps of about 1.5 s.
-                let step = onDevice ? 3 : 15
-                if tenths % step == 0 { interim = words.prefix(min(words.count, tenths / 3)).joined(separator: " ") }
-                if tenths >= Self.limitTenths, let finish { stop(finish) }
-            }
-        }
-    }
-
-    func stop(_ deliver: @escaping (String) -> Void) {
-        loop?.cancel()
-        phase = .transcribing
-        Task {
-            try? await Task.sleep(for: .milliseconds(onDevice ? 200 : 700))
-            guard phase == .transcribing else { return }
-            reset()
-            deliver(Self.script)
-        }
-    }
-
-    /// Where an automatic stop at the time limit delivers its text.
-    func onLimit(_ deliver: @escaping (String) -> Void) { finish = deliver }
-
-    func cancel() {
-        loop?.cancel()
-        reset()
-    }
-
-    private func reset() {
-        phase = .idle
-        interim = ""
-        levels = Array(repeating: 0, count: 12)
-    }
-}
-
-// MARK: - Attachments
-
-/// A file attached to a message. It uploads to mac-mini, is stored with the session, and the
-/// agent reads it from there; the message's session event references it by id.
-struct Attachment: Identifiable {
-    enum Kind { case photo, file }
-    let id = UUID()
-    var kind: Kind
-    var name: String
-    var size: String
-    var uploaded = true
-}
-
-struct AttachmentTile: View {
-    let attachment: Attachment
-    /// Nil in a sent message, where the tile has no remove button.
-    var onRemove: (() -> Void)? = nil
-
-    var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Group {
-                switch attachment.kind {
-                case .photo:
-                    LinearGradient(colors: [T.accentSoft, T.well], startPoint: .topLeading, endPoint: .bottomTrailing)
-                        .overlay { Icon("media-image", size: 22, color: T.ink2) }
-                case .file:
-                    VStack(spacing: 4) {
-                        Icon("page", size: 20, color: T.ink2)
-                        Text(attachment.name).font(.mono(9)).foregroundStyle(T.ink2).lineLimit(1).padding(.horizontal, 4)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(T.well)
-                }
-            }
-            .frame(width: 64, height: 64)
-            .overlay {
-                if !attachment.uploaded {
-                    ZStack { T.canvas.opacity(0.55); ProgressView().controlSize(.small).tint(T.ink2) }
-                        .accessibilityLabel("Uploading to mac-mini")
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
-
-            if let onRemove {
-                Button(action: onRemove) {
-                    Icon("xmark", size: 11, color: T.ink).frame(width: 20, height: 20).background(T.card, in: Circle())
-                        .overlay(Circle().strokeBorder(T.hairline, lineWidth: 0.5))
-                }
-                .buttonStyle(.plain)
-                .offset(x: 6, y: -6)
-                .accessibilityLabel("Remove \(attachment.name)")
-            }
-        }
-        .padding(.top, onRemove == nil ? 0 : 6).padding(.trailing, onRemove == nil ? 0 : 6)
-    }
-}
-
 // MARK: - Add sheet
 
-/// From apps/ios ComposerAddSheet: Camera, Photos and Files tiles, then token rows.
+/// Laid out like the Claude app's "Add context" sheet: a close button, the title and a Photos link; a strip of
+/// recent photos; then Camera and Add files; then the composer tokens.
 struct AddSheet: View {
-    enum Pick { case camera, photos, files, mention, command }
+    enum Pick { case camera, files, mention, command }
+    /// How many more attachments this message takes.
+    var remaining: Int
     var onPick: (Pick) -> Void
+    /// Photos chosen from the library or the strip, as the original bytes.
+    var onPhotos: ([Data]) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var chosen: [PhotosPickerItem] = []
+    @State private var recents: [RecentPhoto] = []
+    @State private var recentsAllowed = RecentPhotos.authorized
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 16) {
             ZStack {
-                Text("Add to message").font(.sans(17, .semibold)).foregroundStyle(T.ink)
-                HStack { CircleButton(icon: "xmark", label: "Close") { dismiss() }; Spacer() }
+                Text("Add context").font(.sans(17, .semibold)).foregroundStyle(T.ink)
+                HStack {
+                    CircleButton(icon: "xmark", label: "Close") { dismiss() }
+                    Spacer()
+                    PhotosPicker(selection: $chosen, maxSelectionCount: max(1, remaining), matching: .images) {
+                        Text("Photos").font(.sans(16, .medium)).foregroundStyle(remaining > 0 ? T.accent : T.ink3)
+                    }
+                    .disabled(remaining <= 0)
+                }
             }
             .frame(height: 44)
-            HStack(spacing: 10) {
-                tile("Camera", "camera", .camera)
-                tile("Photos", "media-image", .photos)
-                tile("Files", "page", .files)
+            recentStrip
+            Card {
+                row("Camera", icon: "camera", .camera)
+                Hairline(inset: 52)
+                row("Add files", icon: "page", .files)
             }
             Card {
-                row("Mention a file or task", detail: "@", .mention)
-                Hairline(inset: 16)
-                row("Run a command", detail: "/", .command)
+                row("Mention a file or task", icon: "search", detail: "@", .mention)
+                Hairline(inset: 52)
+                row("Run a command", icon: "terminal", detail: "/", .command)
             }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 18).padding(.top, 16)
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(T.canvas)
-    }
-
-    private func tile(_ label: String, _ icon: String, _ pick: Pick) -> some View {
-        Button { onPick(pick) } label: {
-            VStack(spacing: 8) {
-                Icon(icon, size: 24, color: T.ink)
-                Text(label).font(.sans(14)).foregroundStyle(T.ink)
+        .task { if recentsAllowed { recents = await RecentPhotos.load() } }
+        .onChange(of: chosen) { _, items in
+            guard !items.isEmpty else { return }
+            Task {
+                var out: [Data] = []
+                for item in items { if let d = try? await item.loadTransferable(type: Data.self) { out.append(d) } }
+                chosen = []
+                onPhotos(out)
             }
-            .frame(maxWidth: .infinity).frame(height: 84)
-            .background(T.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
         }
-        .buttonStyle(.plain)
     }
 
-    private func row(_ title: String, detail: String? = nil, _ pick: Pick) -> some View {
-        Button { onPick(pick) } label: {
-            HStack {
-                Text(title).font(.sans(16)).foregroundStyle(T.ink)
-                Spacer()
-                if let detail { Text(detail).font(.sans(15)).foregroundStyle(T.ink2) }
+    @ViewBuilder private var recentStrip: some View {
+        if recentsAllowed {
+            if !recents.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(recents) { photo in
+                            Button {
+                                guard remaining > 0 else { return }
+                                Task { if let data = await RecentPhotos.data(photo.asset) { onPhotos([data]) } }
+                            } label: {
+                                Image(uiImage: photo.image).resizable().scaledToFill()
+                                    .frame(width: 104, height: 104)
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Recent photo")
+                        }
+                    }
+                }
+                .scrollClipDisabled()
             }
-            .padding(.horizontal, 16).padding(.vertical, 14)
+        } else {
+            Button {
+                Task {
+                    recentsAllowed = await RecentPhotos.requestAccess()
+                    if recentsAllowed { recents = await RecentPhotos.load() }
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    Icon("media-image", size: 20, color: T.ink2)
+                    Text("Show recent photos").font(.sans(16)).foregroundStyle(T.ink)
+                    Spacer()
+                }
+                .padding(.horizontal, 16).frame(height: 54)
+                .background(T.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func row(_ title: String, icon: String, detail: String? = nil, _ pick: Pick) -> some View {
+        Button { onPick(pick) } label: {
+            HStack(spacing: 14) {
+                Icon(icon, size: 20, color: T.ink2).frame(width: 22)
+                Text(title).font(.sans(17)).foregroundStyle(T.ink)
+                Spacer()
+                if let detail { Text(detail).font(.mono(15)).foregroundStyle(T.ink3) }
+            }
+            .padding(.horizontal, 16).frame(minHeight: 54)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -477,9 +463,9 @@ struct AddSheet: View {
 extension Composer where Caption == EmptyView {
     /// A composer with no caption line.
     init(placeholder: String, text: Binding<String>, pinLeading: Bool = false, autoFocus: Bool = false,
-         onDismiss: (() -> Void)? = nil, isMention: ((Substring) -> Bool)? = nil,
+         onDismiss: (() -> Void)? = nil, isMention: ((Substring) -> Bool)? = nil, uploadTo: String? = nil,
          onSend: @escaping ([Attachment]) -> Void, @ViewBuilder leading: () -> Leading) {
         self.init(placeholder: placeholder, text: text, pinLeading: pinLeading, autoFocus: autoFocus,
-                  onDismiss: onDismiss, isMention: isMention, onSend: onSend, leading: leading, caption: { EmptyView() })
+                  onDismiss: onDismiss, isMention: isMention, uploadTo: uploadTo, onSend: onSend, leading: leading, caption: { EmptyView() })
     }
 }

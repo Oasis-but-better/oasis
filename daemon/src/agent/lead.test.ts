@@ -224,6 +224,23 @@ describe("crash recovery", () => {
     expect(log().at(-1)).not.toMatchObject({ interrupted: true });
   });
 
+  it("closes an approval card whose task no longer waits, so a worker report wakes the lead", async () => {
+    const agent = setup();
+    fake.setResponses([reply(fauxText("reviewed"))]);
+    store.upsert("tasks", "1", { id: 1, workspace: WS, status: { kind: "prReady", pr: 1 } }, WS);
+    say("go");
+    ctx();
+    store.appendEvent(S, { type: "turn_started", runtime: "oasis", model: "m", billing: "api", context_tokens: 1 });
+    store.appendEvent(S, { type: "tool_call", call: "c1", tool: "oasis.request_approval", input: { id: "card", task: 1, command: "x" } });
+    store.appendEvent(S, { type: "turn_paused", waiting_for: "card" });
+    store.appendEvent(S, { type: "turn_ended", tokens_in: 0, tokens_out: 0 });
+    store.appendEvent(S, { type: "worker_report", tasks: [1] });
+    await agent.recover({ resume: true });
+    await agent.whenIdle(WS);
+    expect(log().find((e) => e.type === "tool_result" && e.call === "c1")).toMatchObject({ ok: true });
+    expect(types().filter((t) => t === "turn_started")).toHaveLength(2);
+  });
+
   it("with resume, restarts a turn that was cut off", async () => {
     const agent = setup();
     fake.setResponses([reply(fauxText("back"))]);

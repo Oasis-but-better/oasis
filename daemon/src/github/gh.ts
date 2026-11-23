@@ -1,6 +1,6 @@
 // GitHub through the `gh` CLI, as the user. The runner is injected: tests pass a fake.
 
-import type { FileChange, MergeMethod } from "../contract/index.ts";
+import type { FileChange, GhPrDetail, GhPrRow, MergeMethod } from "../contract/index.ts";
 import type { Runner } from "./exec.ts";
 import { git } from "./git.ts";
 
@@ -12,6 +12,19 @@ export interface OpenPrInput {
   base: string;
   title: string;
   body: string;
+  /** PR content written by the worker: gh runs in `dir` with `--body-file` and one `--attach` per file. */
+  content?: PrBodyFile;
+}
+
+export interface PrBodyFile {
+  dir: string;
+  bodyFile: string;
+  attach: string[];
+}
+
+function bodyArgs(body: string | undefined, content: PrBodyFile | undefined): string[] {
+  if (content) return ["--body-file", content.bodyFile, ...content.attach.flatMap((a) => ["--attach", a])];
+  return body !== undefined ? ["--body", body] : [];
 }
 
 export interface PrSummary {
@@ -20,6 +33,26 @@ export interface PrSummary {
   branch: string;
   base: string;
   state: "open" | "merged" | "closed";
+}
+
+/** What `gh pr view` says about one PR, for the sync. */
+export interface PrStatus {
+  state: "open" | "merged" | "closed";
+  url: string;
+  checks?: "passing" | "failing" | "pending";
+  review?: "approved" | "changes_requested" | "review_required";
+}
+
+interface CheckRun { status?: string; conclusion?: string; state?: string }
+
+/** Folds GitHub's check rollup: any failure fails, else anything unfinished is pending. Skipped and neutral pass. */
+export function rollupChecks(runs: CheckRun[]): PrStatus["checks"] {
+  if (runs.length === 0) return undefined;
+  const bad = ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"];
+  const result = (r: CheckRun) => (r.conclusion || r.state || "").toUpperCase();
+  if (runs.some((r) => bad.includes(result(r)))) return "failing";
+  if (runs.some((r) => (r.status && r.status.toUpperCase() !== "COMPLETED") || ["PENDING", "EXPECTED", ""].includes(result(r)))) return "pending";
+  return "passing";
 }
 
 export function parsePrNumber(url: string): number {
@@ -51,6 +84,40 @@ export function parseDiff(text: string): FileChange[] {
   return files;
 }
 
+interface RawPrRow {
+  number: number;
+  title: string;
+  author?: { login?: string } | null;
+  state: string;
+  isDraft?: boolean;
+  headRefName: string;
+  updatedAt: string;
+  statusCheckRollup?: CheckRun[];
+  reviewDecision?: string;
+  url: string;
+}
+
+const PR_ROW_FIELDS = "number,title,author,state,isDraft,headRefName,updatedAt,statusCheckRollup,reviewDecision,url";
+
+const REVIEW_DECISION = { APPROVED: "approved", CHANGES_REQUESTED: "changes_requested", REVIEW_REQUIRED: "review_required" } as const;
+
+function prState(s: string): GhPrRow["state"] {
+  const l = s.toLowerCase();
+  return l === "merged" ? "merged" : l === "closed" ? "closed" : "open";
+}
+
+/** One `gh pr list|view --json` row as the app's PR row (no Oasis link yet). */
+export function toPrRow(r: RawPrRow): GhPrRow {
+  const checks = rollupChecks(r.statusCheckRollup ?? []);
+  const review = REVIEW_DECISION[r.reviewDecision as "APPROVED"];
+  return {
+    number: r.number, title: r.title, author: r.author?.login || "ghost", state: prState(r.state), draft: r.isDraft === true,
+    branch: r.headRefName, updated_at: r.updatedAt, url: r.url, ...(checks ? { checks } : {}), ...(review ? { review } : {}),
+  };
+}
+
+const REVIEW_STATE = { APPROVED: "approved", CHANGES_REQUESTED: "changes_requested", COMMENTED: "commented", DISMISSED: "dismissed", PENDING: "pending" } as const;
+
 export class GitHub {
   constructor(private readonly gh: Runner) {}
 
@@ -78,24 +145,34 @@ export class GitHub {
   /** Push the branch, then open the PR. Returns GitHub's PR number. */
   async openPr(i: OpenPrInput): Promise<number> {
     await git(i.cwd, "push", "-u", "origin", i.branch);
-    const { stdout } = await this.gh(
-      ["pr", "create", "--repo", i.repo, "--head", i.branch, "--base", i.base, "--title", i.title, "--body", i.body],
-      { cwd: i.cwd },
-    );
-    return parsePrNumber(stdout);
+    const args = ["pr", "create", "--repo", i.repo, "--head", i.branch, "--base", i.base, "--title", i.title, ...bodyArgs(i.body, i.content)];
+    try {
+      const { stdout } = await this.gh(args, { cwd: i.content?.dir ?? i.cwd });
+      return parsePrNumber(stdout);
+    } catch (e) {
+      // gh still opens the PR when only some attachments fail to upload, then exits non-zero.
+      const open = i.content ? (await this.listPrs(i.repo).catch(() => [])).find((p) => p.branch === i.branch) : undefined;
+      if (open) return open.number;
+      throw e;
+    }
   }
 
-  /** The worker pushed again: push and refresh title and body. */
-  async updatePr(i: { cwd: string; repo: string; number: number; branch: string; title?: string; body?: string }): Promise<void> {
+  /** Push, then refresh title or body when given. With `content`, gh runs in its directory and uploads the attachments. */
+  async updatePr(i: { cwd: string; repo: string; number: number; branch: string; title?: string; body?: string; content?: PrBodyFile }): Promise<void> {
     await git(i.cwd, "push", "origin", i.branch);
     const args = ["pr", "edit", String(i.number), "--repo", i.repo];
     if (i.title !== undefined) args.push("--title", i.title);
-    if (i.body !== undefined) args.push("--body", i.body);
-    if (args.length > 5) await this.gh(args, { cwd: i.cwd });
+    args.push(...bodyArgs(i.body, i.content));
+    if (args.length > 5) await this.gh(args, { cwd: i.content?.dir ?? i.cwd });
   }
 
   async mergePr(repo: string, number: number, method: MergeMethod): Promise<void> {
     await this.gh(["pr", "merge", String(number), "--repo", repo, `--${method}`]);
+  }
+
+  /** Deletes a branch on GitHub (after its PR merged or closed). */
+  async deleteBranch(repo: string, branch: string): Promise<void> {
+    await this.gh(["api", "-X", "DELETE", `repos/${repo}/git/refs/heads/${branch}`]);
   }
 
   async closePr(repo: string, number: number): Promise<void> {
@@ -116,8 +193,57 @@ export class GitHub {
     }));
   }
 
+  async viewPr(repo: string, number: number): Promise<PrStatus> {
+    const { stdout } = await this.gh(["pr", "view", String(number), "--repo", repo, "--json", "state,url,statusCheckRollup,reviewDecision"]);
+    const j = JSON.parse(stdout) as { state: string; url: string; statusCheckRollup?: CheckRun[]; reviewDecision?: string };
+    const st = j.state.toLowerCase();
+    const checks = rollupChecks(j.statusCheckRollup ?? []);
+    const review = ({ APPROVED: "approved", CHANGES_REQUESTED: "changes_requested", REVIEW_REQUIRED: "review_required" } as const)[j.reviewDecision as "APPROVED"];
+    return { state: st === "merged" ? "merged" : st === "closed" ? "closed" : "open", url: j.url, ...(checks ? { checks } : {}), ...(review ? { review } : {}) };
+  }
+
   async diffPr(repo: string, number: number): Promise<FileChange[]> {
     const { stdout } = await this.gh(["pr", "diff", String(number), "--repo", repo]);
     return parseDiff(stdout);
+  }
+
+  /** Newest-first PRs from every author, up to `limit` (gh has no offset: the caller slices). */
+  async listPrRows(repo: string, state: "open" | "merged" | "closed", limit: number): Promise<GhPrRow[]> {
+    const { stdout } = await this.gh(["pr", "list", "--repo", repo, "--state", state, "--json", PR_ROW_FIELDS, "--limit", String(limit)]);
+    return (JSON.parse(stdout) as RawPrRow[]).map(toPrRow);
+  }
+
+  /** Open, merged and closed totals in one read-only GraphQL query. */
+  async prCounts(repo: string): Promise<{ open: number; merged: number; closed: number }> {
+    const [owner, name] = repo.split("/");
+    const query = "query($o:String!,$n:String!){repository(owner:$o,name:$n){open:pullRequests(states:OPEN){totalCount} merged:pullRequests(states:MERGED){totalCount} closed:pullRequests(states:CLOSED){totalCount}}}";
+    const { stdout } = await this.gh(["api", "graphql", "-f", `query=${query}`, "-f", `o=${owner}`, "-f", `n=${name}`]);
+    const r = (JSON.parse(stdout) as { data: { repository: Record<"open" | "merged" | "closed", { totalCount: number }> } }).data.repository;
+    return { open: r.open.totalCount, merged: r.merged.totalCount, closed: r.closed.totalCount };
+  }
+
+  /** Any PR on the repo, read-only: body, files, check runs and reviews. */
+  async prDetail(repo: string, number: number): Promise<Omit<GhPrDetail, "workspace" | "repo" | "read_at">> {
+    const fields = `${PR_ROW_FIELDS},baseRefName,body,createdAt,additions,deletions,files,reviews`;
+    const { stdout } = await this.gh(["pr", "view", String(number), "--repo", repo, "--json", fields]);
+    const j = JSON.parse(stdout) as RawPrRow & {
+      baseRefName: string; body?: string; createdAt: string; additions?: number; deletions?: number;
+      files?: { path: string; additions: number; deletions: number }[];
+      reviews?: { author?: { login?: string } | null; state: string; submittedAt?: string }[];
+    };
+    const runs = (j.statusCheckRollup ?? []).map((r) => {
+      const x = r as CheckRun & { name?: string; context?: string; detailsUrl?: string; targetUrl?: string };
+      const result = rollupChecks([x]) ?? "pending";
+      const url = x.detailsUrl || x.targetUrl;
+      return { name: x.name || x.context || "check", result, ...(url ? { url } : {}) };
+    });
+    return {
+      ...toPrRow(j), base: j.baseRefName, body: j.body ?? "", created_at: j.createdAt, additions: j.additions ?? 0, deletions: j.deletions ?? 0,
+      files: (j.files ?? []).map((f) => ({ path: f.path, added: f.additions, removed: f.deletions })),
+      check_runs: runs,
+      reviews: (j.reviews ?? []).map((r) => ({
+        author: r.author?.login || "ghost", state: REVIEW_STATE[r.state as "APPROVED"] ?? "commented", ...(r.submittedAt ? { at: r.submittedAt } : {}),
+      })),
+    };
   }
 }

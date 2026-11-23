@@ -2,10 +2,13 @@
 // rule then writes `turn_paused` with the input's `id`. State tools are thin calls into
 // `WorkerService` (stream E) and the command handlers (stream F).
 
-import type { CommandName, MergeMethod, PullRequest, WorkerProvider } from "../contract/index.ts";
+import type { AgentLogEvent, CommandName, MergeMethod, PullRequest, WorkerProvider } from "../contract/index.ts";
+import { decisionsFrom, decisionText, nextDecisionId } from "../agent/decisions.ts";
+import { DEFAULT_LIMIT, MAX_LIMIT, renderHits, searchHistory } from "../agent/history.ts";
 import type { Bus, CommandHandler, LeadTool, ToolContext, ToolResult } from "../core/index.ts";
 import type { ServiceResult, WorkerService } from "./workerService.ts";
-import { asObj, fail, guarded, InputError, int, ok, reqInt, reqStr, str, strList, workspaceOf } from "./util.ts";
+import { validModel } from "../workers/model.ts";
+import { asObj, clip, fail, guarded, InputError, int, ok, reqInt, reqStr, str, strList, workspaceOf } from "./util.ts";
 
 export interface OasisDeps {
   workers: WorkerService;
@@ -41,7 +44,9 @@ function lastNumber(pr: PullRequest): number {
   return pr.number ?? pr.id;
 }
 
-const taskId = { type: "integer", description: "Task id from the plan." };
+const prId = { type: "integer", description: "Oasis's PR id (`id` in live state), not the GitHub number." };
+const taskId = { type: "integer", description: "Task id, as oasis.start_worker or oasis.list_tasks gave it." };
+const planTask = { type: "integer", description: "The task's number in the started plan, from 1. Oasis gives the worker its own task id." };
 
 export function createOasisTools(deps: OasisDeps): LeadTool[] {
   const { workers } = deps;
@@ -178,7 +183,7 @@ export function createOasisTools(deps: OasisDeps): LeadTool[] {
     effect: "changesState",
     schema: {
       type: "object",
-      properties: { task: taskId, title: { type: "string" }, repo: { type: "string" }, branch: { type: "string" }, provider: { type: "string", enum: PROVIDERS } },
+      properties: { task: planTask, title: { type: "string" }, repo: { type: "string" }, branch: { type: "string" }, provider: { type: "string", enum: PROVIDERS }, model: { type: "string", description: "Model id for that worker CLI. Omit to use the workspace default; set it only when the user asked for a model." } },
       required: ["task", "title", "repo", "branch", "provider"],
     },
     run: (input, ctx) =>
@@ -187,9 +192,11 @@ export function createOasisTools(deps: OasisDeps): LeadTool[] {
         const ws = workspaceOf(ctx);
         const repo = reqStr(o, "repo");
         if (!ws.repos.some((r) => r.id === repo)) throw new InputError(`unknown repo: ${repo}`);
+        const model = str(o, "model", { optional: true, max: 120 });
+        if (model && !validModel(model)) throw new InputError(`bad model id: ${model}`);
         const branch = reqStr(o, "branch", 200);
         if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch.startsWith("-") || branch.includes("..")) throw new InputError("bad branch name");
-        return svc(await workers.start(ctx.workspace, { task: reqInt(o, "task"), title: reqStr(o, "title", 300), repo, branch, provider: provider(o, "provider") }));
+        return svc(await workers.start(ctx.workspace, { task: reqInt(o, "task"), title: reqStr(o, "title", 300), repo, branch, provider: provider(o, "provider"), ...(model ? { model } : {}) }));
       }),
   };
 
@@ -267,7 +274,7 @@ export function createOasisTools(deps: OasisDeps): LeadTool[] {
     name: "oasis.read_evidence",
     description: "Read the evidence collected for a PR.",
     effect: "readOnly",
-    schema: { type: "object", properties: { pr: { type: "integer" } }, required: ["pr"] },
+    schema: { type: "object", properties: { pr: prId }, required: ["pr"] },
     run: (input, ctx) => guarded(async () => svc(await workers.readEvidence(ctx.workspace, reqInt(asObj(input), "pr")))),
   };
 
@@ -277,7 +284,7 @@ export function createOasisTools(deps: OasisDeps): LeadTool[] {
     effect: "changesState",
     schema: {
       type: "object",
-      properties: { pr: { type: "integer" }, method: { type: "string", enum: METHODS } },
+      properties: { pr: prId, method: { type: "string", enum: METHODS } },
       required: ["pr"],
     },
     run: (input, ctx) =>
@@ -340,10 +347,92 @@ export function createOasisTools(deps: OasisDeps): LeadTool[] {
       }),
   };
 
+  const searchHistoryTool: LeadTool = {
+    name: "oasis.search_history",
+    description:
+      "Search this workspace's whole session log, including everything compaction removed from your context: user messages, your replies, tool calls and their full output, and decisions. " +
+      "Every word of the query must appear. Returns matching snippets with the event seq and time.",
+    effect: "readOnly",
+    schema: {
+      type: "object",
+      properties: { query: { type: "string" }, limit: { type: "integer", description: `At most ${MAX_LIMIT}; default ${DEFAULT_LIMIT}.` } },
+      required: ["query"],
+    },
+    run: (input, ctx) =>
+      guarded(async () => {
+        const o = asObj(input);
+        const query = reqStr(o, "query", 500);
+        const limit = int(o, "limit", { optional: true, min: 1, max: MAX_LIMIT }) ?? DEFAULT_LIMIT;
+        const all = ctx.store.readEvents(ctx.session) as AgentLogEvent[];
+        const hits = searchHistory(all, query, limit, (id) => ctx.store.getBlob(id)?.toString("utf8"));
+        if (!hits.length) return ok("No matches", `No event in the session log holds every word of "${query}".`);
+        return ok(`${hits.length} match${hits.length === 1 ? "" : "es"}`, clip(renderHits(hits)));
+      }),
+  };
+
+  const recordDecision: LeadTool = {
+    name: "oasis.record_decision",
+    description:
+      "Record a decision the user made that should hold later: a technology, a scope limit, a rule, a rejected option. It goes in the decision log, is listed in every request and in every new worker's brief, and is never summarized away. " +
+      "Give the why and the options that were rejected. `source_seq` is the seq of the user messages it came from. Only the user can change or retire a decision.",
+    effect: "changesState",
+    schema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Short name, under 80 characters." },
+        decision: { type: "string", description: "What was decided, in one or two sentences." },
+        why: { type: "string" },
+        rejected: { type: "array", items: { type: "string" }, description: "Options the user turned down." },
+        source_seq: { type: "array", items: { type: "integer" }, description: "Seq of the user messages the decision came from (oasis.search_history shows seqs). Omit it for the user's latest message." },
+      },
+      required: ["title", "decision", "why"],
+    },
+    run: (input, ctx) =>
+      guarded(async () => {
+        const o = asObj(input);
+        const title = reqStr(o, "title", 120);
+        const decision = reqStr(o, "decision", 2000);
+        const why = reqStr(o, "why", 2000);
+        const rejected = strList(o, "rejected", { optional: true });
+        if (rejected && (rejected.length > 10 || rejected.some((r) => r.length > 500))) throw new InputError("at most 10 rejected options, 500 characters each");
+        const seqs = o.source_seq;
+        if (seqs !== undefined && (!Array.isArray(seqs) || seqs.length > 20 || seqs.some((n) => typeof n !== "number" || !Number.isInteger(n)))) throw new InputError("source_seq must be a list of up to 20 integers");
+        const all = ctx.store.readEvents(ctx.session) as AgentLogEvent[];
+        const users = new Set(all.filter((e) => e.type === "user_message").map((e) => e.seq));
+        const bad = ((seqs as number[] | undefined) ?? []).filter((n) => !users.has(n));
+        if (bad.length) throw new InputError(`source_seq ${bad.join(", ")} is not a user message of this session (oasis.search_history gives seqs)`);
+        const latest = [...all].reverse().find((e) => e.type === "user_message");
+        const same = decisionsFrom(all).find((d) => d.status === "active" && d.title.trim().toLowerCase() === title.trim().toLowerCase());
+        if (same) return ok(`Already recorded ${same.id}`, `Already recorded as ${same.id}. Only the user can change or retire it.`);
+        const id = nextDecisionId(all);
+        const e = ctx.store.appendEvent(ctx.session, {
+          type: "decision", id, workspace: ctx.workspace, title, decision, why,
+          ...(rejected?.length ? { rejected } : {}), ...(seqs && (seqs as number[]).length ? { source_seq: seqs as number[] } : latest && seqs === undefined ? { source_seq: [latest.seq] } : {}),
+        });
+        deps.bus.emit("event", e);
+        return ok(`Recorded decision ${id}: ${title}`, `Recorded as ${id}. It is listed in every request and in each new worker's brief. Only the user can change or retire it.`);
+      }),
+  };
+
+  const readDecision: LeadTool = {
+    name: "oasis.read_decision",
+    description: "Read one decision of the decision log in full: what, why, rejected options, source messages and status.",
+    effect: "readOnly",
+    schema: { type: "object", properties: { id: { type: "string", description: "For example d3." } }, required: ["id"] },
+    run: (input, ctx) =>
+      guarded(async () => {
+        const id = reqStr(asObj(input), "id", 40);
+        const d = decisionsFrom(ctx.store.readEvents(ctx.session) as AgentLogEvent[]).find((x) => x.id === id);
+        if (!d) throw new InputError(`unknown decision: ${id}`);
+        return ok(`${d.id}: ${d.title}`, decisionText(d));
+      }),
+  };
+
   return [
     askUser, proposePlan, requestApproval, proposeMemory,
     startWorker, messageWorker, stopWorker, handoff, runCheck,
     listTasks, readTask, readEvidence,
     mergePr, listPrs, setCheck,
+    searchHistoryTool, recordDecision, readDecision,
   ];
 }

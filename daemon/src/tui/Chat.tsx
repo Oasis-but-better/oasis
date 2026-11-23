@@ -25,10 +25,19 @@ function Row({ row }: { row: ChatRow }) {
     case "ask":
       return <Text color="yellow">? {row.questions.map((q) => q.question).join(" / ")}{row.open ? "" : " (answered)"}</Text>;
     case "plan":
+      // A propose_plan call the model sent with bad arguments: no id, no tasks. It retries on its own.
+      if (row.id === "" && row.tasks.length === 0) return <Text dimColor>· plan call failed; the lead retried</Text>;
       return (
         <Box flexDirection="column">
           <Text color="yellow">Plan {row.id}{row.version ? ` v${row.version}` : ""}{row.started ? " (started)" : ""}</Text>
-          {row.tasks.map((t, i) => <Text key={i}>  {i + 1}. {t.title} <Text dimColor>({t.repo})</Text></Text>)}
+          {row.tasks.map((t, i) => (
+            <Box key={i} flexDirection="column">
+              <Text>  {i + 1}. {t.title} <Text dimColor>({t.repo})</Text></Text>
+              {(t.criteria ?? []).map((c, j) => <Text key={j}>     - {c}</Text>)}
+              {t.check ? <Text dimColor>     check: {t.check}</Text> : null}
+              {t.evidence ? <Text dimColor>     evidence: {t.evidence}</Text> : null}
+            </Box>
+          ))}
         </Box>
       );
     case "approval":
@@ -39,7 +48,7 @@ function Row({ row }: { row: ChatRow }) {
 }
 
 /** The keyboard side of one card. `send` runs a command and reports its error. */
-function CardAnswer({ card, workspace, client, done, fail }: { card: Card; workspace: string; client: DaemonClient; done: () => void; fail: (m: string) => void }) {
+function CardAnswer({ card, workspace, client, done, fail, later }: { card: Card; workspace: string; client: DaemonClient; done: () => void; fail: (m: string) => void; later: () => void }) {
   const [qi, setQi] = useState(0);
   const [picks, setPicks] = useState<{ pick?: number[]; text?: string }[]>([]);
   const [marked, setMarked] = useState<number[]>([]);
@@ -56,7 +65,7 @@ function CardAnswer({ card, workspace, client, done, fail }: { card: Card; works
         items={["Start the plan", "Not yet"]}
         render={(t) => <Text>{t}</Text>}
         onSelect={(t) => {
-          if (t === "Not yet" || card.version === undefined) return;
+          if (t === "Not yet" || card.version === undefined) return later();
           void run(client.command("plan.start", { plan: card.id, version: card.version }));
         }}
       />
@@ -68,13 +77,13 @@ function CardAnswer({ card, workspace, client, done, fail }: { card: Card; works
         <TextField
           label="Note to the worker:"
           onCancel={() => setMode("pick")}
-          onSubmit={(note) => void run(client.command("approval.deny", { task: card.task, call: card.call, ...(note.trim() ? { note: note.trim() } : {}) }))}
+          onSubmit={(note) => void run(client.command("approval.deny", { task: card.task, call: card.workerCall ?? card.call, ...(note.trim() ? { note: note.trim() } : {}) }))}
         />
       );
     }
     const choose = (t: string) =>
-      t === "Allow once" ? void run(client.command("approval.allow", { task: card.task, call: card.call }))
-        : t === "Deny" ? void run(client.command("approval.deny", { task: card.task, call: card.call }))
+      t === "Allow once" ? void run(client.command("approval.allow", { task: card.task, call: card.workerCall ?? card.call }))
+        : t === "Deny" ? void run(client.command("approval.deny", { task: card.task, call: card.workerCall ?? card.call }))
         : setMode("note");
     return (
       <Pick
@@ -175,14 +184,14 @@ export function Chat({ client, workspace, onBack }: { client: DaemonClient; work
       {view.workers.length > 0 ? (
         <Box flexDirection="column" borderStyle="round" paddingX={1}>
           {view.workers.slice(-6).map((t) => (
-            <Text key={t.id}>#{t.id} {t.title} <Text dimColor>{t.provider} · {statusText(t.status)}</Text></Text>
+            <Text key={t.id}>#{t.id} {t.title} <Text dimColor>{t.provider} · {statusText(t.status, client.state.prs)}</Text></Text>
           ))}
         </Box>
       ) : null}
       {view.card ? (
         <Box flexDirection="column" borderStyle="single" paddingX={1} borderColor={cardFocus ? "yellow" : "gray"}>
           {cardFocus ? (
-            <CardAnswer key={view.card.kind + (view.card as { call?: string }).call + (view.card as { id?: string }).id} card={view.card} workspace={workspace} client={client} done={() => setMsg(undefined)} fail={setMsg} />
+            <CardAnswer key={view.card.kind + (view.card as { call?: string }).call + (view.card as { id?: string }).id} card={view.card} workspace={workspace} client={client} done={() => setMsg(undefined)} fail={setMsg} later={() => setFocus("input")} />
           ) : (
             <Text dimColor>An answer is waiting. Tab to answer.</Text>
           )}

@@ -21,6 +21,10 @@ final class LiveSync {
     private var workers: [String: [Int: WorkerProjector]] = [:]
     private var transcripts: [String: [Int: WorkerProjector]] = [:]
     private var diffs: [String: [Int: [String: [String]]]] = [:]
+    /// Reads made while a machine was connecting, by machine, deduped by command and args.
+    private var pendingReads: [String: [String: OutCommand]] = [:]
+    /// `evidence.get` replies, by machine and PR id.
+    private var evidence: [String: [Int: [Evidence]]] = [:]
     private var links: [String: LinkState] = [:]
     private var monitor: NWPathMonitor?
 
@@ -47,6 +51,7 @@ final class LiveSync {
 
     struct PendingSend {
         let machine: String, workspace: String, text: String, created: Date
+        var attachments: [Attachment] = []
     }
 
     init(store: AppStore) {
@@ -108,6 +113,11 @@ final class LiveSync {
     private func linkChanged(_ l: LinkState, _ id: String) {
         links[id] = l
         if l != .live { streams[id] = nil }
+        if l != .live, dictation?.machine == id { endDictation(.failed("Lost the connection to the Mac.")) }
+        // An upload cut off by a drop is not rejected: its message still waits in the outbox and uploads again.
+        if l != .live { for w in uploadWaits.values { w.fulfil(ok: false, error: nil) } }
+        // Reads asked for while connecting (a screen opened at launch) go out once the link is up.
+        if l == .live, let reads = pendingReads.removeValue(forKey: id) { for c in reads.values { transmit(c) } }
         publish()
     }
 
@@ -152,7 +162,7 @@ final class LiveSync {
         cache.remove(machine: id)
         machines.removeAll { $0.id == id }
         cacheLoaded.remove(id)
-        streams[id] = nil; states[id] = nil; agents[id] = nil; workers[id] = nil; transcripts[id] = nil; diffs[id] = nil; links[id] = nil; unsavedEvents[id] = nil
+        streams[id] = nil; states[id] = nil; agents[id] = nil; workers[id] = nil; transcripts[id] = nil; diffs[id] = nil; evidence[id] = nil; links[id] = nil; unsavedEvents[id] = nil
         outbox.removeAll { $0.machine == id }
         cache.saveOutbox(outbox)
         pendingSends = pendingSends.filter { $0.value.machine != id }
@@ -189,9 +199,15 @@ final class LiveSync {
         for (key, value) in cache.loadOpened(id) { applyOpened(key, value, machine: id) }
     }
 
+    private static func fileSafe(_ s: String) -> String {
+        String(s.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" })
+    }
+
     private func applyOpened(_ key: String, _ value: JSON, machine: String) {
+        if key.hasPrefix("repoov-") { store.repoHub.apply(overview: value, machine: machine) }
         if key.hasPrefix("pr-"), let pr = value["pr"]?.int { diffs[machine, default: [:]][pr] = Self.diffLines(value) }
         if key.hasPrefix("transcript-"), let task = value["task"]?.int { transcripts[machine, default: [:]][task] = Self.transcript(value) }
+        if key.hasPrefix("evidence-"), let pr = value["pr"]?.int { evidence[machine, default: [:]][pr] = Mapper.evidence(value) }
     }
 
     private static func diffLines(_ value: JSON) -> [String: [String]] {
@@ -226,6 +242,8 @@ final class LiveSync {
             s.entities["plan_limit"] = Self.index(j["plan_limits"]) { l in l["provider"]?.string.map { "\($0)|\(l["group"]?.string ?? "")" } }
             s.usage = j["usage"]
             s.settings = j["settings"]?.object ?? [:]
+            if let c = j["lead_catalog"] { s.settings["lead_catalog"] = c } // kept with the settings so the cache holds it
+            if let w = j["worker_clis"] { s.settings["worker_clis"] = w }
             s.syncedAt = .now
             states[m] = s
             flushOutbox(m)
@@ -250,7 +268,9 @@ final class LiveSync {
             if st.turn != turn { st = Stream(turn: turn, text: "") }
             st.text += text // a delta is one chunk of the reply
             streams[m, default: [:]][ws] = st
-        case .paired, .dictation, .unknown:
+        case .dictation(let j):
+            dictationFrame(j)
+        case .paired, .unknown:
             break
         }
         schedulePublish()
@@ -283,16 +303,36 @@ final class LiveSync {
         case "setting":
             // The settings upsert (id `global`) carries the fields that were set: merge them into the snapshot's.
             if id == "global", let fields = v?.object { s.settings.merge(fields) { $1 } } else { s.settings[id] = v }
+        case "lead_catalog":
+            if let p = v?["providers"] { s.settings["lead_catalog"] = p }
+        case "worker_cli":
+            var list = (s.settings["worker_clis"]?.array ?? []).filter { $0["provider"]?.string != id }
+            if let v { list.append(v) }
+            s.settings["worker_clis"] = .array(list)
         case "pr_diff":
             guard let v, let pr = v["pr"]?.int else { return }
             diffs[m, default: [:]][pr] = Self.diffLines(v)
             cache.saveOpened("pr-\(pr)", v, machine: m)
+        case "repo_overview":
+            guard let v else { return }
+            store.repoHub.apply(overview: v, machine: m)
+            if let ws = v["workspace"]?.string, let repo = v["repo"]?.string {
+                cache.saveOpened("repoov-" + Self.fileSafe("\(ws)-\(repo)"), v, machine: m)
+            }
+        case "repo_prs":
+            if let v { store.repoHub.apply(page: v, id: id, machine: m) }
+        case "gh_pr":
+            if let v { store.repoHub.apply(detail: v, machine: m) }
+        case "evidence":
+            guard let v, let pr = v["pr"]?.int else { return }
+            evidence[m, default: [:]][pr] = Mapper.evidence(v)
+            cache.saveOpened("evidence-\(pr)", v, machine: m)
         case "transcript":
             guard let v, let task = v["task"]?.int else { return }
             transcripts[m, default: [:]][task] = Self.transcript(v)
             cache.saveOpened("transcript-\(task)", v, machine: m)
         default:
-            break // evidence replies and entities this build does not know
+            break // entities this build does not know
         }
     }
 
@@ -326,29 +366,194 @@ final class LiveSync {
     }
 
     /// A read (`pr.diff`, `task.transcript`): nothing happens while the Mac is away, the cache answers.
-    func read(_ cmd: String, _ args: JSON, machine: String) {
-        guard links[machine] == .live else { return }
-        transmit(OutCommand(machine: machine, cmd: cmd, args: args))
+    /// `onFail` hears of a refused read (the Mac could not answer); a read that works answers with a state frame.
+    func read(_ cmd: String, _ args: JSON, machine: String, onFail: ((String) -> Void)? = nil) {
+        let c = OutCommand(machine: machine, cmd: cmd, args: args)
+        if let onFail { readHandlers[c.id] = onFail }
+        guard links[machine] == .live else {
+            // Not live yet: the cache answers now, and the newest copy of this read goes out when the link is up.
+            if conns[machine] != nil { pendingReads[machine, default: [:]]["\(cmd) \(Self.compactKey(args))"] = c }
+            return
+        }
+        transmit(c)
     }
 
+    private static func compactKey(_ j: JSON) -> String { j.data.flatMap { String(data: $0, encoding: .utf8) } ?? "" }
+
+    /// Callers of `refresh()` waiting for the daemon's ack, by command id.
+    private var refreshWaiters: [String: CheckedContinuation<Void, Never>] = [:]
+
+    /// Asks every live Mac to re-read plan limits, CLI status, PR checks and balance. Returns when each has acked,
+    /// or after 15 s. The new values arrive as ordinary state frames, so there is nothing to apply here.
+    func refresh() async {
+        let live = machines.filter { links[$0.id] == .live }
+        await withTaskGroup(of: Void.self) { group in
+            for m in live { group.addTask { @MainActor in await self.refresh(machine: m.id) } }
+        }
+    }
+
+    private func refresh(machine: String) async {
+        let c = OutCommand(machine: machine, cmd: "refresh", args: .obj([:]))
+        inflight[c.id] = c
+        await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
+            refreshWaiters[c.id] = k
+            transmit(c)
+            Task { try? await Task.sleep(for: .seconds(15)); finishRefresh(c.id) }
+        }
+    }
+
+    private func finishRefresh(_ id: String) { refreshWaiters.removeValue(forKey: id)?.resume() }
+
     private func transmit(_ c: OutCommand) {
-        guard let conn = conns[c.machine] else { return }
-        Task { _ = await conn.send(c.frame) }
+        guard conns[c.machine] != nil else { return }
+        enqueue(c.machine) { await self.deliver(c) }
     }
 
     private func flushOutbox(_ machine: String) {
-        guard let conn = conns[machine] else { return }
-        let waiting = outbox.filter { $0.machine == machine }
-        guard !waiting.isEmpty else { return }
-        Task { for c in waiting { _ = await conn.send(c.frame) } }
+        guard conns[machine] != nil else { return }
+        for c in outbox.filter({ $0.machine == machine }) { enqueue(machine) { await self.deliver(c) } }
     }
 
+    // MARK: Sending in order
+
+    /// Every frame to one Mac goes through this queue. An upload is a text frame, binary frames and an empty frame;
+    /// the daemon ends an upload at any text frame, so no other command may slip in between.
+    private var queueTails: [String: Task<Void, Never>] = [:]
+
+    private func enqueue(_ machine: String, _ op: @escaping @MainActor () async -> Void) {
+        let previous = queueTails[machine]
+        queueTails[machine] = Task { @MainActor in
+            await previous?.value
+            await op()
+        }
+    }
+
+    /// Sends one command. A message with attachments first uploads the ones this iPhone still holds; it stays in the
+    /// outbox while the Mac is away, and is dropped with a toast when the Mac refuses a file.
+    private func deliver(_ c: OutCommand) async {
+        guard let conn = conns[c.machine] else { return }
+        if c.cmd == "chat.send", let ids = c.args["attachments"]?.array?.compactMap(\.string) {
+            for id in ids {
+                switch await ensureUploaded(id, machine: c.machine) {
+                case .ok: continue
+                case .unavailable: return
+                case .rejected(let message):
+                    outbox.removeAll { $0.id == c.id }
+                    cache.saveOutbox(outbox)
+                    pendingSends[c.id] = nil
+                    publish()
+                    store.flash("Not sent: \(message)")
+                    return
+                }
+            }
+        }
+        _ = await conn.send(c.frame)
+    }
+
+    // MARK: Attachment uploads
+
+    private enum UploadResult { case ok, unavailable, rejected(String) }
+
+    /// The daemon's answer to one `attachment.upload`.
+    private final class UploadWait {
+        var result: (ok: Bool, error: String?)?
+        var continuation: CheckedContinuation<(ok: Bool, error: String?), Never>?
+
+        func fulfil(ok: Bool, error: String?) {
+            guard result == nil else { return }
+            result = (ok, error)
+            continuation?.resume(returning: (ok, error))
+            continuation = nil
+        }
+
+        func value() async -> (ok: Bool, error: String?) {
+            await withCheckedContinuation { k in
+                if let r = result { k.resume(returning: r) } else { continuation = k }
+            }
+        }
+    }
+
+    private var uploadWaits: [String: UploadWait] = [:]
+    /// Attachments the Mac has acked, so a repeated `chat.send` does not send them twice.
+    private var uploadedIDs: Set<String> = []
+    private static let uploadChunk = 64 * 1024
+    private static let uploadTimeout: Double = 60
+
+    /// Uploads a picked file now (the composer calls this at pick time). Progress and failure show on its chip.
+    func upload(_ id: String, machine: String) {
+        guard conns[machine] != nil else { return }
+        enqueue(machine) {
+            if case .rejected = await self.ensureUploaded(id, machine: machine) { /* the chip shows the failure */ }
+        }
+    }
+
+    private func ensureUploaded(_ id: String, machine: String) async -> UploadResult {
+        if uploadedIDs.contains(id) { return .ok }
+        let url = AttachmentStash.uploadURL(id)
+        // Nothing here to send: the Mac already has it (an upload of an earlier run), or the pick was discarded.
+        guard FileManager.default.fileExists(atPath: url.path) else { return .ok }
+        guard let conn = conns[machine], links[machine] == .live else { return .unavailable }
+        let meta = AttachmentStash.attachment(id)
+        let total = max((try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 1, 1)
+        let c = OutCommand(machine: machine, cmd: "attachment.upload",
+                           args: .obj(["id": .string(id), "name": .string(meta.name), "type": .string(meta.mime)]))
+        let wait = UploadWait()
+        uploadWaits[c.id] = wait
+        defer { uploadWaits[c.id] = nil }
+        store.uploads[id] = .uploading(0)
+        var sendOK = await conn.send(c.frame)
+        if sendOK, let handle = try? FileHandle(forReadingFrom: url) {
+            defer { try? handle.close() }
+            var sent = 0
+            while sendOK, wait.result == nil, let chunk = try? handle.read(upToCount: Self.uploadChunk), !chunk.isEmpty {
+                sendOK = await conn.sendBinaryAsync(chunk)
+                sent += chunk.count
+                store.uploads[id] = .uploading(Double(sent) / Double(total))
+            }
+        } else {
+            sendOK = false
+        }
+        if sendOK, wait.result == nil { sendOK = await conn.sendBinaryAsync(Data()) }   // the empty frame ends the upload
+        guard sendOK else { store.uploads[id] = nil; return .unavailable }
+        Task { try? await Task.sleep(for: .seconds(Self.uploadTimeout)); wait.fulfil(ok: false, error: nil) }
+        let outcome = await wait.value()
+        if outcome.ok || outcome.error?.contains("already exists") == true {
+            uploadedIDs.insert(id)
+            AttachmentStash.finishUpload(id)
+            store.uploads[id] = nil
+            return .ok
+        }
+        guard let error = outcome.error else { store.uploads[id] = nil; return .unavailable }   // dropped or timed out: try again later
+        store.uploads[id] = .failed(error)
+        return .rejected(error)
+    }
+
+    /// Reads that asked to hear of a refusal, by command id.
+    private var readHandlers: [String: (String) -> Void] = [:]
+
     private func ack(_ id: String, ok: Bool, error: String?, result: JSON?) {
+        if let h = readHandlers.removeValue(forKey: id) {
+            if !ok { h(error ?? "Your Mac could not read it.") }
+            return
+        }
+        if let d = dictation, d.startCommand == id {
+            guard ok else { return endDictation(.failed(error ?? "Dictation is not available on the Mac.")) }
+            // The daemon drops audio that arrives before this ack, so audio waits until now.
+            dictation?.ready = true
+            for chunk in d.pending { conns[d.machine]?.sendBinary(chunk) }
+            dictation?.pending = []
+            return
+        }
+        if let w = uploadWaits[id] {
+            w.fulfil(ok: ok, error: error)
+            return
+        }
         let cmd = outbox.first { $0.id == id } ?? inflight[id]
         outbox.removeAll { $0.id == id }
         cache.saveOutbox(outbox)
         inflight[id] = nil
         pendingSends[id] = nil
+        finishRefresh(id)
         // `workspace.create` replies `{workspace: <slug of the name>}`; `createWorkspace` already navigates to that slug.
         // API key commands answer with status only; the app keeps that status, never the key.
         if ok, let cmd, let provider = cmd.args["provider"]?.string {
@@ -366,10 +571,72 @@ final class LiveSync {
         }
     }
 
+    // MARK: Dictation
+
+    enum DictationEvent { case draft(String), final(String), failed(String) }
+
+    private struct ActiveDictation {
+        let id: String, machine: String, startCommand: String
+        let sink: (DictationEvent) -> Void
+        var ready = false
+        var pending: [Data] = []
+    }
+
+    private var dictation: ActiveDictation?
+
+    /// True when a paired Mac is live, so dictation can go there.
+    var canDictate: Bool { machines.contains { links[$0.id] == .live } }
+
+    /// Starts a dictation on the first live Mac and returns its id; nil when none is live.
+    /// `sink` gets each `draft`, then `final`, or `failed` once.
+    func dictationStart(sink: @escaping (DictationEvent) -> Void) -> String? {
+        guard dictation == nil, let m = machines.first(where: { links[$0.id] == .live })?.id, let conn = conns[m] else { return nil }
+        let id = UUID().uuidString.lowercased()
+        let c = OutCommand(machine: m, cmd: "dictation.start", args: .obj(["id": .string(id)]))
+        guard conn.sendNow(c.frame) else { return nil }
+        dictation = ActiveDictation(id: id, machine: m, startCommand: c.id, sink: sink)
+        return id
+    }
+
+    /// One chunk of 16 kHz mono 16-bit PCM.
+    func dictationPush(_ pcm: Data) {
+        guard let d = dictation else { return }
+        if d.ready { conns[d.machine]?.sendBinary(pcm) } else { dictation?.pending.append(pcm) }
+    }
+
+    /// Ends the recording. The `final` frame (or an error) follows through the sink.
+    func dictationStop() {
+        guard let d = dictation else { return }
+        let c = OutCommand(machine: d.machine, cmd: "dictation.stop", args: .obj(["id": .string(d.id)]))
+        if !(conns[d.machine]?.sendNow(c.frame) ?? false) { endDictation(.failed("Lost the connection to the Mac.")) }
+    }
+
+    /// Drops a dictation without waiting for its text; the daemon's `final` is ignored.
+    func dictationCancel() {
+        guard let d = dictation else { return }
+        dictation = nil
+        let c = OutCommand(machine: d.machine, cmd: "dictation.stop", args: .obj(["id": .string(d.id)]))
+        conns[d.machine]?.sendNow(c.frame)
+    }
+
+    private func dictationFrame(_ j: JSON) {
+        guard let d = dictation, j["id"]?.string == d.id else { return }
+        if let t = j["draft"]?.string { d.sink(.draft(t)) }
+        else if let t = j["final"]?.string { endDictation(.final(t)) }
+        else if let e = j["error"]?.string { endDictation(.failed("The Mac could not transcribe that (\(e)).")) }
+    }
+
+    private func endDictation(_ event: DictationEvent) {
+        guard let d = dictation else { return }
+        dictation = nil
+        d.sink(event)
+    }
+
     /// Chat text shows at once, marked queued while the Mac is away, and gives way to the daemon's `user_message` event.
-    func sendChat(_ text: String, workspace: String, machine: String) {
-        guard let c = command("chat.send", .obj(["workspace": .string(workspace), "text": .string(text)]), machine: machine) else { return }
-        pendingSends[c.id] = PendingSend(machine: machine, workspace: workspace, text: text, created: c.created)
+    func sendChat(_ text: String, attachments: [Attachment] = [], workspace: String, machine: String) {
+        let ids: JSON? = attachments.isEmpty ? nil : .array(attachments.map { .string($0.id) })
+        guard let c = command("chat.send", .obj(["workspace": .string(workspace), "text": .string(text), "attachments": ids]), machine: machine) else { return }
+        pendingSends[c.id] = PendingSend(machine: machine, workspace: workspace, text: text, created: c.created, attachments: attachments)
         publish()
     }
 
@@ -413,10 +680,13 @@ final class LiveSync {
                 guard let id = j["id"]?.int else { continue }
                 let live = workers[pm.id]?[id]?.activity ?? []
                 let full = transcripts[pm.id]?[id]?.activity ?? []
-                if let t = Mapper.task(j, activity: full.count > live.count ? full : live) { tasks.append(t) }
+                if var t = Mapper.task(j, activity: full.count > live.count ? full : live) {
+                    t.thinking = workers[pm.id]?[id]?.thinking ?? false
+                    tasks.append(t)
+                }
             }
             for j in s.entities["pr", default: [:]].values.sorted(by: { ($0["id"]?.int ?? 0) < ($1["id"]?.int ?? 0) }) {
-                if let id = j["id"]?.int, let p = Mapper.pr(j, diffs: diffs[pm.id]?[id] ?? [:]) { prs.append(p) }
+                if let id = j["id"]?.int, let p = Mapper.pr(j, diffs: diffs[pm.id]?[id] ?? [:], evidence: evidence[pm.id]?[id] ?? []) { prs.append(p) }
             }
             for j in s.entities["workspace", default: [:]].values.sorted(by: { ($0["name"]?.string ?? "").localizedCaseInsensitiveCompare($1["name"]?.string ?? "") == .orderedAscending }) {
                 if let w = workspace(j, machine: pm.id, tasks: tasks) {
@@ -463,7 +733,7 @@ final class LiveSync {
         }
         let queued = links[machine] != .live
         for p in pendingSends.values.filter({ $0.machine == machine && $0.workspace == id }).sorted(by: { $0.created < $1.created }) {
-            chat.append(ChatItem(kind: .user(p.text), time: Mapper.clock(p.created), queued: queued))
+            chat.append(ChatItem(kind: .user(p.text), time: Mapper.clock(p.created), queued: queued, attachments: p.attachments))
         }
         let repos = (j["repos"]?.array ?? []).compactMap { $0["id"]?.string }
         var checks: [String: String] = [:]
@@ -476,8 +746,10 @@ final class LiveSync {
         ws.archived = j["archived"]?.bool ?? false
         ws.machine = machine
         ws.checks = checks
+        ws.decisions = proj?.decisions ?? []
         ws.memory = (j["memory"]?.array ?? []).compactMap(\.string)
         ws.contextLimit = j["context_limit"]?.int
+        for (k, v) in j["worker_models"]?.object ?? [:] { if let p = Provider(wire: k), let id = v.string { ws.workerModels[p] = id } }
         ws.streaming = stream.map { !$0.text.isEmpty } ?? false
         if let ask = j["pending_ask"]?.string, answered[ask] == nil {
             ws.pendingAsk = pendingAsk(ask, proj: proj, machine: machine)
@@ -503,18 +775,56 @@ final class LiveSync {
     }
 
     private func applySettings(_ s: [String: JSON]) {
+        if let list = s["lead_catalog"]?.array {
+            let c = list.compactMap(LeadProvider.init(catalog:))
+            if !c.isEmpty, c != store.leadCatalog { store.leadCatalog = c }
+        }
+        if let list = s["worker_clis"]?.array {
+            var clis: [Provider: WorkerCli] = [:]
+            for j in list {
+                guard let p = Provider(wire: j["provider"]?.string) else { continue }
+                clis[p] = WorkerCli(installed: j["installed"]?.bool ?? false, version: j["version"]?.string,
+                                    signedIn: j["signed_in"]?.bool ?? false, account: j["account"]?.string,
+                                    plan: j["plan"]?.string, hint: j["hint"]?.string,
+                                    models: (j["models"]?.array ?? []).compactMap { m in
+                                        m["id"]?.string.map { WorkerModelInfo(id: $0, name: m["name"]?.string ?? $0) }
+                                    }, currentModel: j["current_model"]?.string)
+            }
+            if clis != store.workerClis { store.workerClis = clis }
+        }
         store.applyingRemote = true
         defer { store.applyingRemote = false }
         if let p = Pushback(wire: s["pushback"]?.string), store.pushback != p { store.pushback = p }
+        if let r = s["compact_prune_ratio"]?.double.map({ Int(($0 * 100).rounded()) }), store.compactPrune != r { store.compactPrune = r }
+        if let r = s["compact_summary_ratio"]?.double.map({ Int(($0 * 100).rounded()) }), store.compactSummary != r { store.compactSummary = r }
+        if let v = s["compact_keep_turns"]?.int, store.compactKeep != v { store.compactKeep = v }
+        let cm = s["compact_model"]?.string ?? "" // absent or null = the agent's own model
+        if store.compactModel != cm { store.compactModel = cm }
+        if let v = s["decisions_export"]?.bool, store.decisionsExport != v { store.decisionsExport = v }
         if let v = s["auto_rebase"]?.bool, store.autoRebase != v { store.autoRebase = v }
+        let del = s["delete_branch"]?.bool ?? true // absent = on
+        if store.deleteBranch != del { store.deleteBranch = del }
         if let v = s["max_workers"]?.int, store.maxWorkers != v { store.maxWorkers = v }
         if let m = MergeMethod(wire: s["merge_method"]?.string), store.mergeMethod != m { store.mergeMethod = m }
         if let m = LeadModel(provider: s["agent_provider"]?.string, model: s["agent_model"]?.string), store.leadModel != m { store.leadModel = m }
+        let limit = s["context_limit"]?.int
+        if store.defaultContextLimit != limit { store.defaultContextLimit = limit }
+        var macModels: [Provider: String] = [:]
+        for (k, v) in s["worker_models"]?.object ?? [:] { if let p = Provider(wire: k), let id = v.string { macModels[p] = id } }
+        if store.macWorkerModels != macModels { store.macWorkerModels = macModels }
         // Key status only; the balance comes from `usage.balance`.
         for (provider, status) in s["api_keys"]?.object ?? [:] {
             let isSet = status["set"]?.bool ?? false
             if store.apiKeys[provider]?.isSet != isSet { store.apiKeys[provider] = APIKeyStatus(isSet: isSet, balance: store.apiKeys[provider]?.balance) }
         }
         if let p = Provider(wire: s["worker_provider"]?.string), store.workerProvider != p { store.workerProvider = p }
+        // Push status only: whether the Mac has an APNs key, and whether the toggle is on.
+        let pushOn = s["push_enabled"]?.bool ?? false
+        let configured = s["push"]?["configured"]?.bool ?? false
+        let sandbox = s["push"]?["sandbox"]?.bool ?? false
+        if store.pushEnabled != pushOn { store.pushEnabled = pushOn }
+        if store.pushConfigured != configured { store.pushConfigured = configured }
+        if store.pushSandbox != sandbox { store.pushSandbox = sandbox }
+        PushCenter.shared.sync(enabled: pushOn && configured)
     }
 }

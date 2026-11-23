@@ -35,15 +35,21 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/github/gh.ts` | `GitHub` over `gh`: clone, create (private), PR open/update/merge/close/list/diff, repo default merge method; `parseDiff` |
 | `src/github/rebase.ts` | `autoRebase`: rebase open task branches in their worktrees after a merge; optional `onConflict` callback |
 | `src/github/handlers.ts` | `createPrHandlers`: `pr.merge`, `pr.close`, `pr.diff`; `SETTINGS_ID` |
+| `src/github/overview.ts` | `RepoReader`: read-only `repo.overview`, `repo.prs`, `pr.view` for the Repos tab (gh + git, 30 s cache) |
+| `src/github/overview.test.ts` | Tests for `RepoReader` (real temp git, fake gh) |
 | `src/github/testkit.ts` | Test only: bare remote, fake `gh`, store harness, `exec` (prepare then apply) |
 | `src/github/github.test.ts` | Stream F tests for the GitHub layer and PR handlers |
 | `src/workspace/manager.ts` | `WorkspaceManager`: folders under the root, clone, create, inspect folder, unpushed-work check |
 | `src/workspace/handlers.ts` | `createWorkspaceHandlers`: `workspace.create/update/archive/restore/delete`, `repo.add/remove`; `WorkerControl` hook |
 | `src/workspace/workspace.test.ts` | Stream F tests for workspace handlers (real temp git repos) |
 | `src/agent/lead.ts` | `LeadAgent`: turn loop, steer/follow-up, pause/resume, crash recovery, compaction triggers, usage rows |
+| `src/agent/attachments.ts` | Attachment limits, classify (image, text, file), saved copy under `<workspace>/.oasis/attachments`, `.oasis/` git exclude, user-message rendering |
 | `src/agent/request.ts`, `view.ts` | Request builder (model input from the log only) and the compaction-aware log view |
 | `src/agent/prompt.ts` | System prompt layers, pushback levels, per-workspace prompt snapshot |
-| `src/agent/compaction.ts` | Compaction prompt and size/idle rules |
+| `src/agent/compaction.ts` | Two-tier compaction: settings (`compactSettings`), prune and summary rules, idle rule, prompts |
+| `src/agent/decisions.ts` | Decision log derived from `decision` / `decision_updated` events; request lines, worker-brief block |
+| `src/agent/history.ts` | `oasis.search_history`: search of the whole session log with snippets |
+| `src/agent/tiers.test.ts` | Tests for prune, rolling summary, decisions and history search |
 | `src/agent/pricing.ts`, `balance.ts` | DeepSeek peak/off-peak pricing, usage records, balance poller |
 | `src/agent/errors.ts` | Failure code and reset time for the `error` event |
 | `src/agent/retry.ts`, `recorder.ts`, `tokens.ts` | Provider retry wrapper, session recorder (to `src/testing/fixtures/recorded/`), token estimate |

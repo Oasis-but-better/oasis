@@ -237,6 +237,12 @@ export class Store implements Tx {
     this.db.prepare("INSERT INTO tokens (hash, device, created_at) VALUES (?, ?, ?)").run(hash, device, this.now());
   }
 
+  /** The device name a token was issued to, or undefined. */
+  tokenDevice(hash: string): string | undefined {
+    const r = this.db.prepare("SELECT device FROM tokens WHERE hash = ?").get(hash) as { device: string } | undefined;
+    return r?.device;
+  }
+
   isTokenValid(hash: string): boolean {
     const r = this.db.prepare("SELECT revoked_at FROM tokens WHERE hash = ?").get(hash) as { revoked_at: string | null } | undefined;
     return !!r && r.revoked_at === null;

@@ -65,5 +65,6 @@ The agent itself bills the API, so its cost is tracked separately and does not u
 
 - Camera, Photos and Files. An attachment starts uploading to mac-mini when it is picked, so Send is quick; Send waits until uploads finish.
 - While mac-mini is out of reach, the file stays on the iPhone and uploads with the waiting message.
-- On the Mac, the file is stored with the session, and the `user_message` event references it by id. The agent reads it from there and can pass it to a worker in a brief.
+- On the Mac, the file is stored in the data dir, and the `user_message` event references it by id. What the lead sees, and the saved copy it can pass to a worker, are in [../daemon/agent-loop.md](../daemon/agent-loop.md), "Attachments".
+- Photos are resized to 2000 px and sent as JPEG; other files go as they are. At most 10 per message, 20 MB each. The composer shows a chip per file with a thumbnail or name, a progress ring while it uploads, and a remove button.
 - A message can be only attachments.

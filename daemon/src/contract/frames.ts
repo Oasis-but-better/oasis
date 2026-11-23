@@ -3,7 +3,7 @@
 import type { LogEvent } from "./events.ts";
 import type { Command } from "./commands.ts";
 import type {
-  EntityName, Machine, Plan, PlanLimit, PullRequest, Settings, Task, UsageSummary, Workspace,
+  EntityName, LeadCatalogProvider, Machine, WorkerCliStatus, Plan, PlanLimit, PullRequest, Settings, Task, UsageSummary, Workspace,
 } from "./entities.ts";
 
 // ---- From the app ----
@@ -43,6 +43,10 @@ export interface SnapshotFrame {
   plan_limits: PlanLimit[];
   usage: UsageSummary;
   settings: Settings;
+  /** The lead's provider and model choices with real context windows. */
+  lead_catalog?: LeadCatalogProvider[];
+  /** Each worker CLI: installed, version, sign-in and plan, as the CLI reports them. */
+  worker_clis?: WorkerCliStatus[];
 }
 
 export interface EventFrame {

@@ -111,8 +111,27 @@ export class DaemonClient implements Commander {
   private waiting = new Map<string, (a: AckFrame) => void>();
   private listeners = new Set<() => void>();
   closed = false;
+  private userClosed = false;
 
   constructor(private readonly opts: ClientOptions) {}
+
+  /** The daemon went away (a restart): try again every 1 to 5 s until it is back, then refresh from the snapshot. */
+  private reconnect(delay = 1000): void {
+    if (this.userClosed) return;
+    setTimeout(() => {
+      if (this.userClosed) return;
+      this.connect().then(
+        () => {
+          this.closed = false;
+          for (const l of this.listeners) l();
+        },
+        (e: unknown) => {
+          if (e instanceof Error && e.message === "unpaired") return; // a revoked token will not come back
+          this.reconnect(Math.min(delay * 2, 5000));
+        },
+      );
+    }, delay);
+  }
 
   /** Opens the socket and resolves once the snapshot arrived. Rejects with `unpaired` when the token is not valid. */
   connect(): Promise<void> {
@@ -141,6 +160,7 @@ export class DaemonClient implements Commander {
         this.closed = true;
         for (const [id, w] of this.waiting) w({ type: "ack", id, ok: false, error: "disconnected from the daemon" });
         if (!ready) reject(new Error(code === 4401 ? "unpaired" : "closed"));
+        else this.reconnect();
         for (const l of this.listeners) l();
       });
     });
@@ -165,6 +185,7 @@ export class DaemonClient implements Commander {
   }
 
   close(): void {
+    this.userClosed = true;
     this.ws?.close();
   }
 }

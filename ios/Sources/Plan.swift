@@ -58,11 +58,12 @@ extension AppStore {
         plans[id] = plan
     }
 
-    func startPlan(_ id: String) {
+    /// `model` is the user's pick for this run's workers on the workspace's default CLI; nil = the workspace default.
+    func startPlan(_ id: String, model: String? = nil) {
         guard !isStarted(id) else { return }
         if mode == .live, let plan = plans[id] {
             // The daemon marks the plan started; the card flips when its state frame arrives.
-            live?.command("plan.start", .obj(["plan": .string(id), "version": .num(plan.current.number)]),
+            live?.command("plan.start", .obj(["plan": .string(id), "version": .num(plan.current.number), "model": .str(model)]),
                           machine: machine(of: plan.workspace), label: "Start")
             return
         }
@@ -132,6 +133,8 @@ struct PlanSheet: View {
     var openRoute: (Route) -> Void
     @State private var shown: Int?
     @State private var drafts: [Int: String] = [:]
+    /// The model picked for this start; nil = the workspace's default.
+    @State private var model: String?
 
     var body: some View {
         NavigationStack {
@@ -171,8 +174,16 @@ struct PlanSheet: View {
             ForEach(v.tasks) { t in
                 taskCard(t, prior: prior?.tasks.first { $0.id == t.id }, editable: editable, number: number)
             }
+            if editable, let ws = store.workspace(plan.workspace) {
+                let p = ws.workerProvider
+                Card {
+                    Row(icon: "cpu", title: "Worker model", detail: "For \(p.title) tasks") {
+                        WorkerModelPicker(provider: p, selection: $model, inherited: ws.workerModels[p] != nil ? ("Workspace default", ws.workerModels[p]) : ("Mac default", store.macWorkerModels[p]))
+                    }
+                }
+            }
             if editable {
-                Button("Start \(v.tasks.count) task\(v.tasks.count == 1 ? "" : "s")") { store.startPlan(id) }
+                Button("Start \(v.tasks.count) task\(v.tasks.count == 1 ? "" : "s")") { store.startPlan(id, model: model) }
                     .buttonStyle(.oasis(.primary))
                     .needsMac("Start")
                     .frame(maxWidth: .infinity)

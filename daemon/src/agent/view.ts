@@ -1,5 +1,7 @@
-// What the model can see of a session log: the latest compaction summary, the last two user turns before it
-// (kept verbatim), and every event after it. Pure functions over log lines.
+// What the model can see of a session log: the latest tier-2 summary, the events before it that it kept verbatim
+// (`keep_from_seq`; older logs: the last two user turns), and every event after it. Tier-1 prunes (`compacted` with
+// reason "prune") do not cut the log: they set `pruneBefore`, and the request builder stubs old tool output and drops
+// old thinking below it. Pure functions over log lines.
 
 import type { AgentLogEvent } from "../contract/index.ts";
 
@@ -15,6 +17,25 @@ export interface View {
   /** Markdown summary of everything before `events`, if the session was compacted. */
   summary?: string;
   events: AgentLogEvent[];
+  /** Tier 1: tool results and thinking with a lower seq are pruned (the highest prune point in the log). */
+  pruneBefore?: number;
+}
+
+/** Tool results under this size are kept: a stub would not be smaller. */
+export const PRUNE_MIN_BYTES = 400;
+
+/** Tools whose result is the user's answer or a record: never pruned. */
+const KEEP_RESULTS = new Set(["oasis.ask_user", "oasis.propose_plan", "oasis.request_approval", "oasis.propose_memory", "oasis.record_decision"]);
+
+export const isPrunableResult = (tool: string, bytes: number): boolean => bytes >= PRUNE_MIN_BYTES && !KEEP_RESULTS.has(tool);
+
+/** `[output of <tool> <short target> removed — run it again to see it]` */
+export function pruneStub(tool: string, input: Record<string, unknown>): string {
+  const pick = ["file_path", "path", "pattern", "command", "url", "query", "task", "pr", "repo", "id"].map((k) => input[k]).find((v) => typeof v === "string" || typeof v === "number");
+  const first = pick ?? Object.values(input).find((v) => typeof v === "string");
+  const target = first === undefined ? "" : String(first).replace(/\s+/g, " ").trim();
+  const short = target.length > 60 ? `${target.slice(0, 59)}…` : target;
+  return `[output of ${tool}${short ? ` ${short}` : ""} removed — run it again to see it]`;
 }
 
 const isModelEvent = (e: AgentLogEvent): boolean => MODEL_TYPES.has(e.type);
@@ -26,39 +47,86 @@ function groupStart(events: AgentLogEvent[], i: number): number {
   return j;
 }
 
+/** Moves `start` back to cover any assistant message whose tool call is still unanswered before it. */
+function coverOpenCalls(events: AgentLogEvent[], start: number): number {
+  const answered = new Set<string>();
+  for (const e of events) if (e.type === "tool_result") answered.add(e.call);
+  let out = start;
+  events.forEach((e, i) => {
+    if (e.type === "tool_call" && !answered.has(e.call) && i < start) out = Math.min(out, groupStart(events, i));
+  });
+  return out;
+}
+
 /**
- * Index in `events` where the verbatim tail starts: the second-last `user_message`, moved back to cover any
- * assistant message whose tool call is still unanswered. 0 means the tail is everything (nothing to compact).
+ * Index in `events` where the verbatim tail starts: the `keep`-th last `user_message` (default 2), moved back to
+ * cover any assistant message whose tool call is still unanswered. 0 means the tail is everything (nothing to compact).
  */
-export function keptTailStart(events: AgentLogEvent[]): number {
+export function keptTailStart(events: AgentLogEvent[], keep = 2): number {
   const users: number[] = [];
   events.forEach((e, i) => {
     if (e.type === "user_message") users.push(i);
   });
-  if (users.length < 2) return 0;
-  let start = users[users.length - 2]!;
-  const answered = new Set<string>();
-  for (const e of events) if (e.type === "tool_result") answered.add(e.call);
-  events.forEach((e, i) => {
-    if (e.type === "tool_call" && !answered.has(e.call) && i < start) start = Math.min(start, groupStart(events, i));
-  });
-  return start;
+  if (users.length < keep) return 0;
+  return coverOpenCalls(events, users[users.length - keep]!);
+}
+
+/** Rough size of an event in tokens, from the log fields alone (for choosing the half point). */
+function eventSize(e: AgentLogEvent): number {
+  switch (e.type) {
+    case "user_message": case "assistant_text": return Math.ceil(e.text.length / 4);
+    case "thinking": return e.tokens ?? Math.ceil((e.text?.length ?? 0) / 4);
+    case "tool_call": return Math.ceil(JSON.stringify(e.input).length / 4);
+    case "tool_result": return Math.ceil((e.bytes ?? e.preview?.length ?? 0) / 4);
+    default: return 20;
+  }
+}
+
+/**
+ * Tier 2 cut: where the verbatim part starts. The summary covers roughly the older half by size, but the last
+ * `keep` user turns always stay. 0 means nothing can be summarized.
+ */
+export function summaryCut(events: AgentLogEvent[], keep: number): number {
+  const kept = keptTailStart(events, keep);
+  if (kept === 0) return 0;
+  const sizes = events.map(eventSize);
+  const total = sizes.reduce((a, b) => a + b, 0);
+  let run = 0;
+  let mid = 0;
+  for (; mid < events.length; mid++) {
+    run += sizes[mid]!;
+    if (run >= total / 2) break;
+  }
+  let half = mid;
+  while (half < events.length && events[half]!.type !== "user_message") half++;
+  if (half >= events.length) half = kept; // no user turn after the middle: keep only what the floor demands
+  return coverOpenCalls(events, Math.min(kept, half));
+}
+
+/** The latest tier-2 compaction in `all`, or -1. */
+function lastSummary(all: AgentLogEvent[]): number {
+  for (let i = all.length - 1; i >= 0; i--) {
+    const e = all[i]!;
+    if (e.type === "compacted" && e.reason !== "prune") return i;
+  }
+  return -1;
+}
+
+function summaryView(all: AgentLogEvent[]): View {
+  const c = lastSummary(all);
+  if (c < 0) return { events: all.filter(isModelEvent) };
+  const prior = summaryView(all.slice(0, c));
+  const compacted = all[c] as Extract<AgentLogEvent, { type: "compacted" }>;
+  const kept = compacted.keep_from_seq !== undefined
+    ? prior.events.filter((e) => e.seq >= compacted.keep_from_seq!)
+    : prior.events.slice(keptTailStart(prior.events));
+  return { summary: compacted.summary, events: [...kept, ...all.slice(c + 1).filter(isModelEvent)] };
 }
 
 /** The model's view of `all` (one session's lines, oldest first). */
 export function buildView(all: AgentLogEvent[]): View {
-  let c = -1;
-  for (let i = all.length - 1; i >= 0; i--) {
-    if (all[i]!.type === "compacted") {
-      c = i;
-      break;
-    }
-  }
-  if (c < 0) return { events: all.filter(isModelEvent) };
-  const prior = buildView(all.slice(0, c));
-  const compacted = all[c] as Extract<AgentLogEvent, { type: "compacted" }>;
-  return {
-    summary: compacted.summary,
-    events: [...prior.events.slice(keptTailStart(prior.events)), ...all.slice(c + 1).filter(isModelEvent)],
-  };
+  const view = summaryView(all);
+  let pruneBefore = 0;
+  for (const e of all) if (e.type === "compacted" && e.reason === "prune" && e.prune_before_seq !== undefined) pruneBefore = Math.max(pruneBefore, e.prune_before_seq);
+  return pruneBefore ? { ...view, pruneBefore } : view;
 }

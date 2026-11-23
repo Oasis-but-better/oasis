@@ -16,7 +16,7 @@ export type ChatRow =
   | { kind: "tool"; call: string; tool: string; summary: string; status: "running" | "ok" | "failed"; preview?: string }
   | { kind: "ask"; call: string; questions: AskQuestion[]; open: boolean }
   | { kind: "plan"; id: string; version: number | undefined; tasks: PlanTask[]; started: boolean; open: boolean }
-  | { kind: "approval"; call: string; task: number; command: string; reason?: string; open: boolean }
+  | { kind: "approval"; call: string; task: number; command: string; reason?: string; open: boolean; workerCall?: string }
   | { kind: "memory"; call: string; note: string; reason: string; open: boolean }
   | { kind: "note"; text: string }
   | { kind: "error"; text: string };
@@ -74,7 +74,8 @@ export function chatView(state: ClientState, workspace: string): ChatView {
       case "turn_ended": busy = false; break;
       case "turn_paused": busy = false; break;
       case "error": rows.push({ kind: "error", text: e.message ?? e.code }); busy = false; break;
-      case "compacted": rows.push({ kind: "note", text: `compacted (${e.reason}): ${e.tokens_before} to ${e.tokens_after} tokens` }); break;
+      case "compacted": rows.push({ kind: "note", text: `${e.reason === "prune" ? "pruned" : "compacted"} (${e.reason}): ${e.tokens_before} to ${e.tokens_after} tokens` }); break;
+      case "decision": rows.push({ kind: "note", text: `Decision recorded: ${e.title}` }); break;
       case "tool_call": {
         const input = e.input;
         const done = results.has(e.call) || answered.has(str(input.id));
@@ -83,13 +84,19 @@ export function chatView(state: ClientState, workspace: string): ChatView {
           const id = str(input.id);
           const versions = Object.values(state.plans).filter((p: Plan) => p.id === id);
           const latest = versions.reduce<Plan | undefined>((m, p) => (!m || p.version > m.version ? p : m), undefined);
-          const started = latest?.started ?? false;
-          rows.push({ kind: "plan", id, version: latest?.version, tasks: (input.tasks as PlanTask[] | undefined) ?? latest?.tasks ?? [], started, open: !started && latest !== undefined });
+          // Each call made its own version: match it by its tasks. Only the latest version can still be started.
+          const sent = JSON.stringify(input.tasks ?? null);
+          const own = versions.find((p) => JSON.stringify(p.tasks) === sent) ?? latest;
+          const started = own?.started ?? false;
+          const isLatest = own !== undefined && own === latest;
+          rows.push({ kind: "plan", id, version: own?.version, tasks: (input.tasks as PlanTask[] | undefined) ?? own?.tasks ?? [], started, open: isLatest && !started });
         } else if (e.tool === "oasis.request_approval") {
           const task = Number(input.task);
           const waiting = tasks.find((t) => t.id === task)?.status.kind === "waiting";
+          // The daemon keys an approval by the worker's call id; the lead names its card freely. Send the worker's.
+          const needed = [...(state.events[`worker:${task}`] ?? [])].reverse().find((w) => w.type === "approval_needed") as { call?: string } | undefined;
           rows.push({
-            kind: "approval", call: str(input.id), task, command: str(input.command),
+            kind: "approval", call: str(input.id), task, command: str(input.command), ...(needed?.call ? { workerCall: needed.call } : {}),
             ...(input.reason ? { reason: str(input.reason) } : {}), open: !done && (tasks.some((t) => t.id === task) ? waiting : true),
           });
         } else if (e.tool === "oasis.propose_memory") {

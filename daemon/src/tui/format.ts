@@ -1,22 +1,29 @@
 // One-line text for tasks and log events. Pure.
 
-import type { LogEvent, Task, TaskStatus } from "../contract/index.ts";
+import type { LogEvent, PullRequest, Task, TaskStatus } from "../contract/index.ts";
 
-export function statusText(s: TaskStatus): string {
+/** Oasis PR ids are not GitHub numbers: show the GitHub number, or "branch" for a repo with no remote. */
+function prLabel(id: number, prs?: PullRequest[]): string {
+  const p = prs?.find((x) => x.id === id);
+  if (!p) return `PR ${id}`;
+  return p.number !== undefined ? `PR #${p.number}` : `branch ${p.branch}`;
+}
+
+export function statusText(s: TaskStatus, prs?: PullRequest[]): string {
   switch (s.kind) {
     case "running": return `running (${s.phase})`;
     case "retrying": return `retrying (attempt ${s.attempt})`;
     case "stuck": return `stuck: ${s.reason}`;
     case "waiting": return `waiting for approval: ${s.command}`;
-    case "prReady": return `PR #${s.pr} ready`;
-    case "changesRequested": return `changes requested on PR #${s.pr}`;
-    case "merged": return `merged (PR #${s.pr})`;
+    case "prReady": return `${prLabel(s.pr, prs)} ready`;
+    case "changesRequested": return `changes requested on ${prLabel(s.pr, prs)}`;
+    case "merged": return `merged (${prLabel(s.pr, prs)})`;
     case "queued": return "queued";
     case "stopped": return "stopped";
   }
 }
 
-export const taskLine = (t: Task): string => `#${t.id} ${t.title} · ${t.provider} · ${statusText(t.status)}`;
+export const taskLine = (t: Task, prs?: PullRequest[]): string => `#${t.id} ${t.title} · ${t.provider} · ${statusText(t.status, prs)}`;
 
 const clip = (s: string, n: number) => {
   const one = s.replace(/\s+/g, " ").trim();
@@ -35,6 +42,10 @@ export function eventText(e: LogEvent): string {
       return `tool ${String(a.tool ?? a.vendor_tool ?? "")} ${clip(JSON.stringify(a.input ?? a.target ?? ""), 80)}`;
     case "tool_result":
       return `result ${a.ok === false ? "failed" : "ok"} ${clip(String(a.preview ?? a.summary ?? ""), 80)}`;
+    case "phase":
+      return `phase ${String(a.phase ?? "")}${a.summary ? ` · ${String(a.summary)}` : ""}`;
+    case "thinking":
+      return `thinking: ${clip(String(a.text ?? ""), 100)}`;
     case "error":
       return `error ${String(a.code)} ${clip(String(a.message ?? ""), 80)}`;
     default:

@@ -3,7 +3,7 @@
 
 import { AGENT_EVENT_TYPES, WORKER_EVENT_TYPES } from "./events.ts";
 import type { AgentLogEvent, LogEvent, WorkerLogEvent } from "./events.ts";
-import { COMMAND_NAMES } from "./commands.ts";
+import { COMMAND_NAMES, REFRESH_KINDS } from "./commands.ts";
 import type { Command } from "./commands.ts";
 import type { ClientFrame, ServerFrame, TypedCommandFrame } from "./frames.ts";
 
@@ -20,6 +20,7 @@ const opt = (v: V): V => (x) => x === undefined || v(x);
 const arr = (v: V): V => (x) => Array.isArray(x) && x.every(v);
 const oneOf = (...vals: string[]): V => (x) => typeof x === "string" && vals.includes(x);
 const rec = (v: V): V => (x) => isObj(x) && Object.values(x).every(v);
+const recOf = (key: V, v: V): V => (x) => isObj(x) && Object.entries(x).every(([k, val]) => key(k) && v(val));
 const shape = (fields: Record<string, V>): V => (x) =>
   isObj(x) && Object.entries(fields).every(([k, v]) => v(x[k]));
 const nullable = (v: V): V => (x) => x === null || v(x);
@@ -60,9 +61,14 @@ const agentBodies: Record<(typeof AGENT_EVENT_TYPES)[number], V> = {
   }),
   user_action: shape({ action: str, plan: opt(str), pr: opt(num), method: opt(str), repo: opt(str), source: str }),
   compacted: shape({
-    reason: oneOf("idle", "size", "manual"), summary: str, idle_minutes: opt(num),
-    tokens_before: num, tokens_after: num,
+    reason: oneOf("idle", "size", "manual", "prune"), summary: str, idle_minutes: opt(num),
+    tokens_before: num, tokens_after: num, keep_from_seq: opt(num), prune_before_seq: opt(num),
+    pruned_results: opt(num), pruned_thinking: opt(num), summary_model: opt(str),
   }),
+  decision: shape({
+    id: str, workspace: str, title: str, decision: str, why: str, rejected: opt(arr(str)), source_seq: opt(arr(num)),
+  }),
+  decision_updated: shape({ id: str, status: oneOf("active", "retired"), note: opt(str), source: str }),
   context: shape({
     tasks: arr(shape({ id: num, title: str, status: str })),
     prs: arr(shape({ id: num, task: num, state: str })),
@@ -150,12 +156,13 @@ const commandArgs: Record<Command["cmd"], V> = {
     pr: num, note: str, provider: opt(provider),
     line_comments: opt(arr(shape({ path: str, line: num, code: opt(str), text: str }))),
   }),
-  "plan.start": shape({ plan: str, version: num }),
-  "task.retry": shape({ task: num, note: opt(str) }),
+  "plan.start": shape({ plan: str, version: num, model: opt(str) }),
+  "task.retry": shape({ task: num, note: opt(str), model: opt(str) }),
   "task.stop": shape({ task: num }),
   "pr.merge": shape({ pr: num, method: opt(oneOf("squash", "merge", "rebase")) }),
   "pr.close": shape({ pr: num }),
   "session.compact": shape({ workspace: str }),
+  "decision.update": shape({ workspace: str, id: str, status: oneOf("active", "retired"), note: opt(str) }),
   "workspace.create": shape({
     name: str, agent_provider: str, agent_model: opt(str), worker_provider: provider,
     source: (x) =>
@@ -165,7 +172,7 @@ const commandArgs: Record<Command["cmd"], V> = {
         (x.kind === "folder" && str(x.path))),
   }),
   "workspace.update": shape({
-    workspace: str, memory: opt(arr(str)), agent_provider: opt(str), agent_model: opt(str), worker_provider: opt(provider),
+    workspace: str, memory: opt(arr(str)), agent_provider: opt(str), agent_model: opt(str), worker_provider: opt(provider), worker_models: opt(recOf(provider, (v) => v === null || str(v))),
     context_limit: opt((v) => v === null || num(v)),
     checks: opt(rec((v) => v === null || str(v))),
   }),
@@ -176,18 +183,27 @@ const commandArgs: Record<Command["cmd"], V> = {
   "repo.remove": shape({ workspace: str, repo: str }),
   "settings.update": shape({
     pushback: opt(oneOf("gentle", "balanced", "firm")), agent_provider: opt(str), agent_model: opt(str),
-    worker_provider: opt(provider), auto_rebase: opt(bool), max_workers: opt(num), lead_can_merge: opt(bool),
+    worker_provider: opt(provider), auto_rebase: opt(bool), max_workers: opt(num), lead_can_merge: opt(bool), push_enabled: opt(bool),
     context_limit: opt((v) => v === null || num(v)),
+    worker_models: opt(recOf(provider, (v) => v === null || str(v))),
+    compact_prune_ratio: opt(num), compact_summary_ratio: opt(num), compact_keep_turns: opt(num),
+    compact_model: opt((v) => v === null || str(v)), decisions_export: opt(bool),
   }),
   "provider.connect": shape({ provider: str }),
   "provider.disconnect": shape({ provider: str }),
   "apikey.set": shape({ provider: str, key: str }),
   "apikey.remove": shape({ provider: str }),
+  "push.register": shape({ token: str, environment: oneOf("development", "production") }),
+  "push.configure": shape({ key: opt(str), key_id: opt(str), team_id: opt(str), bundle_id: opt(str), sandbox: opt(bool), remove: opt(bool) }),
   "pr.diff": shape({ pr: num }),
+  "repo.overview": shape({ workspace: str, repo: str, fresh: opt(bool) }),
+  "repo.prs": shape({ workspace: str, repo: str, state: oneOf("open", "merged", "closed"), cursor: opt(str), fresh: opt(bool) }),
+  "pr.view": shape({ workspace: str, repo: str, number: num, fresh: opt(bool) }),
   "task.transcript": shape({ task: num }),
   "evidence.get": shape({ pr: num, item: opt(str) }),
   "attachment.upload": shape({ id: str, name: str, type: str }),
   "device.revoke": shape({ device: str }),
+  "refresh": shape({ what: opt(arr(oneOf(...REFRESH_KINDS))) }),
   "dictation.start": shape({ id: str }),
   "dictation.stop": shape({ id: str }),
 };
@@ -234,7 +250,7 @@ export function parseClientFrame(input: unknown): Result<ClientFrame> {
   }
 }
 
-const isEntity = oneOf("workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence");
+const isEntity = oneOf("workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "repo_overview", "repo_prs", "gh_pr");
 
 /** Parse a frame the daemon sent. Snapshot bodies are checked for their top-level keys only. */
 export function parseServerFrame(input: unknown): Result<ServerFrame> {

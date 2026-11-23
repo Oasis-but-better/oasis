@@ -212,11 +212,35 @@ struct SettingsPageView: View {
             Text(pushbackNote).font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4).padding(.top, -14)
             Card {
                 toggle("Ask before planning", "The agent asks what is unclear before it splits work", $store.askFirst)
+            }
+            SectionLabel(text: "Long conversations")
+            Card {
+                Menu {
+                    ForEach([30, 40, 50, 60, 70], id: \.self) { n in Button("\(n)% of context") { store.compactPrune = n } }
+                } label: { Row(icon: nil, title: "Drop old tool output at", detail: "No model call; the agent can run a tool again") { ValueChevron(value: "\(store.compactPrune)%") } }
+                .buttonStyle(.plain)
                 Hairline(inset: 16)
                 Menu {
-                    ForEach([70, 80, 90], id: \.self) { n in Button("\(n)% of context") { store.compactAt = n } }
-                } label: { Row(icon: nil, title: "Compact the agent at") { ValueChevron(value: "\(store.compactAt)%") } }
+                    ForEach([70, 80, 90], id: \.self) { n in Button("\(n)% of context") { store.compactSummary = max(n, store.compactPrune + 5) } }
+                } label: { Row(icon: nil, title: "Summarize older turns at", detail: "Decisions are saved first") { ValueChevron(value: "\(store.compactSummary)%") } }
                 .buttonStyle(.plain)
+                Hairline(inset: 16)
+                Menu {
+                    ForEach([4, 6, 10, 15, 20], id: \.self) { n in Button("\(n) turns") { store.compactKeep = n } }
+                } label: { Row(icon: nil, title: "Keep word for word", detail: "Your latest messages stay as written") { ValueChevron(value: "\(store.compactKeep) turns") } }
+                .buttonStyle(.plain)
+                Hairline(inset: 16)
+                Menu {
+                    Button("Same as the agent") { store.compactModel = "" }
+                    ForEach(LeadProvider.all.filter { $0.ready != false }) { p in
+                        Menu(p.title) {
+                            ForEach(p.models, id: \.id) { m in Button(m.name ?? m.id) { store.compactModel = "\(p.id)/\(m.id)" } }
+                        }
+                    }
+                } label: { Row(icon: nil, title: "Summary model") { ValueChevron(value: store.compactModel.isEmpty ? "Same as the agent" : String(store.compactModel.split(separator: "/", maxSplits: 1).last ?? "")) } }
+                .buttonStyle(.plain)
+                Hairline(inset: 16)
+                toggle("Keep decisions in the repo", "Workers update docs/decisions.md in their PRs", $store.decisionsExport)
             }
             SectionLabel(text: "Skills the agent loads")
             Card {
@@ -248,6 +272,18 @@ struct SettingsPageView: View {
                 } label: { Row(icon: "timer", title: "Check timeout") { ValueChevron(value: "\(store.checkTimeout) min") } }
                 .buttonStyle(.plain)
             }
+            Card {
+                ForEach(Array(Provider.allCases.filter { store.mode == .demo || store.workerClis[$0]?.installed == true }.enumerated()), id: \.element) { i, p in
+                    if i > 0 { Hairline() }
+                    Row(icon: p.icon, title: "Default model", detail: p.title) {
+                        WorkerModelPicker(provider: p, selection: Binding(
+                            get: { store.macWorkerModels[p] },
+                            set: { store.macWorkerModels[p] = $0 }))
+                    }
+                }
+            }
+            Text("Used when a workspace or task picks no model. \"CLI default\" passes no model flag.")
+                .font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4).padding(.top, -14)
             Text("More workers finish sooner but use your plan faster. A worker that fails its check \(store.retryLimit) times stops and asks you.")
                 .font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4).padding(.top, -14)
             Card {
@@ -275,6 +311,13 @@ struct SettingsPageView: View {
             }
 
         case .notifications:
+            Card {
+                Row(icon: nil, title: "Push notifications", detail: store.pushNote) {
+                    Toggle("", isOn: Binding(get: { store.pushEnabled && store.pushConfigured }, set: { store.setPush($0) }))
+                        .labelsHidden().tint(T.toggle)
+                        .disabled(!store.pushConfigured || store.mode != .live)
+                }
+            }
             Card {
                 toggle("An agent asks a question", nil, $store.notifyQuestions)
                 Hairline(inset: 16)

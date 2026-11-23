@@ -3,7 +3,7 @@
 // Agent sessions and worker sessions both use `tool_call`, `tool_result` and `thinking`
 // with different fields: pick the union by the session prefix (see guards.ts).
 
-import type { Billing, Phase, Pushback, SessionId, Source, ThinkingVisibility, ToolKind, WorkerProvider } from "./common.ts";
+import type { Billing, DecisionStatus, Phase, Pushback, SessionId, Source, ThinkingVisibility, ToolKind, WorkerProvider } from "./common.ts";
 
 /** Fields the store adds to every line. */
 export interface Envelope {
@@ -79,6 +79,8 @@ export interface AgentToolResultEvent {
   ok: boolean;
   bytes?: number;
   preview?: string;
+  /** The output's first lines (at most OUTPUT_CHARS), when it differs from `preview`; for the app's tool rows. */
+  output?: string;
   /** Blob id of the full output. */
   spill?: string;
 }
@@ -100,27 +102,70 @@ export interface UserActionEvent {
   /** e.g. start_plan, merge_pr, close_pr, add_repo, remove_repo. */
   action: string;
   plan?: string;
+  /** Oasis's PR id. */
   pr?: number;
+  /** The PR's GitHub number, when it has one. */
+  pr_number?: number;
   method?: string;
   repo?: string;
   source: Source;
 }
 
+export type CompactReason = "idle" | "size" | "manual" | "prune";
+
+/**
+ * Two tiers (daemon/agent-loop.md, "Compaction"). `reason: "prune"` is tier 1, no model call: old tool outputs and
+ * thinking before `prune_before_seq` are stubbed or dropped when the request is built; `summary` is "". Any other
+ * reason is tier 2: `summary` replaces every model event before `keep_from_seq` (absent in older logs: the last two
+ * user turns were kept).
+ */
 export interface CompactedEvent {
   type: "compacted";
-  reason: "idle" | "size" | "manual";
+  reason: CompactReason;
   idle_minutes?: number;
   tokens_before: number;
   tokens_after: number;
-  /** Markdown. */
+  /** Markdown. Empty for a prune. */
   summary: string;
+  /** Tier 2: seq of the first event kept verbatim. */
+  keep_from_seq?: number;
+  /** Tier 1: tool results and thinking with a lower seq are pruned. */
+  prune_before_seq?: number;
+  /** Tier 1: how many tool results were stubbed and thinking blocks dropped. */
+  pruned_results?: number;
+  pruned_thinking?: number;
+  /** Tier 2: the model that wrote the summary, when it is not the lead's. */
+  summary_model?: string;
+}
+
+/** One entry of the workspace decision log, written by the lead with `oasis.record_decision`. */
+export interface DecisionEvent {
+  type: "decision";
+  /** Per workspace: `d1`, `d2`, ... */
+  id: string;
+  workspace: string;
+  title: string;
+  decision: string;
+  why: string;
+  rejected?: string[];
+  /** Seq of the user messages in this session the decision came from. */
+  source_seq?: number[];
+}
+
+/** The user retired or restored a decision (`decision.update`). Only the user writes this; history is kept. */
+export interface DecisionUpdatedEvent {
+  type: "decision_updated";
+  id: string;
+  status: DecisionStatus;
+  note?: string;
+  source: Source;
 }
 
 /** Live state appended before each request (daemon/agent-loop.md). */
 export interface ContextEvent {
   type: "context";
   tasks: { id: number; title: string; status: string }[];
-  prs: { id: number; task: number; state: string }[];
+  prs: { id: number; number?: number; task: number; state: string }[];
   plan?: { id: string; version: number } | null;
   plan_limits: { provider: WorkerProvider; used?: number; resets_at?: string }[];
   /** Open asks, approvals and memory proposals, by call id. */
@@ -156,7 +201,7 @@ export interface OasisToolInputs {
   };
   "oasis.request_approval": { id: string; task: number; command: string; reason?: string; tries?: number };
   "oasis.propose_memory": { id: string; note: string; reason: string };
-  "oasis.start_worker": { task: number; title: string; repo: string; branch: string; provider: WorkerProvider };
+  "oasis.start_worker": { task: number; title: string; repo: string; branch: string; provider: WorkerProvider; model?: string };
   "oasis.message_worker": { task: number; brief_add?: string; criteria_add?: string[] };
   "oasis.stop_worker": { task: number };
   "oasis.handoff": { task: number; to: WorkerProvider; note?: string };
@@ -167,6 +212,9 @@ export interface OasisToolInputs {
   "oasis.read_task": { task: number };
   "oasis.list_prs": Record<string, never>;
   "oasis.set_check": { repo: string; command?: string };
+  "oasis.search_history": { query: string; limit?: number };
+  "oasis.record_decision": { title: string; decision: string; why: string; rejected?: string[]; source_seq?: number[] };
+  "oasis.read_decision": { id: string };
 }
 
 export type OasisToolName = keyof OasisToolInputs;
@@ -187,6 +235,9 @@ export const OASIS_TOOL_NAMES = [
   "oasis.read_task",
   "oasis.list_prs",
   "oasis.set_check",
+  "oasis.search_history",
+  "oasis.record_decision",
+  "oasis.read_decision",
 ] as const satisfies readonly OasisToolName[];
 
 export type AgentEvent =
@@ -201,6 +252,8 @@ export type AgentEvent =
   | UserAnswerEvent
   | UserActionEvent
   | CompactedEvent
+  | DecisionEvent
+  | DecisionUpdatedEvent
   | ContextEvent
   | WorkerReportEvent
   /** The lead's provider call failed after its retries; the turn stopped (daemon/agent-loop.md, "Failures"). */
@@ -303,8 +356,12 @@ export interface EvidenceEvent {
   kind: "screenshot" | "recording" | "log";
   caption: string;
   seconds?: number;
-  /** Blob id of the file. */
+  /** Blob id of the file: a JPEG at most 1200 px on the long side for a screenshot. */
   file?: string;
+  /** File name in `.oasis-pr/`. */
+  name?: string;
+  /** Hash of the description it came with. A newer description replaces the older batch. */
+  batch?: string;
 }
 
 export type WorkerEvent =
@@ -336,7 +393,7 @@ export type EventBody = AgentEvent | WorkerEvent;
 
 export const AGENT_EVENT_TYPES = [
   "user_message", "turn_started", "turn_ended", "turn_paused", "thinking", "assistant_text",
-  "tool_call", "tool_result", "user_answer", "user_action", "compacted", "context", "worker_report", "error",
+  "tool_call", "tool_result", "user_answer", "user_action", "compacted", "decision", "decision_updated", "context", "worker_report", "error",
 ] as const satisfies readonly AgentEvent["type"][];
 
 export const WORKER_EVENT_TYPES = [

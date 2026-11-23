@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { WorkerEvent } from "../contract/index.ts";
-import { AcpMapper, parseAgyUsage } from "./antigravity.ts";
+import { AcpMapper, agyAddDirs, agyResultSummary, parseAgyUsage } from "./antigravity.ts";
 import { ClaudeMapper, commonGitDir, sandboxSettings } from "./claude.ts";
 import { CodexMapper, createCodexLimitReader, parseRolloutLimits, unwrapShell } from "./codex.ts";
 import { readFileSync } from "node:fs";
@@ -223,5 +223,28 @@ describe("antigravity mapper", () => {
     expect(out[0]?.windows[1]?.used).toBeCloseTo(0.1);
     expect(out[1]?.windows[0]?.used).toBe(1);
     expect(parseAgyUsage("garbage", new Date())).toEqual([]);
+  });
+});
+
+describe("Antigravity run_command results and worktree git dir", () => {
+  const raw = (code: number, out: string) =>
+    `Created At: 2026-11-21T19:28:02-05:00\nCompleted At: 2026-11-21T19:28:04-05:00\nCommand exited with code ${code}.\n\nThere were sandbox errors that may or may not be related to the failure.\n\nCommand output:\n${out}\n`;
+
+  it("summarises the exit code and first output line, not the timestamps", () => {
+    expect(agyResultSummary(raw(128, "fatal: not a git repository: /r/.git/worktrees/task-1"))).toBe("exit 128 · fatal: not a git repository: /r/.git/worktrees/task-1");
+    expect(agyResultSummary(raw(0, "On branch main"))).toBe("On branch main");
+    expect(agyResultSummary("plain text")).toBe("plain text");
+  });
+
+  it("adds the main repo's .git for a linked worktree, nothing for a plain repo", () => {
+    const root = mkdtempSync(join(tmpdir(), "agy-dirs-"));
+    const wt = join(root, "wt");
+    mkdirSync(join(root, "repo", ".git", "worktrees", "task-1"), { recursive: true });
+    mkdirSync(wt);
+    writeFileSync(join(wt, ".git"), `gitdir: ${join(root, "repo", ".git", "worktrees", "task-1")}\n`);
+    expect(agyAddDirs(wt)).toEqual(["--add-dir", join(root, "repo", ".git")]);
+    const plain = join(root, "plain");
+    mkdirSync(join(plain, ".git"), { recursive: true });
+    expect(agyAddDirs(plain)).toEqual([]);
   });
 });

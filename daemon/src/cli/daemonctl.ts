@@ -7,6 +7,7 @@ import { keychainKeySource, startDaemon as startDaemonProcess } from "../daemon/
 import { Store } from "../store/index.ts";
 import { defaultBrowserPaths, playwrightLauncher } from "../tools/index.ts";
 import type { CliContext } from "./context.ts";
+import { realRunner } from "./runner.ts";
 import { autostartEnabled } from "./launchd.ts";
 import { DEFAULT_PORT, LAUNCHD_LABEL } from "./paths.ts";
 import { daemonEntry, liveSlot, readState } from "./slots.ts";
@@ -56,6 +57,7 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
     port: portOf(ctx),
     keys: keychainKeySource(ctx.runner),
     balanceFetch: globalThis.fetch,
+    cliRunner: realRunner,
     ...(browser ? { browser: playwrightLauncher(browserPaths) } : {}),
   });
   const { port } = daemon;

@@ -62,6 +62,8 @@ export interface WorkerRunAdapter extends WorkerAdapter {
   rawLog(task: number): string | undefined;
   /** The vendor's own session id, once known. Handoff and resume use it. */
   sessionId(task: number): string | undefined;
+  /** Change the model for the task's next run (a retry with another model). Absent = the CLI's default. */
+  setModel?(task: number, model: string | undefined): void;
 }
 
 export type { WorkerProvider };

@@ -1,7 +1,7 @@
 // End to end over a real socket: pair, hello, workspace, chat with the fake provider, a plan, a worker (fake CLI).
 // No network, no Keychain: keys come from an in-memory source and `gh` is never called for a folder source.
 
-import { mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage, fauxText, fauxToolCall, type FauxProviderHandle } from "@earendil-works/pi-ai";
@@ -137,6 +137,21 @@ describe("daemon end to end", () => {
     expect(deltas.map((d) => d.text).join("")).toContain("Hello from the lead agent");
   });
 
+  it("chat.send with attachments: refuses unknown ids, logs the ids, saves the file next to the workspace", async () => {
+    const ws = await createWorkspace();
+    expect(await client.cmd("chat.send", { workspace: ws, text: "see", attachments: ["nope"] })).toMatchObject({ ok: false, error: "attachment not uploaded: nope" });
+    const dir = join(daemon.store.dataDir, "attachments");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "f1"), Buffer.from([0, 1, 2, 3]));
+    writeFileSync(join(dir, "f1.json"), JSON.stringify({ id: "f1", name: "dump.bin", type: "application/octet-stream", bytes: 4 }));
+    fake.setResponses([fauxAssistantMessage([fauxText("Got the file, thanks for sending it over.")])]);
+    expect(await client.cmd("chat.send", { workspace: ws, text: "", attachments: ["f1"] })).toMatchObject({ ok: true });
+    await client.until(() => client.events("assistant_text").length > 0, "assistant_text");
+    expect(client.events("user_message")[0]).toMatchObject({ attachments: ["f1"] });
+    expect(existsSync(join(repo, ".oasis", "attachments", "f1-dump.bin"))).toBe(true);
+    expect(sh(repo, "status", "--porcelain")).toBe("");
+  });
+
   it("a plan: propose, plan.start, the lead starts a worker, task states reach the app", async () => {
     const ws = await createWorkspace();
     const repoId = daemon.store.list<{ repos: { id: string }[] }>("workspaces")[0]!.repos[0]!.id;
@@ -159,15 +174,26 @@ describe("daemon end to end", () => {
     await client.until(() => client.states("plan").length > 0, "plan state");
     expect(client.states("plan")[0]).toMatchObject({ id: "p1:1", value: { id: "p1", version: 1, started: false } });
 
-    expect(await client.cmd("plan.start", { plan: "p1", version: 1 })).toMatchObject({ ok: true });
-    expect(client.states("plan").at(-1)).toMatchObject({ value: { started: true } });
+    expect(await client.cmd("plan.start", { plan: "p1", version: 1, model: "opus" })).toMatchObject({ ok: true });
+    expect(client.states("plan").at(-1)).toMatchObject({ value: { started: true, worker_model: "opus" } });
 
     await client.until(() => client.states("task").some((t) => ["prReady", "stuck", "stopped"].includes((t.value as { status: { kind: string } }).status.kind)), "worker end");
     const kinds = client.states("task").map((t) => (t.value as { status: { kind: string } }).status.kind);
     expect(kinds).toContain("queued");
     expect(kinds).toContain("running");
     expect(client.events("tool_call").some((e) => (e as { tool?: string }).tool === "oasis.start_worker")).toBe(true);
-    expect(daemon.store.get("tasks", "1")).toBeTruthy();
+    // The plan's model applies to a task on the workspace's default CLI.
+    expect(daemon.store.get("tasks", "1")).toMatchObject({ provider: "claude-code", model: "opus" });
+  });
+});
+
+describe("refresh", () => {
+  it("acks ok with what ran, and skips a repeat inside the debounce", async () => {
+    const first = await client.cmd("refresh", { what: ["limits"] });
+    expect(first).toMatchObject({ ok: true, result: { refreshed: ["limits"], skipped: [] } });
+    const again = await client.cmd("refresh", { what: ["limits"] });
+    expect(again).toMatchObject({ ok: true, result: { refreshed: [], skipped: ["limits"] } });
+    expect(await client.cmd("refresh", { what: ["nope"] })).toMatchObject({ ok: false });
   });
 });
 
@@ -212,6 +238,29 @@ describe("contract gaps", () => {
     expect(last().api_keys.deepseek).toMatchObject({ set: false });
   });
 
+  it("decision.update: only the user retires or restores; the log keeps every line", async () => {
+    const ws = await createWorkspace();
+    daemon.store.appendEvent(`agent:${ws}`, { type: "decision", id: "d1", workspace: ws, title: "Use SQLite", decision: "SQLite", why: "simple" });
+    expect(await client.cmd("decision.update", { workspace: ws, id: "d1", status: "retired", note: "moved to Postgres" })).toMatchObject({ ok: true });
+    expect(await client.cmd("decision.update", { workspace: ws, id: "d1", status: "active" })).toMatchObject({ ok: true });
+    const updates = daemon.store.readEvents(`agent:${ws}`).filter((e) => e.type === "decision_updated");
+    expect(updates).toMatchObject([{ id: "d1", status: "retired", note: "moved to Postgres", source: "ios" }, { id: "d1", status: "active" }]);
+    await client.until(() => client.of("event").filter((f) => (f.event as { type: string }).type === "decision_updated").length === 2, "decision_updated frames");
+    expect(await client.cmd("decision.update", { workspace: ws, id: "d9", status: "retired" })).toMatchObject({ ok: false });
+    expect(await client.cmd("decision.update", { workspace: ws, id: "d1", status: "gone" })).toMatchObject({ ok: false });
+  });
+
+  it("settings.update compaction: ratios, keep turns, summary model, export", async () => {
+    expect(await client.cmd("settings.update", { compact_prune_ratio: 0.4, compact_summary_ratio: 0.7, compact_keep_turns: 6, compact_model: "deepseek/deepseek-flash", decisions_export: true })).toMatchObject({ ok: true });
+    expect(client.states("setting").at(-1)!.value).toMatchObject({ compact_prune_ratio: 0.4, compact_summary_ratio: 0.7, compact_keep_turns: 6, compact_model: "deepseek/deepseek-flash", decisions_export: true });
+    expect(await client.cmd("settings.update", { compact_prune_ratio: 0.8 })).toMatchObject({ ok: false }); // not below the summary point
+    expect(await client.cmd("settings.update", { compact_summary_ratio: 1.5 })).toMatchObject({ ok: false });
+    expect(await client.cmd("settings.update", { compact_keep_turns: 1 })).toMatchObject({ ok: false });
+    expect(await client.cmd("settings.update", { compact_model: "nonsense" })).toMatchObject({ ok: false });
+    expect(await client.cmd("settings.update", { compact_model: null })).toMatchObject({ ok: true });
+    expect(client.states("setting").at(-1)!.value).not.toHaveProperty("compact_model");
+  });
+
   it("agent_model and context_limit: workspace.update and settings.update store them", async () => {
     const ws = await createWorkspace();
     expect(await client.cmd("workspace.update", { workspace: ws, agent_model: "deepseek-v4-pro", context_limit: 300_000 })).toMatchObject({ ok: true });
@@ -226,6 +275,16 @@ describe("contract gaps", () => {
     expect(await client.cmd("settings.update", { context_limit: 0 })).toMatchObject({ ok: false });
     expect(await client.cmd("settings.update", { context_limit: null })).toMatchObject({ ok: true });
     expect(client.states("setting").at(-1)!.value).not.toHaveProperty("context_limit");
+  });
+
+  it("settings.update worker_models: merges per CLI, null clears, bad id refused", async () => {
+    expect(await client.cmd("settings.update", { worker_models: { codex: "gpt-5.6-terra", "claude-code": "opus" } })).toMatchObject({ ok: true });
+    expect(client.states("setting").at(-1)!.value).toMatchObject({ worker_models: { codex: "gpt-5.6-terra", "claude-code": "opus" } });
+    expect(await client.cmd("settings.update", { worker_models: { codex: null } })).toMatchObject({ ok: true });
+    expect(client.states("setting").at(-1)!.value).toMatchObject({ worker_models: { "claude-code": "opus" } });
+    expect(await client.cmd("settings.update", { worker_models: { "claude-code": "--help" } })).toMatchObject({ ok: false });
+    expect(await client.cmd("settings.update", { worker_models: { "claude-code": null } })).toMatchObject({ ok: true });
+    expect(client.states("setting").at(-1)!.value).not.toHaveProperty("worker_models");
   });
 
   it("startDaemon resumes an answered-but-not-resumed pause", async () => {

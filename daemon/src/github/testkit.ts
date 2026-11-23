@@ -144,3 +144,8 @@ export async function exec(h: Harness, handler: CommandHandler<never, never>, ar
   const prepared = hh.prepare ? await hh.prepare(args as never, ctx) : undefined;
   return h.store.runCommand(id, (tx) => hh.apply(tx, args as never, prepared, ctx)).result;
 }
+
+/** An untracked file, so `git status` is dirty. */
+export function writeDirty(dir: string, file: string): void {
+  writeFileSync(join(dir, file), "dirty\n");
+}

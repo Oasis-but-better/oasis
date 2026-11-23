@@ -9,9 +9,11 @@ export type MergeMethod = "squash" | "merge" | "rebase";
 
 export type Phase = "plan" | "build" | "check" | "pr";
 
+export type DecisionStatus = "active" | "retired";
+
 export type Pushback = "gentle" | "balanced" | "firm";
 
-/** Where a user-originated event came from, e.g. "ios" or "ios:pr_review". */
+/** Where a user-originated event came from: "ios", "tui" (the terminal UI), or a qualified form like "ios:pr_review". */
 export type Source = string;
 
 /** `agent:<workspace>` or `worker:<task>`. */

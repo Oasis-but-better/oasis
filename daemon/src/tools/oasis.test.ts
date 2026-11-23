@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { PullRequest, Task, Workspace } from "../contract/index.ts";
-import { createBus } from "../core/index.ts";
+import { createBus, type BusTopics } from "../core/index.ts";
 import { createPrHandlers, GitHub } from "../github/index.ts";
 import { WorkspaceManager, createWorkspaceHandlers } from "../workspace/index.ts";
 import { createLeadTools } from "./index.ts";
@@ -36,11 +36,11 @@ describe("registry", () => {
     const { list } = tools(fakeWorkers().svc);
     const effect = (n: string) => list.find((t) => t.name === n)?.effect;
     for (const n of ["oasis.ask_user", "oasis.propose_plan", "oasis.request_approval", "oasis.propose_memory"]) expect(effect(n), n).toBe("needsUser");
-    for (const n of ["oasis.start_worker", "oasis.message_worker", "oasis.stop_worker", "oasis.handoff", "oasis.run_check", "oasis.merge_pr", "oasis.set_check"]) {
+    for (const n of ["oasis.start_worker", "oasis.message_worker", "oasis.stop_worker", "oasis.handoff", "oasis.run_check", "oasis.merge_pr", "oasis.set_check", "oasis.record_decision"]) {
       expect(effect(n), n).toBe("changesState");
     }
-    for (const n of ["oasis.list_tasks", "oasis.read_task", "oasis.read_evidence", "oasis.list_prs"]) expect(effect(n), n).toBe("readOnly");
-    expect(list).toHaveLength(15);
+    for (const n of ["oasis.list_tasks", "oasis.read_task", "oasis.read_evidence", "oasis.list_prs", "oasis.read_decision", "oasis.search_history"]) expect(effect(n), n).toBe("readOnly");
+    expect(list).toHaveLength(18);
   });
 
   it("createLeadTools has unique names and every schema is an object schema", () => {
@@ -140,6 +140,7 @@ describe("worker tools call WorkerService", () => {
       ["oasis.start_worker", { task: 1, title: "T", repo: "me/app", branch: "a/../b", provider: "codex" }],
       ["oasis.start_worker", { task: 1, title: "T", repo: "me/app", branch: "b", provider: "gpt" }],
       ["oasis.start_worker", { task: 1.5, title: "T", repo: "me/app", branch: "b", provider: "codex" }],
+      ["oasis.start_worker", { task: 1, title: "T", repo: "me/app", branch: "b", provider: "codex", model: "--help" }],
       ["oasis.message_worker", { task: 1 }],
       ["oasis.handoff", { task: 1, to: "nobody" }],
       ["oasis.stop_worker", {}],
@@ -147,6 +148,15 @@ describe("worker tools call WorkerService", () => {
     ];
     for (const [name, input] of bad) expect((await by[name]?.run(input, ctx))?.ok, `${name} ${JSON.stringify(input)}`).toBe(false);
     expect(w.calls).toHaveLength(0);
+  });
+
+  it("passes an optional worker model to the service", async () => {
+    k = kit();
+    const w = fakeWorkers();
+    const { by } = tools(w.svc);
+    const r = await by["oasis.start_worker"]?.run({ task: 1, title: "T", repo: "me/app", branch: "b", provider: "claude-code", model: "opus" }, k.ctx());
+    expect(r?.ok).toBe(true);
+    expect(w.calls[0]).toEqual({ fn: "start", args: ["ws1", { task: 1, title: "T", repo: "me/app", branch: "b", provider: "claude-code", model: "opus" }] });
   });
 
   it("turns a throwing service into a failed result", async () => {
@@ -253,5 +263,40 @@ describe("F integration", () => {
     const { by } = tools(fakeWorkers().svc, []);
     const r = await by["oasis.merge_pr"]?.run({ pr: 9 }, k.ctx());
     expect(r).toMatchObject({ ok: false, preview: "no handler for pr.merge" });
+  });
+});
+
+describe("decision log tools", () => {
+  const S = "agent:ws1";
+  it("record_decision appends a linked `decision` event; the same title is not recorded twice; read_decision shows it in full", async () => {
+    k = kit();
+    const events: string[] = [];
+    const bus = createBus<BusTopics>();
+    bus.on("event", (e) => events.push(e.type));
+    const by = Object.fromEntries(createOasisTools({ workers: fakeWorkers().svc, handlers: [], bus }).map((t) => [t.name, t]));
+    const first = k.store.appendEvent(S, { type: "user_message", source: "ios", text: "use sqlite, not postgres" });
+    const r = await by["oasis.record_decision"]!.run({ title: "Use SQLite", decision: "SQLite for storage", why: "one file", rejected: ["Postgres"] }, k.ctx());
+    expect(r).toMatchObject({ ok: true });
+    const d = k.store.readEvents(S).find((e) => e.type === "decision");
+    expect(d).toMatchObject({ id: "d1", workspace: "ws1", title: "Use SQLite", rejected: ["Postgres"], source_seq: [first.seq] });
+    expect(events).toEqual(["decision"]);
+    expect(await by["oasis.record_decision"]!.run({ title: "use sqlite", decision: "x", why: "y" }, k.ctx("call-2"))).toMatchObject({ ok: true, preview: "Already recorded d1" });
+    expect(k.store.readEvents(S).filter((e) => e.type === "decision")).toHaveLength(1);
+    const bad = await by["oasis.record_decision"]!.run({ title: "T", decision: "D", why: "W", source_seq: [9999] }, k.ctx("call-3"));
+    expect(bad.ok).toBe(false);
+    const read = await by["oasis.read_decision"]!.run({ id: "d1" }, k.ctx());
+    expect(read.output).toContain("Rejected: Postgres");
+    expect((await by["oasis.read_decision"]!.run({ id: "d9" }, k.ctx())).ok).toBe(false);
+  });
+
+  it("search_history reads the whole log, read-only", async () => {
+    k = kit();
+    const by = Object.fromEntries(createOasisTools({ workers: fakeWorkers().svc, handlers: [], bus: createBus() }).map((t) => [t.name, t]));
+    k.store.appendEvent(S, { type: "user_message", source: "ios", text: "remember the staging password is rotated monthly" });
+    const hit = await by["oasis.search_history"]!.run({ query: "staging rotated" }, k.ctx());
+    expect(hit.ok).toBe(true);
+    expect(hit.output).toMatch(/\[seq \d+ · .* · user_message\].*staging password/);
+    expect((await by["oasis.search_history"]!.run({ query: "nothing here" }, k.ctx())).preview).toBe("No matches");
+    expect((await by["oasis.search_history"]!.run({ query: "" }, k.ctx())).ok).toBe(false);
   });
 });

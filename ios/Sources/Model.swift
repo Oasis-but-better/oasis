@@ -15,6 +15,12 @@ enum Route: Hashable {
     case connection(Connection)
     case transcript(Int)
     case workspaceSettings(String)
+    /// The decisions the agent recorded in a workspace.
+    case decisions(String)
+    /// Every PR on a repo, from any author; `repo` is `owner/name`.
+    case repoPRs(workspace: String, repo: String)
+    /// A GitHub PR no Oasis task opened, by its GitHub number.
+    case ghPR(workspace: String, repo: String, number: Int)
 }
 
 /// Everything Oasis signs in to, shown with one row style and one detail page.
@@ -46,6 +52,32 @@ enum Provider: String, CaseIterable, Identifiable {
     var version: String {
         switch self { case .claude: "2.4.1"; case .codex: "0.61.0"; case .antigravity: "1.2.0" }
     }
+    /// Models offered in demo mode: ones each CLI really lists. Live mode reads them from `worker_clis`.
+    var demoModels: [WorkerModelInfo] {
+        switch self {
+        case .claude: [WorkerModelInfo(id: "opus", name: "Opus"), WorkerModelInfo(id: "sonnet", name: "Sonnet"), WorkerModelInfo(id: "haiku", name: "Haiku")]
+        case .codex: [WorkerModelInfo(id: "gpt-5.6-terra", name: "GPT-5.6-Terra"), WorkerModelInfo(id: "gpt-5.6-luna", name: "GPT-5.6-Luna")]
+        case .antigravity: [WorkerModelInfo(id: "gemini-3.8-flash-high", name: "Gemini 3.8 Flash (High)"),
+                            WorkerModelInfo(id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6 (Thinking)")]
+        }
+    }
+}
+/// One model a worker CLI can run on; `id` is what its model flag takes.
+struct WorkerModelInfo: Equatable, Identifiable {
+    let id: String
+    var name: String
+}
+/// One worker CLI as its own status commands report it. Never holds a token.
+struct WorkerCli: Equatable {
+    var installed: Bool
+    var version: String?
+    var signedIn: Bool
+    var account: String?
+    var plan: String?
+    var hint: String?
+    /// What the CLI can run on. "Default" (no flag) is always offered besides these.
+    var models: [WorkerModelInfo] = []
+    var currentModel: String?
 }
 enum Pushback: String, CaseIterable { case gentle = "Gentle", balanced = "Balanced", firm = "Firm" }
 enum MergeMethod: String, CaseIterable {
@@ -98,6 +130,10 @@ struct Activity: Identifiable {
     var title: String
     var output: String? = nil
     var isError = false
+    /// The worker's own words (an assistant message): the transcript shows `output ?? title` as prose, not a tool row.
+    var prose = false
+    /// A phase change ("Writing code"): the transcript shows it as a divider, not a step.
+    var divider = false
 }
 
 struct WorkerTask: Identifiable {
@@ -114,6 +150,10 @@ struct WorkerTask: Identifiable {
     var provider: Provider = .claude
     /// The repo the worker's branch lives in. A worker runs in exactly one repo; nil means the workspace's first.
     var repo: String? = nil
+    /// The worker is mid-thought: its live line reads "Thinking".
+    var thinking = false
+    /// The model the worker ran with. Nil = the CLI's default.
+    var model: String? = nil
 }
 
 struct FileChange: Identifiable {
@@ -155,6 +195,8 @@ struct Evidence: Identifiable {
         case screenshot(MockScreen)
         case recording(MockScreen, seconds: Int)
         case log(command: String, output: String, passed: Bool)
+        /// A real screenshot from the worker (a JPEG preview the Mac made from the PR's image).
+        case photo(Data)
     }
     let id = UUID()
     var kind: Kind
@@ -183,9 +225,20 @@ struct PullRequest: Identifiable {
     var state: PRState
     var touchesUI = false
     var evidence: [Evidence] = []
+    /// The GitHub number; nil for a local repo with no remote. Labels use `label`, routes use `id`.
+    var number: Int? = nil
+    var label: String { "#\(number ?? id)" }
     var proofs: [CriterionProof] = []
     /// The repo the PR is open in; nil means the workspace's first.
     var repo: String? = nil
+    /// Branch the PR merges into; nil reads as main.
+    var base: String? = nil
+    var url: URL? = nil
+    /// The description the worker wrote for GitHub, Markdown.
+    var body: String? = nil
+    /// GitHub's checks and review decision, synced every minute.
+    var githubChecks: String? = nil
+    var review: String? = nil
 }
 
 enum ChatKind {
@@ -201,8 +254,8 @@ enum ChatKind {
     /// The agent's context was compacted here, after `idleMinutes` without a message and
     /// while the prompt cache was still warm. Older turns survive only as `summary` (Markdown).
     case compacted(turns: Int, idleMinutes: Int, summary: String)
-    /// Tool calls the agent itself made while answering, collapsed to one line.
-    case tools([String])
+    /// Back-to-back tool calls the agent itself made (reads, commands, lookups), as one row that opens to each call and its result.
+    case tools([ToolStep])
     /// A live card for one worker; it reads the task, so it updates in place.
     case worker(Int)
     /// A state-changing tool call the agent made: merging a PR, messaging a worker, a handoff.
@@ -212,6 +265,25 @@ enum ChatKind {
     case planned(id: String)
     /// What the memory card left behind: the saved note, or a quiet row when it was discarded.
     case memory(saved: Bool, note: String)
+}
+
+/// One tool call in a `.tools` row: a verb ("Ran", "Read"), what it acted on, and the first lines of its result.
+struct ToolStep: Hashable, ExpressibleByStringLiteral {
+    var verb: String
+    var target: String
+    var result: String? = nil
+    var failed = false
+
+    init(verb: String, target: String, result: String? = nil, failed: Bool = false) {
+        self.verb = verb; self.target = target; self.result = result; self.failed = failed
+    }
+
+    /// Demo rows: "Read X" keeps its verb; anything else reads as a command.
+    init(stringLiteral s: String) {
+        let parts = s.split(separator: " ", maxSplits: 1).map(String.init)
+        if parts.count == 2, ["Read", "Searched", "Fetched", "Listed"].contains(parts[0]) { self.init(verb: parts[0], target: parts[1]) }
+        else { self.init(verb: "Ran", target: s) }
+    }
 }
 
 struct ChatItem: Identifiable {
@@ -235,6 +307,8 @@ struct Workspace: Identifiable {
     var repos: [String] = []
     var agentModel: LeadModel = .deepseekFlash
     var workerProvider: Provider = .claude
+    /// The model each worker CLI runs on by default in this workspace. No entry = the CLI's own default.
+    var workerModels: [Provider: String] = [:]
     /// Tokens the lead may fill before it compacts; nil means the model's full window.
     var contextLimit: Int? = nil
     /// A note the agent proposed for memory. It sits above the composer until you save or discard it.
@@ -252,6 +326,8 @@ struct Workspace: Identifiable {
     var checks: [String: String] = [:]
     /// Notes the agent reads at the start of every session in this workspace.
     var memory: [String] = []
+    /// What the agent recorded as decided, oldest first. Only you retire or restore one.
+    var decisions: [Decision] = []
 
     /// Every repo in the workspace, in folder order. A single-repo workspace lists just `repo`.
     var allRepos: [String] { repos.isEmpty ? [repo] : repos }
@@ -263,6 +339,23 @@ struct Workspace: Identifiable {
 extension String {
     /// `you/btw-erp` → `btw-erp`.
     var repoName: String { split(separator: "/").last.map(String.init) ?? self }
+}
+
+/// A decision the agent recorded with `oasis.record_decision`, with its latest status.
+struct Decision: Identifiable, Equatable {
+    let id: String
+    var title: String
+    var decision: String
+    var why: String
+    var rejected: [String] = []
+    var date: Date?
+    var retired = false
+    /// The latest note on a retire or restore.
+    var note: String?
+    /// The log seq of the message it came from.
+    var sourceSeq: Int?
+    /// What you wrote in that message, quoted; nil when the message left the app's window.
+    var source: String?
 }
 
 /// An `oasis.propose_memory` call the agent is waiting on.
@@ -342,11 +435,22 @@ final class AppStore {
 
     // Data source. Demo runs the scripted store below; live shows what paired Macs send (`Sources/Live`).
     var mode: DataMode = .demo
+    /// Uploads under way or failed, by attachment id (Attachments.swift).
+    var uploads: [String: UploadState] = [:]
     var live: LiveSync?
+    /// What the Mac last sent for the Repos tab (live mode).
+    let repoHub = RepoHub()
     /// Link and last sync per paired machine, written by `LiveSync`.
     var liveLinks: [String: LinkState] = [:]
     var liveSynced: [String: Date] = [:]
     var livePlanLimits: [PlanLimits] = []
+
+    /// Pull to refresh and coming to the front: the Mac re-reads what must stay current. Demo just waits a moment.
+    func refreshLive() async {
+        guard mode == .live, let live else { try? await Task.sleep(for: .milliseconds(700)); return }
+        await live.refresh()
+        repoHub.reloadWatched()
+    }
     /// True while `LiveSync` writes a daemon setting into the properties below, so it is not sent back.
     var applyingRemote = false
 
@@ -361,12 +465,31 @@ final class AppStore {
         didSet { if mode == .live, !applyingRemote, oldValue != pushback { sendSetting(["pushback": .string(pushback.wire)]) } }
     }
     var askFirst = true
-    var compactAt = 80
+    /// Compaction. Percent of the context limit at which old tool output is pruned, then at which the older
+    /// half is summarized; the last `compactKeep` user turns stay verbatim. `compactModel` is "provider/model", "" = the agent's own.
+    var compactPrune = 50 {
+        didSet { if mode == .live, !applyingRemote, oldValue != compactPrune { sendSetting(["compact_prune_ratio": .number(Double(compactPrune) / 100)]) } }
+    }
+    var compactSummary = 80 {
+        didSet { if mode == .live, !applyingRemote, oldValue != compactSummary { sendSetting(["compact_summary_ratio": .number(Double(compactSummary) / 100)]) } }
+    }
+    var compactKeep = 10 {
+        didSet { if mode == .live, !applyingRemote, oldValue != compactKeep { sendSetting(["compact_keep_turns": .number(Double(compactKeep))]) } }
+    }
+    var compactModel = "" {
+        didSet { if mode == .live, !applyingRemote, oldValue != compactModel { sendSetting(["compact_model": compactModel.isEmpty ? .null : .string(compactModel)]) } }
+    }
+    /// Workers keep docs/decisions.md in sync in their PRs.
+    var decisionsExport = false {
+        didSet { if mode == .live, !applyingRemote, oldValue != decisionsExport { sendSetting(["decisions_export": .bool(decisionsExport)]) } }
+    }
     var retryLimit = 3
     var checkTimeout = 10
     var autoOpenPR = true
     var mergeMethod: MergeMethod = .squash
-    var deleteBranch = true
+    var deleteBranch = true {
+        didSet { if mode == .live, !applyingRemote, oldValue != deleteBranch { sendSetting(["delete_branch": .bool(deleteBranch)]) } }
+    }
     /// After a merge, workers rebase the workspace's other open PRs in that repo on the new main and re-run their checks.
     var autoRebase = true {
         didSet { if mode == .live, !applyingRemote, oldValue != autoRebase { sendSetting(["auto_rebase": .bool(autoRebase)]) } }
@@ -410,6 +533,19 @@ final class AppStore {
     var liveUsage: UsageSummary?
     /// API key status per provider id. Only status lives here, never a key.
     var apiKeys: [String: APIKeyStatus] = [:]
+    /// The lead's providers and models with real context windows, from the daemon's `lead_catalog`.
+    var leadCatalog: [LeadProvider] = LeadProvider.demo { didSet { LeadProvider.all = leadCatalog } }
+    /// The settings' `context_limit`: what a workspace with no limit of its own compacts at. Nil = the model's window.
+    var defaultContextLimit: Int? = nil
+    /// The settings' `worker_models`: the Mac-wide default model per CLI. A workspace's own choice wins; absent = the CLI's own default.
+    var macWorkerModels: [Provider: String] = [.claude: "sonnet"] {
+        didSet {
+            guard mode == .live, !applyingRemote, oldValue != macWorkerModels else { return }
+            var models: [String: JSON] = [:]
+            for p in Provider.allCases where oldValue[p] != macWorkerModels[p] { models[p.wire] = macWorkerModels[p].map { JSON.string($0) } ?? JSON.null }
+            sendSetting(["worker_models": .object(models)])
+        }
+    }
     /// The folder on the Mac that holds every workspace folder.
     var oasisRoot = "~/Oasis"
     var workerProvider: Provider = .claude
@@ -433,13 +569,46 @@ final class AppStore {
         }
     }
 
-    func isConnected(_ p: Provider) -> Bool { connectedProviders.contains(p) && !(p == .claude && claudeSignedOut) }
+    func isConnected(_ p: Provider) -> Bool {
+        if mode == .live { return workerClis[p].map { $0.installed && $0.signedIn } ?? false }
+        return connectedProviders.contains(p) && !(p == .claude && claudeSignedOut)
+    }
+    /// Each worker CLI as the Mac reads it (`worker_clis`). Empty in demo.
+    var workerClis: [Provider: WorkerCli] = [:]
+    /// The account and plan line for a worker CLI: the CLI's own report when live, the demo plan otherwise.
+    func planLabel(_ p: Provider) -> String? {
+        guard mode == .live else { return isConnected(p) ? p.plan : nil }
+        guard let w = workerClis[p], w.signedIn else { return nil }
+        let line = [w.account, w.plan].compactMap { $0 }.joined(separator: " · ")
+        return line.isEmpty ? nil : line
+    }
+    /// Why a worker CLI cannot run yet.
+    func workerTag(_ p: Provider) -> String {
+        guard mode == .live, let w = workerClis[p] else { return "Connect in Profile" }
+        return w.installed ? "Sign in on the Mac" : "Not installed"
+    }
+    func versionLabel(_ p: Provider) -> String? { mode == .live ? workerClis[p]?.version : p.version }
+    /// The models a worker CLI offers: the Mac's list when live, plausible demo ones otherwise.
+    func workerModelList(_ p: Provider) -> [WorkerModelInfo] { mode == .live ? workerClis[p]?.models ?? [] : p.demoModels }
+    /// A model's display name; nil or empty is "CLI default".
+    func workerModelName(_ p: Provider, _ id: String?) -> String {
+        guard let id, !id.isEmpty else { return "CLI default" }
+        return workerModelList(p).first { $0.id == id }?.name ?? id
+    }
     var nearLimit = false
     var mergeConflict = false
     var maxWorkers = 3 {
         didSet { if mode == .live, !applyingRemote, oldValue != maxWorkers { sendSetting(["max_workers": .number(Double(maxWorkers))]) } }
     }
     var notifyOnPR = true
+    /// Push from the Mac (daemon `settings.push`): an APNs key is set up, the toggle is on, and the Mac uses sandbox APNs.
+    var pushConfigured = false
+    var pushEnabled = false
+    var pushSandbox = false
+    /// A tapped notification's route (`pr:3`), until the shell opens it.
+    var deepLink: String?
+    /// The screen to push after a notification tap, for the root screen that matches.
+    var pendingPush: PendingPush?
 
     let leadContext = (used: 128_000, messages: 113_400, tools: 9_100, system: 5_500)
     /// Picks for pending asks, by ask id.
@@ -467,6 +636,19 @@ final class AppStore {
             sync.start()
         } else {
             reset()
+        }
+        // `-pairHost ws://127.0.0.1:7878 -pairCode 123456` pairs at launch and switches to live data: a simulator on the
+        // Mac that runs the daemon, with the code from `oasis pair`, without typing it into the pairing sheet.
+        if let host = ud.string(forKey: "pairHost"), let code = ud.string(forKey: "pairCode"), code.count == 6 {
+            onboarded = true
+            Task { @MainActor in
+                do {
+                    _ = try await ensureLive().pair(host: host, code: code)
+                    enterLive()
+                } catch {
+                    flash("Pairing failed: \(error.localizedDescription)")
+                }
+            }
         }
         // Screenshot jumps: `-start home|inbox|settings|profile|workspace:<id>` skips onboarding.
         if let start = UserDefaults.standard.string(forKey: "start"), !OnboardingView.Step.names.contains(start) {
@@ -496,7 +678,7 @@ final class AppStore {
         let sync = ensureLive()
         guard sync.hasPairedMachines else { return }
         waitingActions = []; demoPlaying = false; dismissedInbox = []
-        workspaces = []; tasks = []; prs = []; plans = [:]; startedPlans = []; picks = [:]; machines = []; otherLinks = [:]; apiKeys = [:]; liveUsage = nil
+        workspaces = []; tasks = []; prs = []; plans = [:]; startedPlans = []; picks = [:]; machines = []; otherLinks = [:]; apiKeys = [:]; liveUsage = nil; leadCatalog = LeadProvider.demo
         mode = .live
         UserDefaults.standard.set("live", forKey: Self.modeKey)
         sync.start()
@@ -507,7 +689,7 @@ final class AppStore {
         live?.stop()
         mode = .demo
         UserDefaults.standard.set("demo", forKey: Self.modeKey)
-        liveLinks = [:]; liveSynced = [:]; livePlanLimits = []
+        liveLinks = [:]; liveSynced = [:]; livePlanLimits = []; workerClis = [:]
         link = .live
         reset()
     }
@@ -588,6 +770,8 @@ final class AppStore {
                                   Activity(phase: .check, icon: "check-circle", title: "pytest -q · 25 passed", output: "25 passed in 2.71s"),
                                   Activity(phase: .pr, icon: "git-pull-request", title: "Opened PR #50")])
         ]
+        // Demo workers ran on a model their CLI really lists.
+        for i in tasks.indices where tasks[i].provider == .claude { tasks[i].model = tasks[i].id % 2 == 0 ? "sonnet" : "opus" }
         prs = [
             PullRequest(id: 52, workspace: "fulcrum", taskID: 12, title: "Keep set order after edits", branch: "task/12-set-order",
                         summary: "Editing a set's weight no longer moves it to the end. Sets now sort by a stored position, and old sessions get positions from their timestamps on first load.",
@@ -633,6 +817,7 @@ final class AppStore {
         workspaces.append(handbook)
         updateWorkspace("fulcrum") { $0.contextLimit = 300_000 }
         updateWorkspace("fulcrum") { $0.memory = ["Weights are stored in kg; convert to lb only in the UI.", "Run pytest -q before opening a PR."] }
+        updateWorkspace(Self.demoWorkspace) { $0.decisions = Self.demoDecisions }
         updateWorkspace("btw") { $0.memory = ["Totals must match Tally to the paisa.", "GST rates come from settings, never hardcoded."] }
     }
 
@@ -673,6 +858,9 @@ final class AppStore {
         t.filter { if case .running = $0.status { return true }; if case .retrying = $0.status { return true }; return false }.count
     }
 
+    /// "#8" from the GitHub number when the PR has one, else Oasis's id.
+    func prLabel(_ id: Int) -> String { pr(id)?.label ?? "#\(id)" }
+
     func statusText(_ t: WorkerTask) -> String {
         switch t.status {
         case .queued: return nearLimit ? "Waiting for plan limit" : "Queued"
@@ -680,9 +868,9 @@ final class AppStore {
         case .retrying(let a): return "Fixing a failed check · attempt \(a)"
         case .stuck: return "Stuck after 3 failed checks"
         case .waiting: return "Waiting for you"
-        case .prReady(let n): return "PR #\(n) ready"
+        case .prReady(let n): return "PR \(prLabel(n)) ready"
         case .changesRequested: return "Applying your changes"
-        case .merged(let n): return "Merged #\(n)"
+        case .merged(let n): return "Merged \(prLabel(n))"
         case .stopped: return "Stopped · branch kept"
         }
     }
@@ -703,7 +891,7 @@ final class AppStore {
         }
         for pr in prs where pr.state == .open && workspace(pr.workspace)?.archived == false {
             if case .changesRequested = task(pr.taskID)?.status { continue }
-            items.append(InboxItem(id: "pr-\(pr.id)", kind: .review, age: pr.id == 52 ? "1 h" : "now", workspace: "\(workspace(pr.workspace)?.name ?? "") · PR #\(pr.id)", title: "Ready to review",
+            items.append(InboxItem(id: "pr-\(pr.id)", kind: .review, age: pr.id == 52 ? "1 h" : "now", workspace: "\(workspace(pr.workspace)?.name ?? "") · PR \(pr.label)", title: "Ready to review",
                                    detail: "\(pr.title) · checks green", icon: "git-pull-request", tint: T.success, route: .pr(pr.id)))
         }
         for t in tasks where workspace(t.workspace)?.archived == false {
@@ -806,15 +994,13 @@ final class AppStore {
     }
 
     /// Tokens the lead may fill before it compacts: the workspace's limit, else the model's full window.
-    func contextWindow(_ ws: Workspace?) -> Int { min(ws?.contextLimit ?? .max, (ws?.agentModel ?? leadModel).window) }
+    func contextWindow(_ ws: Workspace?) -> Int { min(ws?.contextLimit ?? defaultContextLimit ?? .max, (ws?.agentModel ?? leadModel).window) }
     func leadContextFraction(_ ws: Workspace?) -> Double { Double(leadContext.used) / Double(contextWindow(ws)) }
 
     func send(_ text: String, attachments: [Attachment] = [], to ws: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return }
-        // Attachments need `attachment.upload` with binary chunks, which is not wired yet; the text goes alone.
-        if mode == .live, !trimmed.isEmpty { live?.sendChat(trimmed, workspace: ws, machine: machine(of: ws)); return }
-        if mode == .live { return }
+        if mode == .live { live?.sendChat(trimmed, attachments: attachments, workspace: ws, machine: machine(of: ws)); return }
         if let i = workspaces.firstIndex(where: { $0.id == ws }) {
             withAnimation(.snappy) {
                 workspaces[i].chat.append(ChatItem(kind: .user(trimmed), time: Self.clock(), queued: link(of: workspaces[i].machine) != .live, attachments: attachments))
@@ -924,12 +1110,49 @@ final class AppStore {
         }
     }
 
-    func retry(_ id: Int, note: String? = nil) {
+    /// A note to a working worker: it reads it as its next message. A stuck task restarts with it instead.
+    func note(_ id: Int, _ text: String) {
         guard let t = task(id) else { return }
+        if case .stuck = t.status { retry(id, note: text); return }
         if mode == .live {
-            live?.command("task.retry", .obj(["task": .num(id), "note": .str(note)]), machine: machine(of: t.workspace), label: "Retry")
+            live?.command("task.note", .obj(["task": .num(id), "text": .str(text)]), machine: machine(of: t.workspace), label: "Your note")
             return
         }
+        updateTask(id) { $0.activity.append(Activity(phase: $0.status.phase, icon: "message-text", title: "Your note: \(text)")) }
+        flash("Sent to task \(id)")
+    }
+
+    /// Compacts the lead's context now: its older turns become a summary.
+    func compact(_ ws: String) {
+        if mode == .live {
+            live?.command("session.compact", .obj(["workspace": .str(ws)]), machine: machine(of: ws), label: "Compacting")
+            return
+        }
+        flash("Context compacted to 6%")
+    }
+
+    /// Retires or restores a decision. Only you do this; the agent cannot.
+    func setDecision(_ ws: String, _ id: String, retired: Bool, note: String? = nil) {
+        if mode == .live {
+            live?.command("decision.update", .obj(["workspace": .str(ws), "id": .str(id), "status": .str(retired ? "retired" : "active"), "note": .str(note)]),
+                          machine: machine(of: ws), label: retired ? "Retiring the decision" : "Restoring the decision")
+            return
+        }
+        updateWorkspaceLocal(ws) { w in
+            guard let i = w.decisions.firstIndex(where: { $0.id == id }) else { return }
+            w.decisions[i].retired = retired
+            w.decisions[i].note = note
+        }
+    }
+
+    /// `model` nil keeps the task's model; "" goes back to the workspace default.
+    func retry(_ id: Int, note: String? = nil, model: String? = nil) {
+        guard let t = task(id) else { return }
+        if mode == .live {
+            live?.command("task.retry", .obj(["task": .num(id), "note": .str(note), "model": .str(model)]), machine: machine(of: t.workspace), label: "Retry")
+            return
+        }
+        if let model { updateTask(id) { $0.model = model.isEmpty ? nil : model } }
         // A note to a worker waits on this iPhone like a chat message.
         let m = machine(of: t.workspace)
         if link(of: m) != .live, let note { waitForMac("Your note to task \(id)", on: m) { $0.retry(id, note: note) }; return }
@@ -1002,8 +1225,7 @@ final class AppStore {
     func close(_ n: Int, deleteBranch delete: Bool) {
         guard let i = prs.firstIndex(where: { $0.id == n }), prs[i].state == .open else { return }
         if mode == .live {
-            // The contract's `pr.close` has no delete-branch flag, so that choice is not sent.
-            live?.command("pr.close", .obj(["pr": .num(n)]), machine: machine(of: prs[i].workspace), label: "Close PR")
+            live?.command("pr.close", .obj(["pr": .num(n), "delete_branch": .bool(delete)]), machine: machine(of: prs[i].workspace), label: "Close PR")
             return
         }
         prs[i].state = .closed
@@ -1049,7 +1271,7 @@ final class AppStore {
         var items: [InboxItem] = []
         for pr in prs.reversed() where pr.state == .merged && workspace(pr.workspace)?.archived == false {
             items.append(InboxItem(id: "merged-\(pr.id)", kind: .review, age: pr.id == 51 ? "Yesterday" : "Today",
-                                   workspace: "\(workspace(pr.workspace)?.name ?? "") · PR #\(pr.id)", title: "Merged",
+                                   workspace: "\(workspace(pr.workspace)?.name ?? "") · PR \(pr.label)", title: "Merged",
                                    detail: pr.title, icon: "git-merge", tint: T.merged, route: .pr(pr.id)))
         }
         if mode == .demo { items.append(InboxItem(id: "ws-pebble", kind: .system, age: "2 d", workspace: "Pebble", title: "Workspace created",

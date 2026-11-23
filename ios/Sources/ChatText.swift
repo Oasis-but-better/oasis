@@ -107,3 +107,22 @@ enum ChatDate {
         return (date.formatted(.dateTime.day().month(.abbreviated).year()), nil)
     }
 }
+
+/// PR references the chat projector writes. Oasis ids become GitHub numbers ("#8") only when a row draws,
+/// because the log can be read before the PRs arrive.
+enum ChatText {
+    /// An invisible separator marks a projector-made reference, so the lead's own "#7" is never rewritten.
+    private static let mark = "\u{2063}"
+
+    static func prRef(_ id: Int) -> String { "#\(mark)\(id)" }
+
+    static func prRefs(_ text: String, _ label: (Int) -> String) -> String {
+        guard text.contains(mark) else { return text }
+        var out = text
+        while let r = out.range(of: #"#\#(mark)(\d+)"#, options: .regularExpression) {
+            let id = Int(out[r].dropFirst(1 + mark.count)) ?? 0
+            out.replaceSubrange(r, with: label(id))
+        }
+        return out
+    }
+}

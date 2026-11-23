@@ -51,6 +51,11 @@ extension AppStore {
         if a.agentModel != b.agentModel { args.merge(b.agentModel.fields) { $1 } }
         if a.contextLimit != b.contextLimit { args["context_limit"] = b.contextLimit.map { .number(Double($0)) } ?? .null }
         if a.workerProvider != b.workerProvider { args["worker_provider"] = .string(b.workerProvider.wire) }
+        if a.workerModels != b.workerModels {
+            var models: [String: JSON] = [:]
+            for p in Provider.allCases where a.workerModels[p] != b.workerModels[p] { models[p.wire] = b.workerModels[p].map { JSON.string($0) } ?? JSON.null }
+            args["worker_models"] = .object(models)
+        }
         if a.checks != b.checks {
             var checks: [String: JSON] = [:]
             for repo in Set(a.checks.keys).union(b.checks.keys) where a.checks[repo] != b.checks[repo] {
@@ -173,6 +178,7 @@ extension AppStore {
 /// One workspace's name, repos, default agents, checks and memory, with archive and delete.
 struct WorkspaceSettingsView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.push) private var push
     @Environment(Nav.self) private var nav
     let id: String
     @State private var addingRepo = false
@@ -221,6 +227,23 @@ struct WorkspaceSettingsView: View {
                     Row(icon: ws.workerProvider.icon, title: "Workers", detail: "Default for new tasks") {
                         ProviderPicker(selection: Binding(get: { ws.workerProvider }, set: { p in store.updateWorkspace(id) { $0.workerProvider = p } }))
                     }
+                    Hairline()
+                    Row(icon: "cpu", title: "Worker model",
+                        detail: ws.workerModels[ws.workerProvider] == nil && store.macWorkerModels[ws.workerProvider] != nil ? "Set on the Mac" : "For \(ws.workerProvider.title)") {
+                        WorkerModelPicker(provider: ws.workerProvider, selection: Binding(
+                            get: { ws.workerModels[ws.workerProvider] },
+                            set: { m in store.updateWorkspace(id) { $0.workerModels[$0.workerProvider] = m } }),
+                            inherited: ("Mac default", store.macWorkerModels[ws.workerProvider]))
+                    }
+                }
+
+                SectionLabel(text: "Decisions")
+                Card {
+                    Button { push(.decisions(id)) } label: {
+                        Row(icon: "check-circle", title: "Decisions", detail: "What the agent keeps to until you change it") {
+                            ValueChevron(value: "\(ws.decisions.filter { !$0.retired }.count) active")
+                        }
+                    }.buttonStyle(.plain)
                 }
 
                 SectionLabel(text: "Memory")

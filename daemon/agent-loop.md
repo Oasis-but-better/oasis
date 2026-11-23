@@ -17,7 +17,7 @@ The workspace agent (`agent:<workspace>`) is the one agent Oasis owns. Workers a
 1. A trigger arrives: `user_message`, `user_answer`, `worker_report`, or a `user_action` the agent should know about.
 2. The daemon builds the request **only from the log and the database**:
    - the system prompt (fixed per workspace, so the provider caches it),
-   - the latest `compacted` summary, then every event after it,
+   - the latest `compacted` summary, then the events from its `keep_from_seq` on (a prune hides old tool results and thinking in them),
    - a `context` event with live state (below), appended last.
 3. pi-agent-core streams the reply through pi-ai. Each part is written as an event as it arrives: `thinking`, `assistant_text`, `tool_call`.
 4. Tools run; each result is logged as `tool_result`. The loop calls the model again.
@@ -31,6 +31,20 @@ The workspace agent (`agent:<workspace>`) is the one agent Oasis owns. Workers a
 
 **Limits per turn.** At most 40 tool calls and 10 minutes per turn. At the cap the agent gets one last request asking it to report where it stands.
 
+## Attachments
+
+A `user_message` carries attachment ids and never the bytes. `chat.send` checks them first: at most 10 per message, each uploaded and at most 20 MB (see [../docs/protocol.md](../docs/protocol.md), "Attachments"). The request builder reloads each upload from `<data dir>/attachments/<id>` (and its `.json` for name and type), so the model's input stays a function of the log and stored files. What the lead sees, by content:
+
+| Attachment | In the user message | Saved copy |
+|---|---|---|
+| UTF-8 text, at most 100 KB | `[Attached file: name]` and the text in a fenced block | None |
+| Image (JPEG, PNG, WebP, GIF), model takes images (`input` has `image` in pi-ai's catalog entry) | An image block plus `[Attached image N: name (type, size), saved at <path>]` | Yes |
+| Image, model does not take images | `[Attached image: name (type, size), saved at <path>]` | Yes |
+| Larger text or any other file | `[Attached file: name (type, size), saved at <path>]` | Yes |
+| Upload no longer on the Mac | `[Attachment <id> is no longer available.]` | None |
+
+The saved copy is `<workspace folder>/.oasis/attachments/<id>-<safe name>`. `.oasis/` holds its own `.gitignore` (`*`) and, when the folder is a repo, an `info/exclude` line, so it never shows in git. Oasis writes the copy when `chat.send` commits and again at request time if it is missing. A worker cannot see the lead's message, so the core prompt tells the lead to put the path in the worker's brief. An image block counts as about 1,500 tokens in the context estimate.
+
 ## Tools
 
 The rule from the contract holds: read-only calls collapse into the turn's tools row; calls that change state get their own row; calls that need the user take the composer.
@@ -40,8 +54,9 @@ The rule from the contract holds: read-only calls collapse into the turn's tools
 | Read the repos | `Read`, `Glob`, `Grep`, `Bash` (read-only allowlist: `git log/diff/show/status/branch`, `gh pr view/diff/checks`, `ls`, `wc`, `rg`) | No writes, no installs, no network beyond `gh` |
 | Read Oasis state | `oasis.list_tasks`, `oasis.read_task` (status, activity, worker transcript summary), `oasis.read_evidence`, `oasis.list_prs` | |
 | Need the user | `oasis.ask_user` (1–3 questions), `oasis.propose_plan` (new plan or new version), `oasis.request_approval` | Pause the turn |
-| Change state | `oasis.start_worker` (only from a started plan), `oasis.message_worker`, `oasis.stop_worker`, `oasis.handoff`, `oasis.run_check`, `oasis.merge_pr` | Each gets an action row. `merge_pr` works only when the user turned on `lead_can_merge` (off by default, since a merge to main may deploy); otherwise the lead tells the user the PR is ready |
+| Change state | `oasis.start_worker` (only from a started plan; `task` is the plan's task number, Oasis returns the global task id), `oasis.message_worker`, `oasis.stop_worker`, `oasis.handoff`, `oasis.run_check`, `oasis.merge_pr` | Each gets an action row. `merge_pr` works only when the user turned on `lead_can_merge` (off by default, since a merge to main may deploy); otherwise the lead tells the user the PR is ready |
 | Web | `web_search` (SearXNG on the Mac, no per-call cost), `web_fetch` (page to Markdown with Mozilla Readability), `browser_*` (navigate, snapshot, click, type, screenshot) | Read-only; collapse into the tools row |
+| History and decisions | `oasis.search_history` (read-only), `oasis.read_decision` (read-only), `oasis.record_decision` | `record_decision` gets a quiet "Decision recorded: <title>" row |
 | Workspace | `oasis.set_check` (proposes a repo's check command through `ask_user` when it is "Not set"), `oasis.propose_memory` (memory card, below) | Pauses the turn; then a "Saved to memory" row |
 
 ## Web and browser
@@ -65,7 +80,9 @@ Three layers, most stable first, so the provider's prefix cache covers as much a
 
 1. **Core** (same for every workspace): the role, the tool rules above, how to write a worker brief, when to ask and when to act, and the pushback level.
 2. **Workspace** (changes only when settings change): repos and their check commands, default worker provider, and the memory notes. The app says "the agent reads these at the start of every session", so a memory change takes effect at the next session start or compaction, not mid-session.
-3. **Live state** is not in the system prompt. It goes in a `context` event appended before each request: open tasks with status, open PRs, the current plan version, plan-limit headroom per worker provider. It is logged, so the model's input stays reconstructable.
+3. **Live state** is not in the system prompt. It goes in a `context` event appended before each request: open tasks with status, open PRs, the current plan version, plan-limit headroom per worker provider, and the active decisions (one line each, derived from the log). It is logged, so the model's input stays reconstructable.
+
+**PR names.** Each PR has Oasis's `id` (1, 2, 3, global) and, once opened on GitHub, its `number`. Live state and `user_action` (`pr`, `pr_number`) carry both. Tools take the `id`; the core prompt tells the lead to name a PR to the user by its GitHub number (#8).
 
 **Pushback** is one global setting (Settings → Agent, default Balanced). The core prompt includes the chosen level's rule:
 
@@ -82,16 +99,34 @@ Three layers, most stable first, so the provider's prefix cache covers as much a
 
 ## Compaction
 
-The context ring in the app shows usage against the **context limit**. It defaults to the model's full window from pi-ai's catalog (1M for `deepseek-flash`). The user can set a lower limit in tokens, for example 300K, to compact sooner.
+The context ring in the app shows usage against the **context limit**. It defaults to the model's full window from pi-ai's catalog (1M for `deepseek-flash`). The user can set a lower limit in tokens, for example 300K, to compact sooner: per workspace (`workspace.update`), else the Mac's default (`settings.update`, also set by the `oasis` terminal setup). The app shows the windows from the snapshot's `lead_catalog` and labels an inherited limit "Default".
 
-The aim is a lean context. Even at a 98% cache discount, every request pays for the whole context again, and a smaller context also keeps the model focused.
+The aim is a lean context. Even at a 98% cache discount, every request pays for the whole context again, and a smaller context also keeps the model focused. Compaction has two tiers, cheapest first. Both are recorded as `compacted` events, and the request builder rebuilds them from the log, so a replay gives the same request.
 
-- **By size:** before a request, if the context is over 80% of the context limit, compact first.
-- **By idle time:** after 1 hour without a message, for every provider. A session idle for an hour is usually idle for hours more. At one hour, DeepSeek's cache (hours) and 1-hour caches are still warm, so the summary reads the context at the cache price. Sessions under 20K tokens of messages are skipped, because there is nothing to gain.
-- **By hand:** "Compact now" on the Usage sheet.
+**Tier 1: prune (no model call).** At `compact_prune_ratio` of the context limit (default 0.5), old tool results become stubs and old thinking is dropped. "Old" means before the last `compact_keep_turns` user turns. A stub reads `[output of <tool> <short target> removed — run it again to see it]`. Only results of 400 bytes or more are stubbed. Results of `ask_user`, `propose_plan`, `request_approval`, `propose_memory` and `record_decision` are never pruned. A prune that would save under 2,000 tokens is skipped. The event is `compacted` with `reason: "prune"`, `prune_before_seq`, `pruned_results`, `pruned_thinking`, and token counts; its `summary` is empty. A later prune only moves `prune_before_seq` forward.
+
+A prune changes the cached prefix, so it runs only at a turn boundary, and only when the cache is cold (no request in the last 5 minutes) or the context is 0.1 over the prune ratio. Mid-turn and with a warm cache it waits.
+
+**Tier 2: rolling summary.** At `compact_summary_ratio` (default 0.8), the lead model summarizes the older part and the last `compact_keep_turns` user turns (default 10) stay verbatim. The cut is the earlier of "keep N turns" and "half the size", at a user message. `compacted.keep_from_seq` is the first event kept verbatim; a log without it keeps the last 2 turns, as before. A later summary folds the earlier one in, so there is one summary at a time. `compact_model` (`provider/model`) names a cheaper summarizer; the event records it in `summary_model`. Tasks, PRs, plans and pending asks come back in every `context` event, so the summary skips them. The summary also skips decisions, which are kept apart (below).
+
+**Triggers.**
+- **By size:** at a turn boundary, over the prune ratio runs tier 1 (rules above); over the summary ratio runs tier 2.
+- **By idle time:** after 1 hour without a message, tier 1 runs (the cache is cold by then), then tier 2 if the messages still hold 20K tokens or more.
+- **By hand:** "Compact now" on the Usage sheet runs tier 1, then tier 2. It returns the summary event, else the prune event.
 - No fixed nightly run: the idle rule already covers overnight.
 
-**How it compacts.** The lead model writes a summary with a fixed prompt: decisions, open questions, what each open task is for, and what the user cares about. The last 2 user turns stay verbatim. Tasks, PRs, plans and pending asks are not summarized; they come back in every `context` event from the database. The `compacted` event holds the summary and is what the app opens.
+**Search.** `oasis.search_history {query, limit?}` is read-only and searches the whole session log, including what a prune or summary hid. Every term must match, case-insensitive. Each hit has `seq`, a timestamp and a snippet, best score first, then newest. Tool results are read from the spill blobs. The default limit is 10 and the cap is 30.
+
+## Decision log
+
+A decision is something the user settled that the agent must keep to. The log is part of the session log, so it survives every compaction.
+
+- `oasis.record_decision {title, decision, why, rejected?, source_seq?}` appends a `decision` event. The id is `d1`, `d2`, and so on. A second record with the title of an active decision is refused. `source_seq` is the user message the decision came from; it defaults to the latest user message, and an explicit value must be a user message of this session.
+- Only the user changes a decision: `decision.update {workspace, id, status: active|retired, note?}` appends a `decision_updated` event. Nothing is edited or deleted, so the history stays. The agent has no tool to retire one; it asks.
+- **In every request:** active decisions are one line each (`d3 · title: decision`) under a `decisions` key in the live-state `context` message. `oasis.read_decision {id}` returns the full text with why, rejected options and history. They are derived from the log at build time and are not stored in the `context` event or the system prompt. The cached prefix does not change when a decision is recorded; only the last, volatile message does.
+- **Before every tier-2 summary,** the daemon runs one short model step: the lead's own request (same system prompt, tools and log, so the cache is warm) plus an instruction to record anything decided that is not yet recorded, with an index of the user messages about to be summarized. Only `oasis.record_decision` calls from the reply run (at most 8). It is best effort and never blocks the summary. It is skipped when the tool is not registered.
+- **Worker briefs** get the active decisions after the worker rules.
+- **Export:** with `decisions_export` on (settings), the daemon adds one instruction to every worker brief: keep `docs/decisions.md` in sync in the PR, with all decisions, retired ones marked, and a "Retired:" line of ids. The lead is not involved. It is a plain instruction, not a file the daemon writes, because only a worker has a branch to put it on.
 
 ## Cost and balance
 
@@ -122,7 +157,8 @@ The app's UI was built before these decisions. Each item is a small change in `i
 1. **Usage sheet, lead line:** shows the API provider and model ("DeepSeek API · deepseek-flash"), not a CLI plan.
 2. **Usage sheet, usage card** that follows the lead's billing. API: balance with its read time, today's cost, 7-day average per day. Subscription: each plan window's share used and reset time. Both: tokens today, cache-hit ratio, input-to-output ratio.
 3. **Agent picker** (Settings → Agent, Workspace settings → Agents): lists API providers and their models, not CLI plans.
-4. **Context limit setting:** tokens before auto-compaction, defaulting to the model's full window.
+4. **Context limit setting:** tokens before auto-compaction, defaulting to the model's full window. Settings → Agent also sets the prune point, the summary point, the verbatim turns and the summary model.
+4a. **Decisions page:** Workspace menu → Decisions (and Workspace settings). Each decision shows date, title, decision, why, rejected options, status and its source message; Retire and Restore send `decision.update`.
 5. **Memory card:** the editable proposal card with Discard and Save to memory, and the two rows it leaves.
 6. **Antigravity plan limits:** show its two model groups, each with a weekly and a 5-hour window, in Worker plans.
 7. **API keys and balances:** Settings lists each API provider with its key status (set or missing, never the key) and its latest balance with the read time. Adding a key sends it once to the Mac, which stores it in the Keychain; the phone keeps nothing.

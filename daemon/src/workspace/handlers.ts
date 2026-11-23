@@ -1,11 +1,12 @@
 // Command handlers: workspace.create/update/archive/restore/delete, repo.add/remove.
 // Clones, folder work and the unpushed-work check run in `prepare`; `apply` writes state only.
 
-import type { CommandArgs, CommandName, PullRequest, Repo, Task, Workspace } from "../contract/index.ts";
+import type { CommandArgs, CommandName, PullRequest, Repo, Task, Workspace, WorkerProvider } from "../contract/index.ts";
 import type { CommandContext, CommandHandler } from "../core/index.ts";
 import type { UnpushedWork } from "../github/git.ts";
 import type { Tx } from "../store/index.ts";
 import { sep } from "node:path";
+import { checkModel } from "../workers/model.ts";
 import { slugify, type WorkspaceManager } from "./manager.ts";
 
 type Ctx = Omit<CommandContext, "tx">;
@@ -96,6 +97,16 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager; worke
         else next.context_limit = n;
       }
       if (args.worker_provider !== undefined) next.worker_provider = args.worker_provider;
+      if (args.worker_models !== undefined) {
+        const models = { ...(ws.worker_models ?? {}) };
+        for (const [p, m] of Object.entries(args.worker_models) as [WorkerProvider, string | null][]) {
+          const id = m === null ? undefined : checkModel(m);
+          if (id) models[p] = id;
+          else delete models[p];
+        }
+        if (Object.keys(models).length > 0) next.worker_models = models;
+        else delete next.worker_models;
+      }
       for (const [repoId, check] of Object.entries(args.checks ?? {})) {
         const repo = next.repos.find((r) => r.id === repoId);
         if (!repo) throw new Error(`unknown repo in ${ws.id}: ${repoId}`);
@@ -163,7 +174,7 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager; worke
     apply(tx, args, repo, ctx) {
       const ws = getWs((i) => tx.get("workspaces", i), args.workspace);
       saveWs(tx, ctx, { ...ws, repos: [...ws.repos, repo] });
-      tx.appendEvent(`agent:${ws.id}`, { type: "user_action", action: "add_repo", repo: repo.id, source: "ios" });
+      tx.appendEvent(`agent:${ws.id}`, { type: "user_action", action: "add_repo", repo: repo.id, source: ctx.source ?? "ios" });
       return repo;
     },
   };
@@ -190,7 +201,7 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager; worke
       const rm = p.deleteCheckout && ws.managed === true && inside;
       if (rm) tx.afterCommit(() => manager.removeDir(repo.path));
       saveWs(tx, ctx, { ...ws, repos: ws.repos.filter((r) => r.id !== args.repo) });
-      tx.appendEvent(`agent:${ws.id}`, { type: "user_action", action: "remove_repo", repo: args.repo, source: "ios" });
+      tx.appendEvent(`agent:${ws.id}`, { type: "user_action", action: "remove_repo", repo: args.repo, source: ctx.source ?? "ios" });
       return { removed: true, checkout_deleted: rm };
     },
   };

@@ -1,7 +1,7 @@
 // Builds the `snapshot` frame from the store's state tables.
 
 import type {
-  Plan, PlanLimit, PullRequest, Repo, Settings, SnapshotFrame, Task, UsageSummary, Workspace,
+  LeadCatalogProvider, Plan, WorkerCliStatus, PlanLimit, PullRequest, Repo, Settings, SnapshotFrame, Task, UsageSummary, Workspace,
 } from "../contract/index.ts";
 import type { Store } from "../store/index.ts";
 
@@ -19,6 +19,10 @@ export const DEFAULT_SETTINGS: Settings = {
   worker_provider: "antigravity",
   auto_rebase: true,
   max_workers: 3,
+  compact_prune_ratio: 0.5,
+  compact_summary_ratio: 0.8,
+  compact_keep_turns: 10,
+  decisions_export: false,
 };
 
 export const EMPTY_USAGE: UsageSummary = {
@@ -31,7 +35,7 @@ export const EMPTY_USAGE: UsageSummary = {
   cache_hit_ratio: 0,
 };
 
-export function buildSnapshot(store: Store, machine: MachineInfo, usage?: () => UsageSummary): SnapshotFrame {
+export function buildSnapshot(store: Store, machine: MachineInfo, usage?: () => UsageSummary, leadCatalog?: () => LeadCatalogProvider[], workerClis?: () => WorkerCliStatus[]): SnapshotFrame {
   const workspaces = store.list<Workspace>("workspaces").map((w) => {
     const repos = store.list<Repo>("repos", w.id);
     return { ...w, repos: repos.length > 0 ? repos : (w.repos ?? []) };
@@ -46,5 +50,7 @@ export function buildSnapshot(store: Store, machine: MachineInfo, usage?: () => 
     plan_limits: store.list<PlanLimit>("limits"),
     usage: usage ? usage() : EMPTY_USAGE,
     settings: { ...DEFAULT_SETTINGS, ...(store.get<Partial<Settings>>("settings", "global") ?? {}) },
+    ...(leadCatalog ? { lead_catalog: leadCatalog() } : {}),
+    ...(workerClis ? { worker_clis: workerClis() } : {}),
   };
 }

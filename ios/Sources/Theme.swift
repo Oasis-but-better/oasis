@@ -75,9 +75,10 @@ extension Font {
         return .custom(name, size: size, relativeTo: style)
     }
 
-    /// DM Mono, for paths, commands, ids and numbers.
+    /// DM Mono, for paths, commands, ids and numbers. Its letters are optically smaller than Plus Jakarta Sans at the
+    /// same size, so it draws 8% larger; it scales with `.body` like the sans, so the two stay matched at every text size.
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .custom(weight == .regular ? "DMMono-Regular" : "DMMono-Medium", size: size, relativeTo: .footnote)
+        .custom(weight == .regular ? "DMMono-Regular" : "DMMono-Medium", size: (size * 1.08).rounded(), relativeTo: .body)
     }
 
     /// The display serif. Used only for greetings, empty states and the wordmark.

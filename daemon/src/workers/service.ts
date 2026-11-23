@@ -5,6 +5,7 @@ import type { Plan, PullRequest, Task, WorkerEvent, WorkerProvider } from "../co
 import type { Store } from "../store/index.ts";
 import type { ServiceResult, WorkerService } from "../tools/workerService.ts";
 import type { WorkerManager } from "./manager.ts";
+import { checkModel } from "./model.ts";
 import { truncate } from "./util.ts";
 
 const fail = (text: string): ServiceResult => ({ ok: false, text });
@@ -40,21 +41,33 @@ export function createWorkerService(deps: { manager: WorkerManager; store: Store
   return {
     start: (workspace, a) =>
       guard(() => {
-        const ws = store.get<{ id: string; repos: { id: string }[] }>("workspaces", workspace);
+        const ws = store.get<{ id: string; worker_provider: WorkerProvider; repos: { id: string }[] }>("workspaces", workspace);
         if (!ws) return fail(`unknown workspace: ${workspace}`);
         if (!ws.repos.some((r) => r.id === a.repo)) return fail(`unknown repo: ${a.repo}`);
         const plan = store.list<Plan>("plans", workspace).filter((p) => p.started).sort((x, y) => y.version - x.version)[0];
         if (!plan) return fail("no started plan: propose a plan and wait for the user to start it");
-        if (store.get("tasks", String(a.task))) return fail(`task ${a.task} already exists`);
+        // `a.task` is the task's number in the plan. Task ids are global (one worker session each), so Oasis picks the id.
         const planned = plan.tasks[a.task - 1];
+        if (!planned) return fail(`plan ${plan.id} has no task ${a.task}`);
+        const model = checkModel(a.model) ?? (a.provider === ws.worker_provider ? plan.worker_model : undefined);
+        const tasks = store.list<Task>("tasks");
+        const dup = tasks.find((t) => t.workspace === workspace && t.branch === a.branch);
+        if (dup) return fail(`task ${dup.id} already works on branch ${a.branch}`);
+        const id = tasks.reduce((m, t) => Math.max(m, t.id), 0) + 1;
         const criteria = planned?.criteria ?? [];
         const brief = [
           a.title,
           ...(criteria.length ? ["Acceptance criteria:", ...criteria.map((c) => `- ${c}`)] : []),
           ...(planned?.check ? [`Check command: ${planned.check}`] : []),
+          ...(planned?.evidence ? [`Evidence for the PR: ${planned.evidence}`] : []),
         ].join("\n");
-        manager.enqueue({ task: a.task, workspace, repo: a.repo, title: a.title, brief, criteria, provider: a.provider, branch: a.branch });
-        return done(`Task ${a.task} queued on branch ${a.branch} with ${a.provider}`);
+        manager.enqueue({
+          task: id, workspace, repo: a.repo, title: a.title, brief, criteria, provider: a.provider, branch: a.branch,
+          // The lead's model wins; then the user's pick at plan.start (for the workspace's default CLI); then the workspace default.
+          ...(model ? { model } : {}),
+          ...(planned?.check ? { check: planned.check } : {}),
+        });
+        return done(`Task ${id} (plan task ${a.task}) queued on branch ${a.branch} with ${a.provider}${model ? ` (model ${model})` : ""}. Refer to it as task ${id} from now on.`);
       }),
 
     message: (workspace, a) =>
@@ -103,14 +116,32 @@ export function createWorkerService(deps: { manager: WorkerManager; store: Store
         const t = own(workspace, task);
         if (!t) return fail(`unknown task: ${task}`);
         const log = store.readEvents(`worker:${task}`);
-        const said = log.filter((e) => e.type === "message" && (e as { role?: string }).role === "assistant").slice(-3).map((e) => (e as { text: string }).text);
-        const acts = log.filter((e) => e.type === "tool_call").slice(-5).map((e) => `${(e as { kind: string }).kind} ${(e as { target: string }).target}`);
+        // Only the latest run: what the worker said since its last instruction (older runs read as current otherwise).
+        const lastAsk = log.map((e) => e.type === "message" && (e as { role?: string }).role === "user").lastIndexOf(true);
+        const said = log.slice(lastAsk + 1).filter((e) => e.type === "message" && (e as { role?: string }).role === "assistant").slice(-3).map((e) => (e as { text: string }).text);
+        // Repeated calls (a worker polling its own background task) fold into one line with a count.
+        const acts: string[] = [];
+        let prev = "";
+        let n = 0;
+        for (const e of log.filter((e) => e.type === "tool_call")) {
+          const a = `${(e as { kind: string }).kind} ${(e as { target: string }).target}`;
+          if (a === prev) n += 1;
+          else {
+            if (prev) acts.push(n > 1 ? `${prev} (x${n})` : prev);
+            prev = a;
+            n = 1;
+          }
+        }
+        if (prev) acts.push(n > 1 ? `${prev} (x${n})` : prev);
+        acts.splice(0, Math.max(0, acts.length - 6));
+        const pr = store.list<PullRequest>("prs", workspace).filter((p) => p.task === task).sort((a, b) => b.id - a.id)[0];
         const checks = log.filter((e) => e.type === "check").slice(-2).map((e) => `${(e as { ok: boolean }).ok ? "pass" : "fail"}: ${(e as { command: string }).command}`);
         const lines = [
-          `Task ${t.id}: ${t.title}`, `Status: ${statusText(t)}`, `Provider: ${t.provider}`, `Branch: ${t.branch || "(not created yet)"}`,
+          `Task ${t.id}: ${t.title}`, `Status: ${statusText(t)}`, `Provider: ${t.provider}${t.model ? ` (${t.model})` : ""}`, `Branch: ${t.branch || "(not created yet)"}`,
           ...(acts.length ? ["Recent activity:", ...acts.map((a) => `- ${a}`)] : []),
           ...(checks.length ? ["Checks:", ...checks.map((c) => `- ${c}`)] : []),
-          ...(said.length ? ["Worker said:", truncate(said.join("\n\n"), 2000)] : []),
+          ...(said.length ? ["Worker said (latest run):", truncate(said.join("\n\n"), 2000)] : []),
+          ...(pr?.summary ? [`Summary on PR ${pr.id} (${pr.state}):`, truncate(pr.summary, 1500)] : []),
         ];
         return done(lines.join("\n"));
       }),

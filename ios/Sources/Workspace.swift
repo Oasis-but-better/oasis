@@ -8,8 +8,14 @@ struct WorkspaceView: View {
     let id: String
     @State private var confirmArchive = false
 
-    enum Pane: Hashable { case lead, tasks, repo }
+    enum Pane: Hashable {
+        case lead, tasks, repo
+        var order: Int { switch self { case .lead: 0; case .tasks: 1; case .repo: 2 } }
+    }
     @State private var pane: Pane = .lead
+    /// +1 when the next pane sits to the right (content moves left), -1 for the other way.
+    @State private var travel = 1
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showUsage = false
 
     var body: some View {
@@ -21,11 +27,13 @@ struct WorkspaceView: View {
                 case .repo: RepoView(ws: ws)
                 }
             }
+            .transition(paneTransition)
+            .smooth(pane, .smooth(duration: 0.3))
             .background(T.canvas)
             .sheet(isPresented: $showUsage) { UsageSheet(fresh: ws.isNew, workspace: ws.id) }
             .onAppear { if ws.id == AppStore.demoWorkspace && UserDefaults.standard.bool(forKey: "demo") { startDemo() } }
             .safeAreaInset(edge: .top, spacing: 0) {
-                Segmented(options: [(.lead, "Chat"), (.tasks, "Tasks"), (.repo, ws.isMultiRepo ? "Repos" : "Repo")], selection: $pane)
+                Segmented(options: [(.lead, "Chat"), (.tasks, "Tasks"), (.repo, ws.isMultiRepo ? "Repos" : "Repo")], selection: Binding(get: { pane }, set: select))
                     .padding(.horizontal, 16)
                     .padding(.bottom, 8)
             }
@@ -37,6 +45,7 @@ struct WorkspaceView: View {
                 ContextRingButton(fraction: ws.isNew ? 0.04 : store.leadContextFraction(ws)) { showUsage = true }
                 CircleMenu(icon: "more-horiz", label: "Workspace actions", items: [
                     MenuItem(title: "Open on GitHub", icon: "open-new-window") { openURL(URL(string: "https://github.com")!) },
+                    MenuItem(title: "Decisions", icon: "check-circle") { push(.decisions(ws.id)) },
                     MenuItem(title: "Workspace settings", icon: "settings") { push(.workspaceSettings(ws.id)) },
                 ] + (ws.id == AppStore.demoWorkspace ? [MenuItem(title: "Play the run-through", icon: "play") { startDemo() }] : []) + [
                     MenuItem(title: "Archive workspace", icon: "archive", destructive: true) { if store.reachable("Archive", on: ws.machine) { confirmArchive = true } },
@@ -49,6 +58,23 @@ struct WorkspaceView: View {
         }
     }
 
+    /// The pane slides in the direction of travel; Reduce Motion fades instead.
+    private var paneTransition: AnyTransition {
+        if reduceMotion { return .opacity }
+        let enter: Edge = travel > 0 ? .trailing : .leading
+        let leave: Edge = travel > 0 ? .leading : .trailing
+        return .asymmetric(insertion: .move(edge: enter), removal: .move(edge: leave))
+    }
+
+    /// The leaving pane takes its transition from the last render, so the direction lands one render before the pane changes.
+    private func select(_ new: Pane) {
+        guard new != pane else { return }
+        travel = new.order > pane.order ? 1 : -1
+        Task { @MainActor in
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { pane = new }
+        }
+    }
+
     private func startDemo() {
         guard !store.demoPlaying else { return }
         pane = .lead
@@ -58,6 +84,13 @@ struct WorkspaceView: View {
 }
 
 // MARK: - Lead chat
+
+extension ChatItem {
+    /// Only messages carry a time when the chat is swiped; tool calls, steps and status rows do not.
+    var showsTime: Bool {
+        switch kind { case .user, .lead: true; default: false }
+    }
+}
 
 struct LeadChatView: View {
     @Environment(AppStore.self) private var store
@@ -75,13 +108,13 @@ struct LeadChatView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    if store.claudeSignedOut && !store.macOffline { OutageBanner() }
+                VStack(alignment: .leading, spacing: 14) {
+                    if store.claudeSignedOut && !store.macOffline { OutageBanner().transition(.opacity.combined(with: .move(edge: .top))) }
                     ForEach(ws.chat) { item in
                         ChatRow(item: item, ws: ws)
                             .offset(x: -reveal)
                             .overlay(alignment: .trailing) {
-                                if let time = item.time {
+                                if reveal > 0, item.showsTime, let time = item.time {
                                     Text(ChatDate.clock(time)).font(.mono(11)).foregroundStyle(T.ink3).fixedSize()
                                         .offset(x: 72 - reveal)
                                         .opacity(Double(reveal / 72))
@@ -110,12 +143,18 @@ struct LeadChatView: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 6)
+                // A long unbroken line must wrap, not widen the chat into a sideways scroll.
+                .containerRelativeFrame(.horizontal)
+                .smooth(store.claudeSignedOut && !store.macOffline)
             }
             .scrollDismissesKeyboard(.interactively)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .simultaneousGesture(
+                // Only a leftward drag shows the times; a drag from the left edge does nothing.
                 DragGesture(minimumDistance: 14)
                     .onChanged { g in
-                        guard abs(g.translation.width) > abs(g.translation.height) * 1.5 else { return }
+                        guard g.startLocation.x > 24, g.translation.width < 0,
+                              abs(g.translation.width) > abs(g.translation.height) * 1.5 else { return }
                         reveal = min(72, max(0, -g.translation.width * 0.6))
                     }
                     .onEnded { _ in withAnimation(.spring(duration: 0.3)) { reveal = 0 } }
@@ -129,7 +168,6 @@ struct LeadChatView: View {
             VStack(spacing: 8) {
                 LinkBanner()
                     .padding(.horizontal, 16)
-                    .animation(.snappy, value: store.link)
                 if let memory = ws.pendingMemory {
                     MemoryCard(ws: ws.id, proposal: memory)
                         .id(memory.id)
@@ -147,10 +185,13 @@ struct LeadChatView: View {
                         .padding(.horizontal, 12)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else {
-                    Composer(placeholder: "Message the agent", text: $draft, onSend: { files in store.send(draft, attachments: files, to: ws.id); draft = "" }) {
+                    Composer(placeholder: "Message the agent", text: $draft, uploadTo: store.machine(of: ws.id), onSend: { files in store.send(draft, attachments: files, to: ws.id); draft = "" }) {
                     }
                 }
             }
+            .smooth(store.link, .snappy)
+            .smooth(ws.pendingMemory?.id)
+            .smooth(ws.pendingAsk?.id)
         }
     }
 }
@@ -166,9 +207,14 @@ struct ChatRow: View {
         case .user(let text):
             VStack(alignment: .trailing, spacing: 6) {
                 if !item.attachments.isEmpty {
-                    HStack(spacing: 8) {
-                        ForEach(item.attachments) { AttachmentTile(attachment: $0) }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(item.attachments) { AttachmentTile(attachment: $0, side: 88) }
+                        }
                     }
+                    .defaultScrollAnchor(.trailing)
+                    .frame(maxWidth: 300)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 if !text.isEmpty {
                     Text(text)
@@ -181,7 +227,7 @@ struct ChatRow: View {
                 if item.queued {
                     HStack(spacing: 5) {
                         Icon("clock", size: 15, color: T.ink3)
-                        Text("Waiting for mac-mini").font(.sans(14)).foregroundStyle(T.ink3)
+                        Text("Waiting for \(store.machine(of: ws.id))").font(.sans(14)).foregroundStyle(T.ink3)
                     }
                     .transition(.opacity)
                 }
@@ -190,14 +236,15 @@ struct ChatRow: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
         case .lead(let text):
             Markdown(text: text)
-        case .status(let text):
-            HStack(spacing: 6) { Icon("cpu", size: 16, color: T.ink3); Text(text).font(.sans(15)).foregroundStyle(T.ink3) }
+        case .status(let raw):
+            let text = ChatText.prRefs(raw, store.prLabel)
+            HStack(spacing: 6) { Icon(Self.statusIcon(text), size: 15, color: T.ink3); Text(text).font(.sans(14)).foregroundStyle(T.ink3) }
                 .frame(maxWidth: .infinity)
         case .answers(let pairs):
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(pairs, id: \.self) { qa in
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(qa.question).font(.sans(13)).foregroundStyle(T.ink2)
+                        Text(qa.question).font(.sans(13)).foregroundStyle(T.ink2).lineLimit(3)
                         Text(qa.answer).font(.sans(16)).foregroundStyle(qa.answer == "Skipped" ? T.ink3 : T.ink)
                     }
                 }
@@ -210,9 +257,9 @@ struct ChatRow: View {
             ChatCard {
                 cardTitle("check-circle", "Task \(task) is ready", T.success)
                 Text(store.pr(pr)?.title ?? "").font(.sans(16, .semibold)).foregroundStyle(T.ink)
-                Text("PR #\(pr) · check \(store.pr(pr)?.oasisCheck ?? "") · \(store.pr(pr)?.files.count ?? 0) files").font(.mono(12)).foregroundStyle(T.ink2)
+                Text("PR \(store.prLabel(pr)) · check \(store.pr(pr)?.oasisCheck ?? "") · \(store.pr(pr)?.files.count ?? 0) files").font(.mono(12)).foregroundStyle(T.ink2)
                 let state = store.pr(pr)?.state ?? .open
-                Button(state == .open ? "Review PR #\(pr)" : "\(state.title) · view PR") { push(.pr(pr)) }
+                Button(state == .open ? "Review PR \(store.prLabel(pr))" : "\(state.title) · view PR") { push(.pr(pr)) }
                     .buttonStyle(.oasis(state == .open ? .primary : .secondary, compact: true))
                     .padding(.top, 4)
             }
@@ -225,7 +272,7 @@ struct ChatRow: View {
                         Text(reason).font(.sans(14)).foregroundStyle(T.ink2)
                         Text("I can retry with a hint, or you can look at the output first.").font(.sans(14)).foregroundStyle(T.ink)
                         HStack(spacing: 8) {
-                            Button("Retry") { store.retry(id, note: "Start the timer from the set-logged signal, not the view") }.needsMac("Retry")
+                            Button("Retry") { store.retry(id) }.needsMac("Retry")
                                 .buttonStyle(.oasis(.primary, compact: true))
                             Button("Open task") { push(.task(id)) }.buttonStyle(.oasis(.secondary, compact: true))
                             Button("Stop") { store.stop(id) }.buttonStyle(.oasis(.destructive, compact: true)).needsMac("Stop")
@@ -255,7 +302,7 @@ struct ChatRow: View {
         case .worker(let id):
             if let t = store.task(id) { WorkerCard(task: t) }
         case .action(let icon, let title, let detail):
-            ActionRow(icon: icon, title: title, detail: detail)
+            if icon == "brain" { ThoughtRow(title: title, text: detail) } else { ActionRow(icon: icon, title: ChatText.prRefs(title, store.prLabel), detail: detail) }
         case .planned(let id):
             PlannedCard(id: id)
         case .memory(let saved, let note):
@@ -270,6 +317,16 @@ struct ChatRow: View {
             .background(T.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(T.danger.opacity(0.25), lineWidth: 0.5))
         }
+    }
+
+    /// Status rows say who did what; the icon names the kind of thing.
+    static func statusIcon(_ text: String) -> String {
+        if text.hasPrefix("You merged") { return "git-merge" }
+        if text.hasPrefix("You closed") { return "xmark-circle" }
+        if text.hasPrefix("Update") { return "bell" }
+        if text.hasPrefix("You started plan") { return "play" }
+        if text.hasPrefix("You added") || text.hasPrefix("You removed") { return "folder" }
+        return "cpu"
     }
 
     private func cardTitle(_ icon: String, _ text: String, _ color: Color) -> some View {
@@ -394,52 +451,17 @@ struct ActionRow: View {
     @State private var open = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Button { if detail != nil { withAnimation(.snappy) { open.toggle() } } } label: {
-                HStack(spacing: 8) {
-                    Icon(icon, size: 17, color: T.ink2)
-                    Text(title).font(.sans(16)).foregroundStyle(T.ink2)
-                    if detail != nil { Icon("nav-arrow-down", size: 12, color: T.ink3).rotationEffect(.degrees(open ? 180 : 0)) }
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
+                StepLine(icon: icon, verb: title, target: "", open: detail == nil ? nil : open, strong: true)
             }
             .buttonStyle(.plain)
             if open, let detail {
-                Text(detail).font(.mono(14)).foregroundStyle(T.ink2).lineSpacing(2)
+                Text(detail).font(.mono(13)).foregroundStyle(T.ink2).lineSpacing(2).textSelection(.enabled)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(T.well.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .transition(.opacity)
-            }
-        }
-    }
-}
-
-/// The agent's own tool calls for one answer, collapsed to a single mono line.
-struct ToolsRow: View {
-    let calls: [String]
-    @State private var open = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button { withAnimation(.snappy) { open.toggle() } } label: {
-                HStack(spacing: 8) {
-                    Icon("tools", size: 16, color: T.ink3)
-                    Text(open ? "\(calls.count) tool calls" : calls.prefix(2).joined(separator: " · ") + (calls.count > 2 ? " · +\(calls.count - 2)" : ""))
-                        .font(.mono(15)).foregroundStyle(T.ink3).lineLimit(1)
-                    Icon("nav-arrow-down", size: 12, color: T.ink3).rotationEffect(.degrees(open ? 180 : 0))
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if open {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(calls, id: \.self) { c in Text(c).font(.mono(15)).foregroundStyle(T.ink2) }
-                }
-                .padding(.leading, 24)
-                .transition(.opacity)
             }
         }
     }
@@ -492,8 +514,8 @@ struct WorkerCard: View {
 
     @ViewBuilder private var statusTag: some View {
         switch task.status {
-        case .merged(let n): Tag(text: "Merged #\(n)", color: T.merged)
-        case .prReady(let n): Tag(text: "PR #\(n)", color: T.success)
+        case .merged(let n): Tag(text: "Merged \(store.prLabel(n))", color: T.merged)
+        case .prReady(let n): Tag(text: "PR \(store.prLabel(n))", color: T.success)
         case .retrying(let a): Tag(text: "Fixing · try \(a)", color: T.warning)
         case .stuck: Tag(text: "Stuck", color: T.danger)
         case .waiting: Tag(text: "Waiting for you", color: T.warning)
@@ -655,116 +677,5 @@ struct PhaseBar: View {
         case .stopped: return T.ink3
         default: return T.accent
         }
-    }
-}
-
-// MARK: - Repo
-
-/// One repo, or a workspace folder of several. With several repos, the chips pick one;
-/// "All" lists every repo's state and every PR, each labelled with its repo.
-struct RepoView: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.push) private var push
-    let ws: Workspace
-    @State private var picked: String?
-
-    var body: some View {
-        let shown = picked.map { [$0] } ?? ws.allRepos
-        let prs = store.prs(in: ws.id).filter { shown.contains($0.repo ?? ws.allRepos[0]) }
-        let branches = store.tasks(in: ws.id).filter {
-            if case .merged = $0.status { return false }
-            return shown.contains($0.repo ?? ws.allRepos[0])
-        }
-        Page {
-            if ws.isMultiRepo {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        chip("All", on: picked == nil) { picked = nil }
-                        ForEach(ws.allRepos, id: \.self) { r in chip(r.repoName, on: picked == r) { picked = r } }
-                    }
-                    .padding(.horizontal, 2)
-                }
-                .scrollClipDisabled()
-            }
-            Card {
-                ForEach(Array(shown.enumerated()), id: \.element) { i, r in
-                    if i > 0 { Hairline() }
-                    let running = store.tasks(in: ws.id).filter { ($0.repo ?? ws.allRepos[0]) == r && $0.status.isLive }.count
-                    Button { if ws.isMultiRepo { withAnimation(.snappy) { picked = r } } } label: {
-                        Row(icon: "github", title: ws.isMultiRepo ? r.repoName : r) {
-                            Text(running > 0 ? "main · \(running) worker\(running == 1 ? "" : "s")" : "main · clean").font(.mono(12)).foregroundStyle(T.ink2)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-                Hairline()
-                Link(destination: URL(string: "https://github.com")!) {
-                    Row(icon: "open-new-window", title: picked == nil && ws.isMultiRepo ? "Open the repos on GitHub" : "Open on GitHub") { Chevron() }
-                }
-                .buttonStyle(.plain)
-            }
-            SectionLabel(text: "Pull requests")
-            Card {
-                if prs.isEmpty { Text("No pull requests yet").font(.sans(15)).foregroundStyle(T.ink2).padding(16) }
-                ForEach(Array(prs.reversed().enumerated()), id: \.element.id) { i, pr in
-                    if i > 0 { Hairline() }
-                    Button { push(.pr(pr.id)) } label: {
-                        Row(icon: pr.state.icon, title: pr.title,
-                            detail: (ws.isMultiRepo && picked == nil ? "\((pr.repo ?? ws.allRepos[0]).repoName) · " : "") + "#\(pr.id) · \(pr.branch)",
-                            iconColor: pr.state.color) {
-                            Tag(text: pr.state.title, color: pr.state.color)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            SectionLabel(text: "Branches")
-            Card {
-                // Under "All" every repo has a main, so only worker branches are listed.
-                if shown.count == 1 {
-                    Row(icon: "git-branch", title: "main") { Text("default").font(.sans(13)).foregroundStyle(T.ink3) }
-                } else if branches.isEmpty {
-                    Text("Only main in each repo").font(.sans(15)).foregroundStyle(T.ink2).padding(16)
-                }
-                ForEach(Array(branches.enumerated()), id: \.element.id) { i, t in
-                    if i > 0 || shown.count == 1 { Hairline() }
-                    HStack(spacing: 14) {
-                        Icon("git-branch", size: 20).frame(width: 22)
-                        Text(t.branch).font(.mono(13)).foregroundStyle(T.ink).lineLimit(1)
-                        Spacer()
-                        Text(ws.isMultiRepo && picked == nil ? (t.repo ?? ws.allRepos[0]).repoName : "worker").font(.sans(13)).foregroundStyle(T.ink3).lineLimit(1)
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 13)
-                }
-            }
-            SectionLabel(text: shown.count > 1 ? "Recent commits" : "Recent commits on main")
-            Card {
-                commit("feat(plates): plate math for kg and lb", (shown.count > 1 ? "\(shown[0].repoName) · " : "") + "a41c9e2 · 1 h")
-                Hairline()
-                commit("fix(review): handle an empty week", (shown.count > 1 ? "\(shown[shown.count - 1].repoName) · " : "") + "7be0f13 · 2 d")
-            }
-        }
-        .animation(.snappy, value: picked)
-    }
-
-    private func chip(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button { withAnimation(.snappy) { action() } } label: {
-            Text(title).font(.sans(14, on ? .semibold : .regular)).foregroundStyle(on ? T.onAccent : T.ink)
-                .padding(.horizontal, 14).frame(height: 34)
-                .background(on ? T.accent : T.well, in: Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func commit(_ title: String, _ meta: String) -> some View {
-        HStack(spacing: 14) {
-            Icon("git-commit", size: 20).frame(width: 22)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.sans(15)).foregroundStyle(T.ink)
-                Text(meta).font(.mono(12)).foregroundStyle(T.ink2)
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 16).padding(.vertical, 12)
     }
 }

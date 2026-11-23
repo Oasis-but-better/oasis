@@ -7,6 +7,9 @@ export default defineConfig({
     maxWorkers: 1,
     fileParallelism: false,
     watch: false,
+    // Git-backed tests take ~1 s alone, but over 5 s (the default) while a worker's xcodebuild runs: the flaky FAILs.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     include: ["src/**/*.test.{ts,tsx}"],
   },
 });

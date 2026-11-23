@@ -12,6 +12,17 @@ open OasisStub.xcodeproj   # pick an iPhone simulator, press Run
 
 Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 
+## Enable the push entitlement
+
+Push needs the Push Notifications capability, which a free Apple team cannot sign, so it is **off** by default. The simulator builds either way. With a paid developer account and the Mac's APNs key set up ([../daemon/push.md](../daemon/push.md)):
+
+```sh
+cd ~/Workspace/oasis-next/ios
+OASIS_PUSH_ENTITLEMENTS=Push/OasisStub.push.entitlements xcodegen generate   # adds aps-environment = development
+```
+
+Set your team in Xcode, build to the iPhone, then turn on Settings → Notifications. For TestFlight or the App Store change `aps-environment` in `Push/OasisStub.push.entitlements` to `production` and pick production APNs on the Mac.
+
 ## Walkthrough
 
 No tab bar. The sidebar (top-left button) switches between Home, Inbox, each workspace, Profile and Settings, so the bottom edge stays free for the composer.
@@ -30,7 +41,7 @@ No tab bar. The sidebar (top-left button) switches between Home, Inbox, each wor
 
 ```sh
 xcrun simctl launch booted dev.oasis.stub -start home        # or inbox, settings, profile, workspace:fulcrum, or an onboarding step: how, mac, find, pair, checks, notify, done
-xcrun simctl launch booted dev.oasis.stub -start workspace:btw -push task:7   # also pr:52, settings:lead, workspaceSettings:btw
+xcrun simctl launch booted dev.oasis.stub -start workspace:btw -push task:7   # also pr:52, settings:lead, workspaceSettings:btw, decisions:cadence
 xcrun simctl launch booted dev.oasis.stub -start home -sidebar 1
 xcrun simctl launch booted dev.oasis.stub -start home -hour 23   # preview the Home greeting for another hour
 xcrun simctl launch booted dev.oasis.stub -start workspace:cadence -demo 1 -demoSpeed 1.25   # play the scripted Cadence run (also: ⋯ menu > Play the run-through)
@@ -57,8 +68,10 @@ xcrun simctl launch booted dev.oasis.stub -start workspace:cadence -link unavail
 | `Sources/Home.swift` | Home, the any-agent composer with @ mentions, shared inbox rows |
 | `Sources/Greeting.swift` | Rotating Home headline by hour band, weekday and state |
 | `Sources/Inbox.swift` | Inbox |
-| `Sources/ProfileSettings.swift` | Profile and every settings page |
-| `Sources/Workspace.swift` | Lead chat, tasks, repo |
+| `Sources/ProfileSettings.swift` | Profile and every settings page (Agent: compaction points, summary model) |
+| `Sources/Decisions.swift` | Workspace → Decisions page: list, source quote, Retire and Restore |
+| `Sources/Workspace.swift` | Lead chat, tasks, pane switching (the pill and panes slide) |
+| `Sources/Repos.swift` | Repos tab: live GitHub overview (status, PRs from every author, branches, commits), the See all list, the read-only page for a PR no Oasis task opened, demo stand-ins |
 | `Sources/TaskReview.swift` | Task detail, PR review |
 | `../docs/session-projection.md` | How agent and worker session events become chat rows, worker cards and transcripts, across vendors |
 | `../docs/cadence-agent-session.jsonl` | Mock session log for the live Cadence run (14:02 to 14:35) |
@@ -76,7 +89,8 @@ xcrun simctl launch booted dev.oasis.stub -start workspace:cadence -link unavail
 | `Sources/Machines.swift` | Machines, per-machine link, pairing and revoke |
 | `Sources/ChatText.swift` | Markdown rendering and chat date formats |
 | `../docs/connection-and-cache.md` | Tailscale, link states, cache scope, plan limits, dictation, attachments |
-| `Sources/Composer.swift` | Composer, dictation, attachments, add sheet |
+| `Sources/Composer.swift` | Composer, dictation, add sheet |
+| `Sources/Attachments.swift` | `Attachment`, upload state, local stash, photo resize and file prep, tile, camera and recent photos |
 | `Sources/Connections.swift` | Connection rows and connection page |
 | `Sources/Transcript.swift` | Worker session transcript |
 | `Sources/Live/Wire.swift` | Tolerant `JSON` type, contract frames, commands, events, queueable set |

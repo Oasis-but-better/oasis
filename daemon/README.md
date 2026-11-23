@@ -16,10 +16,10 @@ The app's behavior is already designed and running on mock data in `../ios`. The
 | Approvals | A worker blocked by auto mode tries other ways, then reports `approval_needed`. The agent escalates it as `oasis.request_approval`. Allow once runs one command; a deny note becomes the worker's next instruction. No standing rules | session-projection.md, "Worker approvals" |
 | Checks and PRs | Runs each repo's check command on a worker's branch, opens and updates PRs, merges with the chosen method, rebases other open PRs after a merge, closes PRs | `ios/Sources/TaskReview.swift` |
 | Session log | Append-only events per session with `seq`, `ts`, `session`, `type`. Anything a model sees must be in the log. The app replays from its last `seq` | [../docs/cadence-agent-session.jsonl](../docs/cadence-agent-session.jsonl) |
-| Compaction | Summarizes an agent session at 80% of its context limit, or after 1 hour idle while the provider's cache is still warm | session-projection.md, `compacted` |
+| Compaction | Two tiers: prune old tool output at 50% of the context limit (no model call), then a rolling summary at 80%; also after 1 hour idle. Decisions are logged apart and survive both | session-projection.md, `compacted` |
 | Plan limits | Reads each CLI plan's quota windows (share used, reset time) and stores them with the read time | connection-and-cache.md, "Plan limits" |
 | Dictation | Receives 16 kHz mono audio, transcribes with Groq Whisper `whisper-large-v3-turbo` through a key pool, sends drafts and a final text. Keys never leave the Mac | connection-and-cache.md, "Dictation" |
-| Attachments | Stores uploads with the session; `user_message` references them by id | connection-and-cache.md, "Attachments" |
+| Attachments | Stores uploads; `user_message` references them by id; the lead sees text, images and saved paths (agent-loop.md, "Attachments") | connection-and-cache.md, "Attachments" |
 
 ## Interface to the app
 
@@ -27,7 +27,7 @@ The app's behavior is already designed and running on mock data in `../ios`. The
 - On connect, the app sends its last `seq` per session; the daemon replays newer events, then streams.
 - Pairing: the Mac shows a code, the app confirms it, the daemon issues a token. Each Mac pairs on its own; the app can revoke one.
 - Writes from the app (messages, answers, approvals, notes, change requests, merge, Start) arrive as commands. Commands that change state must be safe to receive after the app was offline, because the app queues some of them.
-- Push notifications are deferred; they need a paid Apple developer account.
+- Push notifications go from the Mac straight to APNs, off by default until an APNs key is set up: [push.md](push.md).
 
 ## Secrets
 

@@ -11,7 +11,7 @@ export interface ServiceResult {
 
 export interface WorkerService {
   /** Start a worker for `task` in a new worktree on `branch`. Refuses unless the task is in a started plan. */
-  start(workspace: string, a: { task: number; title: string; repo: string; branch: string; provider: WorkerProvider }): Promise<ServiceResult>;
+  start(workspace: string, a: { task: number; title: string; repo: string; branch: string; provider: WorkerProvider; model?: string }): Promise<ServiceResult>;
   /** Add to the brief or the acceptance criteria and resume the worker. */
   message(workspace: string, a: { task: number; brief_add?: string; criteria_add?: string[] }): Promise<ServiceResult>;
   stop(workspace: string, task: number): Promise<ServiceResult>;

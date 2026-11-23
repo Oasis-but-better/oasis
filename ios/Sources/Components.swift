@@ -218,6 +218,8 @@ private struct InteractivePopEnabler: UIViewControllerRepresentable {
             guard let nav = navigationController else { return }
             PopDelegate.shared.nav = nav
             nav.interactivePopGestureRecognizer?.delegate = PopDelegate.shared
+            // iOS 26's swipe-back from anywhere in the content: same rule, so a root screen never slides.
+            nav.interactiveContentPopGestureRecognizer?.delegate = PopDelegate.shared
         }
     }
 
@@ -232,6 +234,7 @@ private struct InteractivePopEnabler: UIViewControllerRepresentable {
 
 /// The scrolling page every screen sits on.
 struct Page<Content: View>: View {
+    @Environment(AppStore.self) private var store
     var spacing: CGFloat = 26
     @ViewBuilder var content: Content
     var body: some View {
@@ -243,6 +246,7 @@ struct Page<Content: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(T.canvas)
+        .refreshable { await store.refreshLive() }
     }
 }
 
@@ -361,6 +365,8 @@ struct CodeBlock: View {
     let text: String
     var isError = false
     var copyable = false
+    /// What the copy button copies when it differs from what is shown (a log cut to its tail).
+    var copyText: String?
     @State private var copied = false
 
     var body: some View {
@@ -372,7 +378,7 @@ struct CodeBlock: View {
                 .textSelection(.enabled)
             if copyable {
                 Button {
-                    UIPasteboard.general.string = text
+                    UIPasteboard.general.string = copyText ?? text
                     copied = true
                 } label: { Icon(copied ? "check" : "copy", size: 16) }
                 .buttonStyle(.plain)
@@ -451,18 +457,26 @@ extension ButtonStyle where Self == OasisButton {
 struct Segmented<V: Hashable>: View {
     let options: [(V, String)]
     @Binding var selection: V
+    @Namespace private var pill
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(options, id: \.0) { option in
                 let on = option.0 == selection
-                Button { withAnimation(.snappy(duration: 0.2)) { selection = option.0 } } label: {
+                Button { withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { selection = option.0 } } label: {
                     Text(option.1)
                         .font(.sans(14, on ? .semibold : .medium, relativeTo: .subheadline))
                         .foregroundStyle(on ? T.ink : T.ink2)
                         .frame(maxWidth: .infinity, minHeight: 34)
-                        .background(on ? T.card : .clear, in: Capsule())
-                        .shadow(color: .black.opacity(on ? 0.06 : 0), radius: 2, y: 1)
+                        .background {
+                            // One pill that slides to the chosen option.
+                            if on {
+                                Capsule().fill(T.card)
+                                    .shadow(color: .black.opacity(0.06), radius: 2, y: 1)
+                                    .matchedGeometryEffect(id: "pill", in: pill)
+                            }
+                        }
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -513,23 +527,115 @@ struct DangerRow: View {
     }
 }
 
-/// Picks one of the connected agent CLIs with the native glass menu and brand glyphs.
+/// One option in a `ChoiceSheet`: a title, a line under it, and an optional tag such as "Add an API key".
+struct Choice: Identifiable {
+    let id: String
+    let title: String
+    var detail: String? = nil
+    var tag: String? = nil
+    var disabled = false
+}
+
+/// A picker laid out like the Claude app's model sheet: a close button and title, then grouped cards of options,
+/// each a title with a line under it and a check on the selected one. Sections with a header get a small label.
+struct ChoiceSheet: View {
+    let title: String
+    let sections: [(header: String?, choices: [Choice])]
+    let selected: String
+    var onPick: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                ZStack {
+                    Text(title).font(.sans(17, .semibold)).foregroundStyle(T.ink)
+                    HStack { CircleButton(icon: "xmark", label: "Close") { dismiss() }; Spacer() }
+                }
+                .frame(height: 44)
+                ForEach(Array(sections.enumerated()), id: \.offset) { _, s in
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let h = s.header { Text(h).font(.sans(13, .semibold)).foregroundStyle(T.ink3).padding(.leading, 4) }
+                        Card {
+                            ForEach(Array(s.choices.enumerated()), id: \.element.id) { i, c in
+                                if i > 0 { Hairline(inset: 16) }
+                                row(c)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 24)
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(T.canvas)
+    }
+
+    private func row(_ c: Choice) -> some View {
+        Button { onPick(c.id); dismiss() } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(c.title).font(.sans(17)).foregroundStyle(T.ink)
+                        if let tag = c.tag { Tag(text: tag) }
+                    }
+                    if let d = c.detail { Text(d).font(.sans(15)).foregroundStyle(T.ink2).multilineTextAlignment(.leading) }
+                }
+                Spacer(minLength: 8)
+                if c.id == selected { Icon("check", size: 20, color: T.accent) }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 14)
+            .opacity(c.disabled ? 0.45 : 1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(c.disabled)
+    }
+}
+
+/// Picks the CLI the workers run on. Workers have no model choice of their own: the CLI picks it.
 struct ProviderPicker: View {
     @Environment(AppStore.self) private var store
     @Binding var selection: Provider
+    @State private var open = false
     var body: some View {
-        Menu {
-            ForEach(Provider.allCases) { p in
-                Button { selection = p } label: {
-                    Label {
-                        Text(p.title)
-                        Text(store.isConnected(p) ? p.vendor : "Connect in Profile first")
-                    } icon: { MenuGlyph.image(p.icon) }
+        Button { open = true } label: { ValueChevron(value: selection.title) }
+            .buttonStyle(.plain)
+            .sheet(isPresented: $open) {
+                ChoiceSheet(title: "Select worker", sections: [(nil, Provider.allCases.map { p in
+                    let ready = store.isConnected(p)
+                    let detail = [store.planLabel(p) ?? p.vendor, store.versionLabel(p)].compactMap { $0 }.joined(separator: " · ")
+                    return Choice(id: p.rawValue, title: p.title, detail: detail,
+                                  tag: ready ? nil : store.workerTag(p), disabled: !ready)
+                })], selected: selection.rawValue) { id in
+                    if let p = Provider(rawValue: id) { selection = p }
                 }
-                .disabled(!store.isConnected(p))
             }
-        } label: { ValueChevron(value: selection.title) }
-        .buttonStyle(.plain)
+    }
+}
+
+/// Picks the model a worker CLI runs on. The top row (nil) is what applies when nothing is chosen here:
+/// `inherited` names the model it falls back to and who set it ("Mac default"); with none it is "CLI default", no model flag.
+struct WorkerModelPicker: View {
+    @Environment(AppStore.self) private var store
+    let provider: Provider
+    @Binding var selection: String?
+    var inherited: (label: String, id: String?)? = nil
+    @State private var open = false
+    var body: some View {
+        let _ = store.workerClis // redraws when the Mac's list arrives
+        let inheritedId = inherited?.id.flatMap { $0.isEmpty ? nil : $0 }
+        Button { open = true } label: { ValueChevron(value: store.workerModelName(provider, selection ?? inheritedId)) }
+            .buttonStyle(.plain)
+            .sheet(isPresented: $open) {
+                let models = store.workerModelList(provider)
+                let current = selection.flatMap { id in models.contains { $0.id == id } ? nil : WorkerModelInfo(id: id, name: id) }
+                ChoiceSheet(title: "Select model", sections: [(nil, [Choice(id: "", title: inheritedId.map { "\(inherited?.label ?? "Default") (\(store.workerModelName(provider, $0)))" } ?? "CLI default",
+                                                                 detail: inheritedId == nil ? "The \(provider.title) CLI's own choice" : nil)]
+                    + ((current.map { [$0] } ?? []) + models).map { Choice(id: $0.id, title: $0.name, detail: $0.id == $0.name ? nil : $0.id) })],
+                            selected: selection ?? "") { id in selection = id.isEmpty ? nil : id }
+            }
     }
 }
 
@@ -601,5 +707,25 @@ struct AdaptiveStack<Content: View>: View {
             : AnyLayout(HStackLayout(alignment: alignment, spacing: spacing))
         // Fixed vertical size keeps the Spacers between items at zero height in the column form.
         layout { content }.fixedSize(horizontal: false, vertical: size.isAccessibilitySize)
+    }
+}
+
+// MARK: - Motion
+
+/// One restrained animation for layout that would otherwise jump. Reduce Motion turns it off, so
+/// transitions fall back to an instant change.
+private struct SmoothModifier<V: Equatable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let value: V
+    let animation: Animation
+    func body(content: Content) -> some View {
+        content.animation(reduceMotion ? nil : animation, value: value)
+    }
+}
+
+extension View {
+    /// Animates layout changes in this view when `value` changes, unless Reduce Motion is on.
+    func smooth<V: Equatable>(_ value: V, _ animation: Animation = .smooth(duration: 0.3)) -> some View {
+        modifier(SmoothModifier(value: value, animation: animation))
     }
 }
