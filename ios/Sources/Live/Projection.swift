@@ -239,6 +239,12 @@ struct AgentProjector {
             }
             let pairs = answers(e)
             if !pairs.isEmpty { append(.answers(pairs), date) }
+        case "env_requested":
+            let names = (e["names"]?.array ?? []).compactMap(\.string)
+            if !names.isEmpty { append(.envRequest(names: names, note: e["note"]?.string ?? ""), date) }
+        case "env_value_set", "env_value_removed":
+            let names = (e["names"]?.array?.compactMap(\.string) ?? [e["name"]?.string].compactMap { $0 }).joined(separator: ", ")
+            if !names.isEmpty { append(.status("\(e.type == "env_value_set" ? "Set" : "Removed") \(names)"), date) }
         case "user_action":
             append(.status(actionText(e)), date)
         case "error":

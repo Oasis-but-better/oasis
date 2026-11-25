@@ -41,6 +41,7 @@ struct WorkspaceView: View {
             .smooth(pane, .smooth(duration: 0.3))
             .background(T.canvas)
             .sheet(isPresented: $showUsage) { UsageSheet(fresh: ws.isNew, workspace: ws.id) }
+            .sheet(item: secretSheet(ws.id)) { SecretPasteSheet(paste: $0) }
             .onAppear { if ws.id == AppStore.demoWorkspace && UserDefaults.standard.bool(forKey: "demo") { startDemo() } }
             .floatingHeader {
                 MenuButton()
@@ -55,6 +56,7 @@ struct WorkspaceView: View {
                 CircleMenu(icon: "more-horiz", label: "Workspace actions", items: paneItems(ws) + [
                     MenuItem(title: "Open on GitHub", icon: "open-new-window") { openURL(URL(string: "https://github.com")!) },
                     MenuItem(title: "Decisions", icon: "check-circle") { push(.decisions(ws.id)) },
+                    MenuItem(title: "Environment", icon: "key") { push(.environment(ws.id, focus: [])) },
                     MenuItem(title: "Workspace settings", icon: "settings") { push(.workspaceSettings(ws.id)) },
                 ] + (ws.id == AppStore.demoWorkspace ? [MenuItem(title: "Play the run-through", icon: "play") { startDemo() }] : []) + [
                     MenuItem(title: "Archive workspace", icon: "archive", destructive: true) { if store.reachable("Archive", on: ws.machine) { confirmArchive = true } },
@@ -65,6 +67,12 @@ struct WorkspaceView: View {
             EmptyState(icon: "folder", title: "Not found", detail: "This workspace was removed.")
                 .floatingHeader { MenuButton() } center: { EmptyView() } trailing: { HeaderSpacer() }
         }
+    }
+
+    /// Swiping the sheet away hands the message back to the composer, so it is never lost.
+    private func secretSheet(_ id: String) -> Binding<SecretPaste?> {
+        Binding(get: { store.secretPaste?.workspace == id ? store.secretPaste : nil },
+                set: { if $0 == nil, let p = store.secretPaste, p.workspace == id { store.restoreDraft(p) } })
     }
 
     private func title(_ p: Pane, _ ws: Workspace) -> String {
@@ -119,6 +127,12 @@ struct LeadChatView: View {
     @State private var draft = ""
     /// How far the chat is dragged left to show the times, as in Messages.
     @State private var reveal: CGFloat = 0
+
+    private func takeRestoredDraft() {
+        guard let r = store.restoredDraft, r.workspace == ws.id else { return }
+        draft = r.text
+        store.restoredDraft = nil
+    }
 
     /// Changes when a row is added or the streaming reply grows, so the chat follows it.
     private var tail: String {
@@ -185,6 +199,8 @@ struct LeadChatView: View {
             .onChange(of: ws.leadBusy) { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
             .onAppear { proxy.scrollTo("end", anchor: .bottom) }
         }
+        .onAppear { takeRestoredDraft() }
+        .onChange(of: store.restoredDraft?.text) { _, _ in takeRestoredDraft() }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
                 LinkBanner()
@@ -331,6 +347,8 @@ struct ChatRow: View {
             PlannedCard(id: id)
         case .memory(let saved, let note):
             MemoryRow(saved: saved, note: note)
+        case .envRequest(let names, let note):
+            EnvRequestCard(workspace: ws.id, names: names, note: note)
         case .error(let text):
             HStack(alignment: .top, spacing: 10) {
                 Icon("warning-triangle", size: 18, color: T.danger)
