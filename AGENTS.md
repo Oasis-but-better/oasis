@@ -15,7 +15,7 @@ Oasis: a daemon on each Mac drives agent CLIs; the iPhone app is the only interf
 - Anything a model sees must be reconstructable from the session log.
 - Mock and seed values must be possible in real use.
 - Never commit credentials. Provider keys stay on the Mac.
-- The old harness lives only on GitHub (`Oasis-but-better/oasis`): read it there for reference, never import from it.
+- The old harness lives only on GitHub (`Oasis-but-better/oasis-deprecated`): read it there for reference, never import from it.
 
 ## App design rules
 

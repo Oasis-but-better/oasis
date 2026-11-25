@@ -16,4 +16,4 @@ A personal meta harness. A daemon on the Mac Mini drives agent CLIs (Claude Code
 4. Every event goes to the session log on the Mac. The app streams the log over Tailscale and keeps a cached snapshot.
 5. You review PRs, answer asks and approvals, and merge from the iPhone.
 
-The old harness (`Oasis-but-better/oasis` on GitHub; no longer cloned on this Mac) is reference only. Nothing here imports it.
+The old harness (`Oasis-but-better/oasis-deprecated` on GitHub; no longer cloned on this Mac) is reference only. Nothing here imports it.
