@@ -375,6 +375,11 @@ export interface LeadCatalogProvider {
   billing: Billing;
   ready: boolean;
   models: LeadCatalogModel[];
+  /**
+   * `vendor`: a worker CLI runs the lead on its own sign-in (`id` is the CLI's provider id, model `default` is the
+   * CLI's own default, `ready` = installed and signed in). Absent: Oasis's own loop over pi-ai.
+   */
+  runtime?: "vendor";
 }
 
 /** A worker CLI as this Mac really has it, read from the CLI (daemon/src/daemon/workerStatus.ts). */

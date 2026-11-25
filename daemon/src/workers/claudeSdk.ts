@@ -65,19 +65,23 @@ export function sdkPermissionMode(mode: PermissionMode): NonNullable<Options["pe
 }
 
 /** Sandbox on, writes limited to the cwd plus `writableRoots` (as `sandboxSettings` in claude.ts). */
-export function sdkSandbox(writableRoots: readonly string[] = []): object {
+export function sdkSandbox(writableRoots: readonly string[] = [], readOnly = false): object {
   return {
     sandbox: {
-      enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
+      // Read-only (the lead): every command goes through `canUseTool`, even sandboxed ones.
+      enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: !readOnly,
       filesystem: { allowWrite: [...writableRoots] },
     },
   };
 }
 
+/** Claude Code's tools that change files. */
+export const EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"] as const;
+
 /** What a tool call asks for, for the approval card. */
 export function describeTool(tool: string, input: Json): Pick<RuntimeRequest, "kind" | "title"> {
   if (tool === "Bash") return { kind: "command", title: str(input.command) || "Bash" };
-  if (["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(tool)) return { kind: "edit", title: str(input.file_path) || str(input.notebook_path) || tool };
+  if ((EDIT_TOOLS as readonly string[]).includes(tool)) return { kind: "edit", title: str(input.file_path) || str(input.notebook_path) || tool };
   if (tool === "AskUserQuestion") return { kind: "question", title: "Asks a question" };
   const arg = str(input.url) || str(input.path) || str(input.pattern) || str(input.query);
   return { kind: "tool", title: arg ? `${tool} ${arg}` : `${tool} ${JSON.stringify(input).slice(0, 200)}` };
@@ -155,7 +159,8 @@ export class ClaudeSdkRuntime implements AgentRuntime {
       cwd: spec.cwd,
       env: buildEnv(spec.env),
       permissionMode: sdkPermissionMode(spec.permission),
-      ...(full ? { allowDangerouslySkipPermissions: true } : { settings: sdkSandbox(spec.writableRoots) as Options["settings"] }),
+      ...(full ? { allowDangerouslySkipPermissions: true } : { settings: sdkSandbox(spec.writableRoots, spec.readOnly) as Options["settings"] }),
+      ...(spec.readOnly ? { disallowedTools: [...EDIT_TOOLS] } : {}),
       settingSources: ["project"],
       canUseTool: canUseTool as Options["canUseTool"],
       ...(spec.model ? { model: spec.model } : {}),

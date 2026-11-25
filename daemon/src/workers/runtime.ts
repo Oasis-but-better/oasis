@@ -3,9 +3,9 @@
 // (interrupt), answers the vendor's own permission requests, and resumes a vendor session by id. Everything it sees
 // comes out as one stream of `RuntimeEvent`s.
 //
-// Nothing here assumes a worker, a task or a worktree: the lead role can open a session the same way later (cwd, MCP
-// servers, permission mode). `RuntimeAdapter` below is the worker side: it turns a runtime into a `WorkerRunAdapter`
-// for the manager, and applies the task's permission mode to each request.
+// Nothing here assumes a worker, a task or a worktree: the vendor lead (agent/vendorLead.ts) opens a session the same
+// way (cwd, MCP servers, permission mode, `readOnly`). `RuntimeAdapter` below is the worker side: it turns a runtime
+// into a `WorkerRunAdapter` for the manager, and applies the task's permission mode to each request.
 
 import { join } from "node:path";
 import type {
@@ -39,6 +39,8 @@ export interface SessionSpec {
   writableRoots?: string[];
   /** The vendor session to continue. */
   resume?: string;
+  /** No edits at all (the lead): edit tools off where the vendor allows it, a read-only sandbox where it has one. */
+  readOnly?: boolean;
   /** Every line the vendor sends or receives, for the raw log. */
   raw?: (line: string) => void;
 }

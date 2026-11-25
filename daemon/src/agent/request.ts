@@ -75,13 +75,24 @@ export function renderAnswer(a: UserAnswerEvent): string {
   return a.text ?? (a.pick !== undefined ? `option ${a.pick}` : "(no answer)");
 }
 
-function describeAction(a: UserActionEvent): string {
+export function describeAction(a: UserActionEvent): string {
   const parts = [a.action];
   if (a.plan) parts.push(`plan ${a.plan}`);
   if (a.pr !== undefined) parts.push(a.pr_number ? `PR #${a.pr_number} (id ${a.pr})` : `PR id ${a.pr} (no GitHub PR)`);
   if (a.method) parts.push(`method ${a.method}`);
   if (a.repo) parts.push(a.repo);
   return `The user did this in the app: ${parts.join(", ")}.`;
+}
+
+export const workerReportText = (tasks: readonly number[]): string => `[Worker report] Tasks ${tasks.join(", ")} changed. Read their state before you act.`;
+
+/** The `context` body the model reads: live state plus the active decisions, derived from the log. */
+export function contextForModel(all: readonly AgentLogEvent[], ctx: ContextBody): ContextBody {
+  const decisions = activeDecisions(all).map(decisionLine);
+  return {
+    tasks: ctx.tasks, prs: ctx.prs, plan: ctx.plan, plan_limits: ctx.plan_limits, pending: ctx.pending,
+    ...(decisions.length ? { decisions } : {}),
+  };
 }
 
 export function renderContext(ctx: ContextBody, note?: string): string {
@@ -152,7 +163,7 @@ export function buildRequest(events: LogEvent[], o: BuildOptions): BuiltRequest 
         if (!(e.action === "start_plan" && e.plan && callKeys.has(e.plan))) messages.push(user(`[${describeAction(e)}]`, ts(e)));
         break;
       case "worker_report":
-        messages.push(user(`[Worker report] Tasks ${e.tasks.join(", ")} changed. Read their state before you act.`, ts(e)));
+        messages.push(user(workerReportText(e.tasks), ts(e)));
         break;
       case "thinking":
       case "assistant_text":
@@ -226,12 +237,7 @@ export function buildRequest(events: LogEvent[], o: BuildOptions): BuiltRequest 
   const limitFinal = turnLimitReached(all, o.limits);
   const ctx = o.context === undefined ? [...all].reverse().find((e): e is ContextEvent & { seq: number; ts: string; session: never } => e.type === "context") : o.context;
   if (ctx) {
-    const decisions = activeDecisions(all).map(decisionLine);
-    const body: ContextBody = {
-      tasks: ctx.tasks, prs: ctx.prs, plan: ctx.plan, plan_limits: ctx.plan_limits, pending: ctx.pending,
-      ...(decisions.length ? { decisions } : {}),
-    };
-    messages.push(user(renderContext(body, limitFinal ? LIMIT_NOTE : undefined), 0));
+    messages.push(user(renderContext(contextForModel(all, ctx), limitFinal ? LIMIT_NOTE : undefined), 0));
   } else if (limitFinal) {
     messages.push(user(LIMIT_NOTE, 0));
   }

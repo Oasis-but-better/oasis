@@ -2,6 +2,8 @@
 
 The workspace agent (`agent:<workspace>`) is the one agent Oasis owns. Workers are vendor CLIs that change often; this loop does not. It is an orchestrator, not a coding agent: it reads, plans, asks, delegates, reviews and merges. It never edits code.
 
+The lead runs either on Oasis's own loop (pi-agent-core over a model API or sign-in, below) or on a worker CLI's own runtime and sign-in ("Vendor lead"). Both write the same session log.
+
 
 ## Building blocks
 
@@ -30,6 +32,19 @@ The workspace agent (`agent:<workspace>`) is the one agent Oasis owns. Workers a
 **Crash safety.** On restart the daemon rebuilds each session from the log. A turn cut off mid-stream is closed with a `turn_ended` marked `interrupted`, and the next trigger starts clean. A tool that changes state (merge, start worker) writes its intent event first and checks the real state on restart before running again.
 
 **Limits per turn.** At most 40 tool calls and 10 minutes per turn. At the cap the agent gets one last request asking it to report where it stands.
+
+## Vendor lead
+
+A worker CLI can run the lead on the user's own plan, so the lead needs no API billing: Claude Code (Agent SDK), Codex (app-server, when the installed CLI has it) or an ACP agent (Antigravity, and Kimi or Gemini CLI when on PATH). The workspace's `agent_provider` is then the CLI's id (`claude-code`, …) and `agent_model` the CLI's model id, or `default` for no flag. Code: `src/agent/vendorLead.ts`, `mcp.ts`, `mcpBridge.ts`.
+
+- **Same runtime as the workers.** The lead opens an `AgentRuntime` session (`src/workers/runtime.ts`) in the workspace folder, with `permission: "approval-required"` and `readOnly` (Claude Code: edit tools off and every command through `canUseTool`; Codex: `read-only` sandbox). Each request the vendor raises is answered by Oasis, never the phone: reads and Oasis's tools are allowed, edits and wider access refused, a command allowed once only when it passes the read-only `Bash` allowlist, the vendor's own question tool refused with a pointer to `ask_user`.
+- **Tools over MCP.** One Unix socket per daemon, `<data dir>/lead-mcp.sock` (owner-only). Each session gets an `oasis` stdio MCP server: `node mcpBridge.js <socket> <key>`, which relays lines to the daemon; the key names the workspace's session. It lists the `oasis.*` tools without the prefix (`ask_user`, `start_worker`, `merge_pr` gated by `lead_can_merge`, …) and the `browser_*` tools. Calls run the same `LeadTool`s as the pi loop. Reading the repos and the web is the vendor's own (Read, Grep, Glob, read-only shell, its web tools).
+- **One message per turn, from the log.** Before each turn (and each mid-turn steer, where the runtime takes one), the daemon appends a `context` event and sends one text: on a new vendor session the system prompt (core, pushback, workspace layers) plus a vendor note; then every input since the previous `context` (user messages with attachments as text, answers, results logged after a pause, user actions, worker reports); then the live state. `context.vendor_input` is a blob of that exact text, so what the vendor saw is in the log.
+- **Events.** The vendor's stream maps to the lead's own events: `assistant_text`, `thinking` (the vendor's signed copy is not kept), `tool_call` / `tool_result` for its own tools (tool = the vendor's name, `input` a one-line target), and Oasis's tools logged by the MCP server under their `oasis.*` names. `turn_started.runtime` is the CLI id; `turn_ended` has the token counts from the vendor's usage and `vendor_session`. Usage rows are `billing: subscription`; plan windows from the stream go to the CLI's limit row.
+- **Pauses across days.** A pausing tool writes `turn_paused` and returns "end your turn now" to the vendor; further Oasis calls that turn are refused. The answer is logged as the tool's result (as for the pi loop) and starts a new turn that resumes the vendor session by the id on the last `turn_ended` of that CLI, also after a restart. The new message carries `[Result of ask_user <id>]` and the answer.
+- **Limits and failures.** A failed turn gets the same `error` event and limit parking as the pi loop; the reset comes from the CLI's own plan windows. With `lead_fallback_model` set, a parked turn runs on Oasis's own loop from the same log.
+- **No Oasis compaction.** The vendor compacts its own session: prune, summary, idle compaction and "Compact now" do nothing for a vendor lead. `oasis.search_history` still searches the whole log.
+- **Default.** A new install (no `agent_provider` in settings) gets Claude Code when it is signed in, else the first ready CLI (Codex, Antigravity, Kimi, Gemini), else the first ready pi-ai provider. The daemon writes the choice once. Switching provider later starts a new vendor session; its first message carries the latest compaction summary when there is one.
 
 ## Attachments
 
@@ -173,3 +188,4 @@ The app's UI was built before these decisions. Each item is a small change in `i
 
 - A scripted fake provider replays recorded responses, so loop tests cost nothing.
 - Golden tests: a recorded session log must rebuild the exact same request.
+- Vendor lead: a fake `AgentRuntime` starts the real MCP bridge and calls the tools over it (`start_worker`, `ask_user` pause and resume after a restart, the read-only policy). No vendor CLI runs.

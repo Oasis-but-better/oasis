@@ -336,7 +336,7 @@ export class CodexAppServerRuntime implements AgentRuntime {
       await rpc.call("initialize", { clientInfo: { name: "oasis", title: "Oasis", version: "0" }, capabilities: { experimentalApi: false, requestAttestation: false } });
       rpc.notify("initialized");
       const base = {
-        cwd: spec.cwd, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox,
+        cwd: spec.cwd, approvalPolicy: policy.approvalPolicy, sandbox: spec.readOnly ? "read-only" : policy.sandbox,
         ...(spec.model ? { model: spec.model } : {}),
         ...(spec.writableRoots?.length && policy.sandbox === "workspace-write" ? { config: { "sandbox_workspace_write.writable_roots": spec.writableRoots } } : {}),
       };

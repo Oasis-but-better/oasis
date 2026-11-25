@@ -1,7 +1,9 @@
 // The lead's provider and model choices for the app: pi-ai's catalog with real context windows, and whether a key or
-// sign-in for each provider is stored on this Mac. Sent in the snapshot and again when a key changes.
+// sign-in for each provider is stored on this Mac, plus the worker CLIs that can run the lead themselves. Sent in the
+// snapshot and again when a key or a CLI's sign-in changes.
 
-import type { LeadCatalogProvider } from "../contract/index.ts";
+import type { LeadCatalogProvider, WorkerCliStatus, WorkerProvider } from "../contract/index.ts";
+import { DEFAULT_VENDOR_MODEL, VENDOR_LABELS, VENDOR_WINDOW } from "../agent/vendorLead.ts";
 import type { Registry } from "../tui/registry.ts";
 import { isOAuthMarker } from "./credentials.ts";
 import type { KeySource } from "./keys.ts";
@@ -27,4 +29,39 @@ export async function buildLeadCatalog(reg: Registry, keys: KeySource, extra: re
   }
   // Providers this Mac can use come first; the rest keep their order.
   return [...out.filter((p) => p.ready), ...out.filter((p) => !p.ready)];
+}
+
+/** Order the vendor leads are listed and picked in. Claude Code first: the default for a new install. */
+export const VENDOR_LEAD_ORDER: readonly WorkerProvider[] = ["claude-code", "codex", "antigravity", "kimi", "gemini"];
+
+/**
+ * The worker CLIs that can run the lead on this Mac (daemon/agent-loop.md, "Vendor lead"): installed, with a lead
+ * runtime here. `ready` = signed in. Model `default` is the CLI's own default; the rest are the models the CLI lists.
+ */
+export function vendorLeadCatalog(clis: readonly WorkerCliStatus[], hasRuntime: (p: WorkerProvider) => boolean): LeadCatalogProvider[] {
+  const out: LeadCatalogProvider[] = [];
+  for (const p of VENDOR_LEAD_ORDER) {
+    const c = clis.find((x) => x.provider === p);
+    if (!c?.installed || !hasRuntime(p)) continue;
+    const models = [
+      { id: DEFAULT_VENDOR_MODEL, name: "CLI default", window: VENDOR_WINDOW },
+      ...(c.models ?? []).filter((m) => m.id !== DEFAULT_VENDOR_MODEL).map((m) => ({ id: m.id, name: m.name, window: VENDOR_WINDOW })),
+    ];
+    out.push({ id: p, name: VENDOR_LABELS[p], billing: "subscription", ready: c.signed_in, models, runtime: "vendor" });
+  }
+  return out;
+}
+
+/** Vendors first, then pi-ai's providers; ready ones first, each group keeping its order. */
+export function mergeLeadCatalogs(vendors: readonly LeadCatalogProvider[], pi: readonly LeadCatalogProvider[]): LeadCatalogProvider[] {
+  const all = [...vendors, ...pi];
+  return [...all.filter((p) => p.ready), ...all.filter((p) => !p.ready)];
+}
+
+/**
+ * The lead provider for a Mac with none chosen yet: Claude Code when signed in, else the first ready vendor, else the
+ * first ready API or sign-in provider (Oasis's own loop). Undefined while nothing is ready.
+ */
+export function defaultLeadProvider(catalog: readonly LeadCatalogProvider[]): string | undefined {
+  return (catalog.find((p) => p.runtime === "vendor" && p.ready) ?? catalog.find((p) => p.ready))?.id;
 }

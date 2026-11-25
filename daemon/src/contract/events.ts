@@ -40,10 +40,14 @@ export interface UserMessageEvent {
 
 export interface TurnStartedEvent {
   type: "turn_started";
-  runtime: "oasis";
+  /** `oasis`: Oasis's own loop over a model API. A worker CLI id: a vendor runtime runs the turn (daemon/agent-loop.md, "Vendor lead"). */
+  runtime: "oasis" | WorkerProvider;
+  /** The model id; `default` when a vendor runs on its CLI's own default. */
   model: string;
   billing: Billing;
   context_tokens: number;
+  /** Vendor runtime only: the vendor session this turn resumes. */
+  vendor_session?: string;
 }
 
 export interface TurnEndedEvent {
@@ -53,6 +57,8 @@ export interface TurnEndedEvent {
   cost?: number;
   /** Set when a crash recovery closed the turn. */
   interrupted?: boolean;
+  /** Vendor runtime only: the vendor's session id after the turn. The next turn resumes it, also after a restart. */
+  vendor_session?: string;
 }
 
 export interface TurnPausedEvent {
@@ -172,6 +178,8 @@ export interface ContextEvent {
   pending: { asks: string[]; approvals: string[]; memory: string[] };
   /** Pushback level the system prompt of this request was built with. */
   pushback?: Pushback;
+  /** Vendor runtime only: blob id of the exact text sent to the vendor with this state (the new messages, and the prompt on a new session). */
+  vendor_input?: string;
 }
 
 export interface WorkerReportEvent {

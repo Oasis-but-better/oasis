@@ -25,12 +25,14 @@ struct LeadProvider: Hashable, Identifiable {
     let models: [LeadModelInfo]
     /// From the daemon's catalog: a key or sign-in is stored on the Mac. Nil in demo mode.
     var ready: Bool? = nil
+    /// A worker CLI (Claude Code, Codex, ...) runs the lead on its own sign-in (`runtime: "vendor"` in `lead_catalog`).
+    var vendor = false
 
     /// The provider's own logo when the app has one, else a generic glyph for how it bills.
     var icon: String {
         switch id {
-        case "anthropic": "claude"
-        case "openai-codex": "codex"
+        case "anthropic", "claude-code": "claude"
+        case "openai-codex", "codex": "codex"
         default: billing == .api ? "key" : "sparks"
         }
     }
@@ -66,7 +68,7 @@ extension LeadProvider {
         } }
         guard !models.isEmpty else { return nil }
         self.init(id: id, title: j["name"]?.string ?? id, billing: j["billing"]?.string == "subscription" ? .subscription : .api,
-                  hasBalance: id == "deepseek", models: models, ready: j["ready"]?.bool)
+                  hasBalance: id == "deepseek", models: models, ready: j["ready"]?.bool, vendor: j["runtime"]?.string == "vendor")
     }
 }
 
@@ -114,13 +116,13 @@ struct LeadPicker: View {
                 ChoiceSheet(title: "Select model", sections: LeadProvider.all.map { p in
                     // The provider the lead runs on now has working credentials, by key or by sign-in.
                     let ready = p.ready ?? (p.billing == .subscription || store.apiKeys[p.id]?.isSet == true) || p.id == selection.provider
-                    let how = p.billing == .api ? "Billed by the token" : "Uses your plan"
+                    let how = p.vendor ? "Runs in \(p.title) on your plan" : p.billing == .api ? "Billed by the token" : "Uses your plan"
                     let missing = p.billing == .api ? "Add an API key" : "Sign in on the Mac"
                     let current = p.id == selection.provider && !p.models.contains { $0.id == selection.model }
                         ? [LeadModelInfo(id: selection.model, window: selection.window)] : []
                     return (p.title, (current + p.models).map { m in
                         Choice(id: LeadModel(provider: p.id, model: m.id).id, title: m.name ?? m.id,
-                               detail: "\(Tokens.short(m.window)) context · \(how)",
+                               detail: p.vendor ? how : "\(Tokens.short(m.window)) context · \(how)",
                                tag: ready ? nil : missing, disabled: !ready)
                     })
                 }, selected: selection.id) { id in

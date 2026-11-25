@@ -51,8 +51,8 @@ function askInputOk(e: Record<string, unknown>): boolean {
 
 const agentBodies: Record<(typeof AGENT_EVENT_TYPES)[number], V> = {
   user_message: shape({ source: str, text: str, attachments: opt(arr(str)) }),
-  turn_started: shape({ runtime: str, model: str, billing: oneOf("api", "subscription"), context_tokens: num }),
-  turn_ended: shape({ tokens_in: num, tokens_out: num, cost: opt(num), interrupted: opt(bool) }),
+  turn_started: shape({ runtime: str, model: str, billing: oneOf("api", "subscription"), context_tokens: num, vendor_session: opt(str) }),
+  turn_ended: shape({ tokens_in: num, tokens_out: num, cost: opt(num), interrupted: opt(bool), vendor_session: opt(str) }),
   turn_paused: shape({ waiting_for: str }),
   thinking: shape(thinkingShape),
   assistant_text: shape({ text: str }),
@@ -78,6 +78,7 @@ const agentBodies: Record<(typeof AGENT_EVENT_TYPES)[number], V> = {
     plan_limits: arr(shape({ provider, used: opt(num), resets_at: opt(str), plan: opt(str), account: opt(str) })),
     pending: shape({ asks: arr(str), approvals: arr(str), memory: arr(str) }),
     pushback: opt(oneOf("gentle", "balanced", "firm")),
+    vendor_input: opt(str),
   }),
   worker_report: shape({ tasks: arr(num) }),
   error: shape({ code: str, resets_at: opt(str), message: opt(str), resume_at: opt(str), fallback_model: opt(str) }),

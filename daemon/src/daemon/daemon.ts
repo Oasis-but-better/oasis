@@ -3,7 +3,9 @@
 
 import { join } from "node:path";
 import { BalancePoller, LeadAgent, type RetryOptions } from "../agent/index.ts";
-import type { KeepAwakeState, LeadAccount, LeadCatalogProvider, ReadinessCheck, Task, ToolStatus, WorkerCliStatus, LogEvent, Plan, Settings, UsageSummary, WorkerProvider, Workspace } from "../contract/index.ts";
+import { LeadMcpHost } from "../agent/mcp.ts";
+import { VendorLead } from "../agent/vendorLead.ts";
+import { WORKER_PROVIDERS, type KeepAwakeState, type LeadAccount, type LeadCatalogProvider, type ReadinessCheck, type Task, type ToolStatus, type WorkerCliStatus, type LogEvent, type Plan, type Settings, type UsageSummary, type WorkerProvider, type Workspace } from "../contract/index.ts";
 import { createBus } from "../core/bus.ts";
 import { systemClock } from "../core/clock.ts";
 import type { Bus, BusTopics, Clock, LeadTool } from "../core/index.ts";
@@ -19,9 +21,10 @@ import {
   RuntimeAdapter, WorkerManager, createWorkerHandlers, createWorkerService, detectAppServer, findOnPath, spawnRunner,
   type ProcessRunner, type WorkerRunAdapter,
 } from "../workers/index.ts";
+import type { AgentRuntime } from "../workers/runtime.ts";
 import { workerCapabilities } from "../workers/capabilities.ts";
 import { WorkspaceManager, createWorkspaceHandlers } from "../workspace/index.ts";
-import { NEAR_LIMIT, leadLimitReset } from "../workers/scheduler.ts";
+import { NEAR_LIMIT, leadLimitReset, nextReset } from "../workers/scheduler.ts";
 import { codexHome, workerHome, workerHomeEnv } from "../workers/homes.ts";
 import { SETTINGS_ID } from "../github/handlers.ts";
 import { createLeadHandlers, createReader, createUnimplemented, dedupEvents, forwardEvents, planKey } from "./handlers.ts";
@@ -30,7 +33,7 @@ import type { KeySource } from "./keys.ts";
 import { createGithubLogin } from "./githubLogin.ts";
 import { createClaudeProfile } from "./claudeProfile.ts";
 import { piAiCatalog, piAiProviders, type ProviderResolver } from "./provider.ts";
-import { buildLeadCatalog } from "./catalog.ts";
+import { buildLeadCatalog, defaultLeadProvider, mergeLeadCatalogs, vendorLeadCatalog } from "./catalog.ts";
 import { probeWorkerClis } from "./workerStatus.ts";
 import { probeTools } from "./toolStatus.ts";
 import { weekStats } from "./stats.ts";
@@ -83,6 +86,8 @@ export interface DaemonOptions {
   awakeSpawner?: AwakeSpawner;
   /** The LaunchAgent plist the readiness check looks for. Default: the real path under `userHome`. */
   plistPath?: string;
+  /** Replace the vendor runtimes a lead runs on (tests pass a fake). Others stay real. */
+  leadRuntimes?: Partial<Record<WorkerProvider, AgentRuntime>>;
 }
 
 export interface Daemon {
@@ -187,6 +192,17 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
 
     // ---- Command handlers ----
     const leads = new Map<string, LeadAgent>();
+    // Vendor leads (daemon/agent-loop.md, "Vendor lead"): a worker CLI runs the lead on its own sign-in, with Oasis's
+    // tools over MCP. Each lead gets its own runtime instance, apart from the workers'.
+    const mcpHost = new LeadMcpHost(store.dataDir);
+    closers.push(() => mcpHost.close());
+    const leadRuntime = (p: WorkerProvider): AgentRuntime | undefined => {
+      if (opts.leadRuntimes?.[p]) return opts.leadRuntimes[p];
+      if (p === "claude-code") return new ClaudeSdkRuntime({ putBlob: adapterDeps.putBlob, now: () => clock.now() });
+      if (p === "codex") return codexHasAppServer ? new CodexAppServerRuntime({ run, putBlob: adapterDeps.putBlob, now: () => clock.now(), sessionsDir: codexSessions }) : undefined;
+      return findOnPath(ACP_AGENTS[p].bin) ? new AcpRuntime(ACP_AGENTS[p], { run, putBlob: adapterDeps.putBlob }) : undefined;
+    };
+    const isVendor = (p: string): p is WorkerProvider => (WORKER_PROVIDERS as readonly string[]).includes(p);
     // At most one write a minute: every lead request carries the headers.
     let lastClaudeLimit = 0;
     const credentialStore = keychainCredentialStore(opts.keys);
@@ -210,6 +226,33 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       const model = ws.agent_model ?? (settings?.agent_provider === ws.agent_provider ? settings.agent_model : undefined);
       const leadKey = `${ws.agent_provider}/${model ?? ""}`;
       let l = leads.get(leadKey);
+      if (!l && isVendor(ws.agent_provider)) {
+        const provider = ws.agent_provider;
+        const runtime = leadRuntime(provider);
+        if (!runtime) throw new Error(`no lead runtime for ${provider} on this Mac`);
+        const vl = new VendorLead({
+          store, clock, bus, tools: leadTools.tools, provider, runtime, mcp: mcpHost, ...(model ? { model } : {}),
+          rawDir: join(store.dataDir, "lead-raw"), secrets: () => [...keyCache.values()],
+          env: () => workerHomeEnv(settingsNow(), provider, opts.userHome),
+          onLimits: (limits) => manager.noteLimits(limits),
+          // The vendor lead runs on the CLI's own account: the same plan windows its workers report.
+          limitResetAt: () => nextReset(manager.limits(), provider, clock.now())?.toISOString(),
+          ...(opts.retry ? { retry: opts.retry } : {}),
+          fallback: () => {
+            const spec = store.get<Partial<Settings>>("settings", SETTINGS_ID)?.lead_fallback_model;
+            const at = spec?.indexOf("/") ?? -1;
+            if (!spec || at <= 0) return undefined;
+            try {
+              return { spec, ...providers(spec.slice(0, at), spec.slice(at + 1)) };
+            } catch {
+              return undefined;
+            }
+          },
+        });
+        closers.push(() => vl.closeAll());
+        l = vl;
+        leads.set(leadKey, l);
+      }
       if (!l) {
         const p = providers(ws.agent_provider, model);
         l = new LeadAgent({
@@ -253,13 +296,26 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
 
     // The lead's provider and model choices: pi-ai's catalog plus which providers have a key or sign-in here.
     let catalog: LeadCatalogProvider[] = [];
+    let piCatalog: LeadCatalogProvider[] = [];
+    const hasLeadRuntime = (p: WorkerProvider): boolean =>
+      opts.leadRuntimes?.[p] !== undefined || p === "claude-code" || (p === "codex" && codexHasAppServer) || (p !== "codex" && findOnPath(ACP_AGENTS[p as "antigravity"].bin) !== undefined);
     const refreshCatalog = async (): Promise<void> => {
-      if (opts.providers) return; // a test resolver has no catalog
+      const vendors = vendorLeadCatalog(workerClis, hasLeadRuntime);
+      if (opts.providers && vendors.length === 0) return; // a test resolver has no catalog
       const s = store.get<Partial<Settings>>("settings", SETTINGS_ID);
       const extra = [s?.agent_provider, ...store.list<Workspace>("workspaces").map((w) => w.agent_provider), ...Object.keys(s?.api_keys ?? {})]
-        .filter((x): x is string => typeof x === "string");
-      catalog = await buildLeadCatalog(piAiCatalog(), opts.keys, extra);
+        .filter((x): x is string => typeof x === "string" && !isVendor(x));
+      if (!opts.providers) piCatalog = await buildLeadCatalog(piAiCatalog(), opts.keys, extra);
+      catalog = mergeLeadCatalogs(vendors, piCatalog);
       bus.emit("state", { entity: "lead_catalog", id: "global", value: { providers: catalog } });
+      // A new install has no lead chosen: Claude Code when signed in, else whatever is ready (daemon/agent-loop.md, "Vendor lead").
+      const cur = store.get<Partial<Settings>>("settings", SETTINGS_ID) ?? {};
+      const pick = cur.agent_provider ? undefined : defaultLeadProvider(catalog);
+      if (pick) {
+        const next = { ...cur, agent_provider: pick };
+        store.upsert("settings", SETTINGS_ID, next);
+        bus.emit("state", { entity: "setting", id: SETTINGS_ID, value: next });
+      }
     };
 
     // Worker CLIs: read in the background so a slow CLI never delays the server; each change goes out as a state frame.
@@ -278,6 +334,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         if (!old || key(old) !== key(s)) bus.emit("state", { entity: "worker_cli", id: s.provider, value: s });
       }
       workerClis = next;
+      await refreshCatalog().catch(() => undefined);
       // The Mac's dev tools ride the same check.
       const nextTools = await probeTools(opts.cliRunner, clock.now());
       for (const t of nextTools) {
