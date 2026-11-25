@@ -71,7 +71,7 @@ xcrun simctl launch booted dev.oasis.stub -start workspace:cadence -link unavail
 | `Sources/ProfileSettings.swift` | Profile and every settings page (Agent: compaction points, summary model, idle compaction, limit fallback; Mac: accounts, config folders) |
 | `Sources/MacReadiness.swift` | Mac page: Keep awake setting (mode, on battery), Readiness checks card, daemon `ws://` address row |
 | `Sources/Decisions.swift` | Workspace → Decisions page: list, source quote, Retire and Restore |
-| `Sources/Workspace.swift` | Lead chat, tasks, pane switching (the pill and panes slide) |
+| `Sources/Workspace.swift` | Lead chat, tasks, pane switching (Chat, Tasks and Repos head the workspace menu; panes slide) |
 | `Sources/Repos.swift` | Repos tab: live GitHub overview (status, PRs from every author, branches, commits), the See all list, the read-only page for a PR no Oasis task opened, demo stand-ins |
 | `Sources/TaskReview.swift` | Task detail (per-run checkpoints: diff and revert), PR review |
 | `Sources/RuntimeControls.swift` | Approval card for a live worker runtime (scopes, deny with a note), shown by capability flag. Steer and pause live in the task review bottom bar (`TaskReview.swift`) |

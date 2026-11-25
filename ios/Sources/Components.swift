@@ -99,6 +99,8 @@ struct MenuItem: Identifiable {
     let title: String
     let icon: String
     var destructive = false
+    /// A divider follows this row (it ends a group, such as the workspace's panes).
+    var dividerAfter = false
     var action: () -> Void
 }
 
@@ -123,6 +125,7 @@ struct CircleMenu: View {
                     }
                 }
                 .tint(item.destructive ? T.danger : T.ink)
+                if item.dividerAfter { Divider() }
             }
         } label: { CircleFace(icon: icon) }
             .buttonStyle(.glass)

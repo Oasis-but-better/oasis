@@ -33,7 +33,7 @@ The app's behavior is already designed and running on mock data in `../ios`. The
 
 - Provider keys, `gh` tokens and pairing tokens live in the macOS Keychain or, for tokens, hashed in SQLite. Never in a file, a log or git.
 - A worker gets secrets only as environment variables the daemon sets at launch, never in its brief, its prompt or a permission rule. CLIs copy prompts and rules into their own logs.
-- Workers load project settings only, so a vendor CLI's personal rules and history on the Mac never reach them.
+- Workers run in the vendor's own harness with the user's own setup (hooks, skills, plugins, MCP servers, memory). Oasis adds its sandbox, MCP server and brief on top.
 - Before any event, tool result or raw vendor log is stored, the daemon replaces known secret values and common secret shapes (API keys, tokens, connection strings with passwords) with `[redacted]`.
 - Oasis keeps its own folders: `~/.oasis` for the daemon (database, logs, browser, SearXNG) and `~/Oasis` for workspaces. A fresh Mac starts clean.
 
@@ -69,7 +69,7 @@ Settled with the user on 2026-11-21.
    | Resume | `--resume` | `codex exec resume <id>` | `--conversation <id>` |
 
    - Claude Code reported a failed login as `result: success` with an error text; the adapter must detect it.
-   - Workers must not load the user's own hooks and plugins; run Claude Code with project settings only.
+   - Workers keep the user's own hooks, skills and plugins; Claude Code runs with `--setting-sources user,project,local`.
    - Antigravity workers run over `agy acp`, because `-p` checks the Auto mode flag before loading it and always falls back to default mode. Over ACP, Auto mode works. Claude Code's auto mode let a write outside the worktree through, so its workers run with Claude Code's sandbox on. Details in [workers.md](workers.md).
 7. **Old fork.** Port `oasis-plugins/groq-voice/src/pool.js` (the key pool and `retryAfterSeconds`). Take nothing else; the fork can then be archived.
 

@@ -188,11 +188,15 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       if (opts.adapters?.[p]) adapters[p] = opts.adapters[p];
       else if (findOnPath(agent.bin)) adapters[p] = new RuntimeAdapter(new AcpRuntime(agent, { run, putBlob: adapterDeps.putBlob }), adapterDeps);
     }
+    /** The worker CLIs as last probed (`checkClis` below). */
+    let workerClis: WorkerCliStatus[] = [];
     const manager = new WorkerManager({
       store, bus, gh, clock, run, machine: opts.machine.id,
       // `worker_homes`: each CLI's own config folder (another signed-in account), read at every launch.
       env: (provider) => workerHomeEnv(settingsNow(), provider, opts.userHome),
       adapters,
+      // Limits are per account: a row says which sign-in it was read on (from the last CLI probe).
+      accountOf: (provider) => workerClis.find((c) => c.provider === provider && c.signed_in)?.email,
     });
     const service = createWorkerService({ manager, store });
     // An earlier version stored the lead's own Claude plan windows under this id. The lead no longer signs in to a plan.
@@ -314,7 +318,6 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     };
 
     // Worker CLIs: read in the background so a slow CLI never delays the server; each change goes out as a state frame.
-    let workerClis: WorkerCliStatus[] = [];
     /** Set once readiness checks exist: re-runs them after each CLI probe (the lead check reads a vendor CLI's sign-in). */
     let afterCliProbe: () => void = () => {};
     const checkClis = async (): Promise<void> => {
@@ -331,6 +334,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         if (!old || key(old) !== key(s)) bus.emit("state", { entity: "worker_cli", id: s.provider, value: s });
       }
       workerClis = next;
+      // A CLI signed in to another account: its old plan windows are not this account's (daemon/workers.md, "Plan limits").
+      for (const c of next) if (c.signed_in && c.email) manager.forgetOtherAccounts(c.provider, c.email);
       afterCliProbe();
       await refreshCatalog().catch(() => undefined);
       // The Mac's dev tools ride the same check.

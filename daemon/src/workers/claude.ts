@@ -7,6 +7,7 @@
 //    in the SDK schema (a non-empty list has not been seen live); the mapper reads it and also the tool_result text.
 //  - Context limit: `--autocompact <tokens>` (100k to 1M; "500k" or "200000").
 
+import { homedir } from "node:os";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { PlanLimit, ToolKind, WorkerCapabilities, WorkerEvent } from "../contract/index.ts";
@@ -296,18 +297,59 @@ export function commonGitDir(worktree: string): string | null {
   }
 }
 
-/** Claude Code's sandbox on, writes limited to the worktree plus the repo's git dir (commits need it). */
-export function sandboxSettings(worktree: string): object {
-  const gitDir = commonGitDir(worktree);
+/**
+ * What a worker needs from the Mac to build and test, on top of its worktree (daemon/workers.md, "Dev tools").
+ * Simulator and Xcode commands talk to CoreSimulator and other system services the sandbox cannot reach, and `gh`
+ * reads its token from the Keychain: they run outside the sandbox, still through the permission flow. Builds write
+ * DerivedData and package caches under ~/Library; package managers and git fetch from these hosts.
+ */
+export const DEV_SANDBOX = {
+  // gh reads only: `gh auth token` (or `status --show-token`) would hand the worker the token, so no `gh auth`.
+  excludedCommands: [
+    "xcrun simctl *", "xcodebuild *",
+    "gh pr view *", "gh pr list *", "gh pr checks *", "gh pr diff *", "gh issue view *", "gh issue list *",
+    "gh run view *", "gh run list *", "gh repo view *",
+  ],
+  writePaths: ["Library/Developer/Xcode/DerivedData", "Library/Caches/org.swift.swiftpm", "Library/org.swift.swiftpm", ".cache", ".npm"],
+  allowedDomains: [
+    "github.com", "*.github.com", "*.githubusercontent.com", "registry.npmjs.org", "*.npmjs.org", "registry.yarnpkg.com",
+    "pypi.org", "files.pythonhosted.org", "crates.io", "*.crates.io", "proxy.golang.org", "sum.golang.org",
+    "cdn.cocoapods.org", "swiftpackageindex.com", "developer.apple.com", "localhost", "127.0.0.1",
+  ],
+} as const;
+
+/**
+ * A single dev-tool command (`xcrun simctl …`, `xcodebuild …`, `gh …`) with nothing chained, piped or substituted:
+ * what auto mode lets a vendor without `excludedCommands` (Codex) run outside its sandbox.
+ */
+export function isDevToolCommand(command: string): boolean {
+  const c = command.trim();
+  if (/[;&|`<>\n]|\$\(/.test(c)) return false;
+  return DEV_SANDBOX.excludedCommands.some((p) => {
+    const head = p.slice(0, -2);
+    return c === head || c.startsWith(`${head} `);
+  });
+}
+
+/** Claude Code's sandbox settings: writes limited to `allowWrite` plus the cwd, with the dev tools above. */
+export function devSandbox(allowWrite: readonly string[], home = homedir()): { sandbox: object } {
   return {
     sandbox: {
       enabled: true,
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
       autoAllowBashIfSandboxed: true,
-      filesystem: { allowWrite: gitDir && gitDir !== join(worktree, ".git") ? [gitDir] : [] },
+      excludedCommands: [...DEV_SANDBOX.excludedCommands],
+      filesystem: { allowWrite: [...allowWrite, ...DEV_SANDBOX.writePaths.map((p) => join(home, p))] },
+      network: { allowedDomains: [...DEV_SANDBOX.allowedDomains], allowLocalBinding: true },
     },
   };
+}
+
+/** Claude Code's sandbox on, writes limited to the worktree plus the repo's git dir (commits need it). */
+export function sandboxSettings(worktree: string): object {
+  const gitDir = commonGitDir(worktree);
+  return devSandbox(gitDir && gitDir !== join(worktree, ".git") ? [gitDir] : []);
 }
 
 export class ClaudeAdapter extends StreamAdapter {
@@ -333,7 +375,7 @@ export class ClaudeAdapter extends StreamAdapter {
     writeFileSync(settings, JSON.stringify(sandboxSettings(i.spec.cwd)));
     const args = [
       "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "auto",
-      "--setting-sources", "project", "--settings", settings,
+      "--setting-sources", "user,project,local", "--settings", settings,
     ];
     args.push(...modelArgs("claude-code", i.spec.model));
     if (i.spec.contextLimit) args.push("--autocompact", String(Math.min(1_000_000, Math.max(100_000, Math.round(i.spec.contextLimit)))));

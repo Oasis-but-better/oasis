@@ -42,19 +42,17 @@ struct WorkspaceView: View {
             .background(T.canvas)
             .sheet(isPresented: $showUsage) { UsageSheet(fresh: ws.isNew, workspace: ws.id) }
             .onAppear { if ws.id == AppStore.demoWorkspace && UserDefaults.standard.bool(forKey: "demo") { startDemo() } }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Segmented(options: [(.lead, "Chat"), (.tasks, "Tasks"), (.repo, ws.isMultiRepo ? "Repos" : "Repo")], selection: Binding(get: { pane }, set: select))
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
-            }
             .floatingHeader {
                 MenuButton()
             } center: {
-                HeaderTitle(title: ws.name, subtitle: Self.leadStatus(ws) ?? (ws.isMultiRepo ? "\(ws.allRepos.count) repos · \(ws.folder)" : "\(ws.repo) · main"),
+                HeaderTitle(title: ws.name, subtitle: Self.leadStatus(ws) ?? "\(title(pane, ws)) · \(pane == .repo ? ws.folder : ws.isMultiRepo ? "\(ws.allRepos.count) repos" : ws.repo)",
                             tint: ws.leadBusy ? T.accent : ws.pendingAsk != nil ? T.warning : nil)
             } trailing: {
-                ContextRingButton(fraction: ws.isNew ? 0.04 : store.leadContextFraction(ws)) { showUsage = true }
-                CircleMenu(icon: "more-horiz", label: "Workspace actions", items: [
+                // A vendor lead keeps its own context in its CLI: Oasis has no gauge to show.
+                if !store.isVendorLead(ws) {
+                    ContextRingButton(fraction: ws.isNew ? 0.04 : store.leadContextFraction(ws)) { showUsage = true }
+                }
+                CircleMenu(icon: "more-horiz", label: "Workspace actions", items: paneItems(ws) + [
                     MenuItem(title: "Open on GitHub", icon: "open-new-window") { openURL(URL(string: "https://github.com")!) },
                     MenuItem(title: "Decisions", icon: "check-circle") { push(.decisions(ws.id)) },
                     MenuItem(title: "Workspace settings", icon: "settings") { push(.workspaceSettings(ws.id)) },
@@ -66,6 +64,18 @@ struct WorkspaceView: View {
         } else {
             EmptyState(icon: "folder", title: "Not found", detail: "This workspace was removed.")
                 .floatingHeader { MenuButton() } center: { EmptyView() } trailing: { HeaderSpacer() }
+        }
+    }
+
+    private func title(_ p: Pane, _ ws: Workspace) -> String {
+        switch p { case .lead: "Chat"; case .tasks: "Tasks"; case .repo: ws.isMultiRepo ? "Repos" : "Repo" }
+    }
+
+    /// The panes head the workspace menu; the open one shows a check.
+    private func paneItems(_ ws: Workspace) -> [MenuItem] {
+        let panes: [(Pane, String)] = [(.lead, "chat-bubble"), (.tasks, "list"), (.repo, "git-branch")]
+        return panes.enumerated().map { i, p in
+            MenuItem(title: title(p.0, ws), icon: pane == p.0 ? "check" : p.1, dividerAfter: i == panes.count - 1) { select(p.0) }
         }
     }
 

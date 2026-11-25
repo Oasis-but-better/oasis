@@ -55,6 +55,12 @@ export class LimitBook {
     private readonly store: Store,
     private readonly readers: readonly LimitReader[],
     private readonly announce: (l: PlanLimit) => void,
+    private readonly account: {
+      /** The account each provider's CLI is signed in to now. A row read without one is stamped with it. */
+      of?: (provider: WorkerProvider) => string | undefined;
+      /** A row left the table. */
+      forget?: (id: string) => void;
+    } = {},
   ) {}
 
   all(): PlanLimit[] {
@@ -76,8 +82,12 @@ export class LimitBook {
   }
 
   /** Store limits and announce them. */
-  put(fresh: readonly PlanLimit[]): void {
-    if (fresh.length === 0) return;
+  put(readings: readonly PlanLimit[]): void {
+    if (readings.length === 0) return;
+    const fresh = readings.map((l) => {
+      const account = l.account ?? this.account.of?.(l.provider);
+      return account ? { ...l, account } : l;
+    });
     const keep = new Set(fresh.map(limitId));
     this.store.transaction((tx) => {
       // A group the reader no longer reports (e.g. Antigravity's third-party models) leaves the table.
@@ -87,6 +97,21 @@ export class LimitBook {
       for (const l of fresh) {
         tx.upsert("limits", limitId(l), l);
         tx.afterCommit(() => this.announce(l));
+      }
+    });
+  }
+
+  /**
+   * Drop a provider's rows read on another account, or on no known account: after a sign-in switch they describe a plan this
+   * Mac no longer uses. The next run on the current account writes fresh windows.
+   */
+  forgetOtherAccounts(provider: WorkerProvider, account: string): void {
+    const stale = this.all().filter((l) => l.provider === provider && l.account !== account);
+    if (stale.length === 0) return;
+    this.store.transaction((tx) => {
+      for (const l of stale) {
+        tx.remove("limits", limitId(l));
+        tx.afterCommit(() => this.account.forget?.(limitId(l)));
       }
     });
   }

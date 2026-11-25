@@ -251,3 +251,20 @@ describe("Antigravity run_command results and worktree git dir", () => {
     expect(agyAddDirs(plain)).toEqual([]);
   });
 });
+
+describe("isDevToolCommand", async () => {
+  const { isDevToolCommand } = await import("./claude.ts");
+  it("lets a single simulator, Xcode or gh command out, nothing chained", () => {
+    expect(isDevToolCommand("xcrun simctl io booted screenshot shot.png")).toBe(true);
+    expect(isDevToolCommand("xcodebuild -scheme App build")).toBe(true);
+    expect(isDevToolCommand("gh pr view 3")).toBe(true);
+    expect(isDevToolCommand("gh auth token")).toBe(false);
+    expect(isDevToolCommand("gh auth status --show-token")).toBe(false);
+    expect(isDevToolCommand("gh api user")).toBe(false);
+    expect(isDevToolCommand("xcrun simctl list; rm -rf ~")).toBe(false);
+    expect(isDevToolCommand("xcodebuild build | tee log")).toBe(false);
+    expect(isDevToolCommand("gh $(cat x)")).toBe(false);
+    expect(isDevToolCommand("xcrun clang a.c")).toBe(false);
+    expect(isDevToolCommand("ghx")).toBe(false);
+  });
+});

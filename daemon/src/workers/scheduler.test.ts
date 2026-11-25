@@ -48,4 +48,32 @@ describe("LimitBook", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("stamps the signed-in account and forgets rows from another account", async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { Store } = await import("../store/index.ts");
+    const { LimitBook } = await import("./scheduler.ts");
+    const dir = mkdtempSync(join(tmpdir(), "limits-"));
+    const store = new Store({ dataDir: dir });
+    try {
+      let account: string | undefined;
+      const forgot: string[] = [];
+      const row = (used: number): PlanLimit => ({ provider: "claude-code", windows: [{ window: "weekly", used, resets_at: now.toISOString() }], read_at: now.toISOString() });
+      const book = new LimitBook(store, [], () => undefined, { of: () => account, forget: (id) => forgot.push(id) });
+      book.put([row(0.99)]); // read before the CLI reported an email
+      account = "new@example.com";
+      book.forgetOtherAccounts("claude-code", "new@example.com");
+      expect(book.all()).toEqual([]);
+      expect(forgot).toEqual(["claude-code"]);
+      book.put([row(0.2)]);
+      expect(book.all()[0]?.account).toBe("new@example.com");
+      book.forgetOtherAccounts("claude-code", "new@example.com");
+      expect(book.all().map((l) => l.windows[0]?.used)).toEqual([0.2]);
+    } finally {
+      store.close?.();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

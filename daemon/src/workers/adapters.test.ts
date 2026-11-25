@@ -41,7 +41,7 @@ describe("claude adapter", () => {
 
     const args = calls[0]?.args ?? [];
     const cli = args.slice(2);
-    expect(cli.slice(0, 8)).toEqual(["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--setting-sources", "project"]);
+    expect(cli.slice(0, 8)).toEqual(["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--setting-sources", "user,project,local"]);
     expect(cli).toContain("--settings");
     expect(cli.at(-1)).toBe("do the thing");
     expect(cli[cli.indexOf("--autocompact") + 1]).toBe("400000");

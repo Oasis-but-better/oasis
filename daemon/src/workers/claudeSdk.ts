@@ -5,8 +5,8 @@
 // pushed while the turn runs (Claude Code answers each with its own `result`, so the turn ends when every message has
 // one). The SDK's messages have the stream-json shape, so `ClaudeMapper` maps them as it maps `claude -p` lines.
 //
-// Kept from the `-p` launch: the sandbox settings (writes limited to the cwd and `writableRoots`), project settings
-// only, and the per-account `CLAUDE_CONFIG_DIR` (through `env`). The SDK starts the installed `claude` binary with
+// Kept from the `-p` launch: the sandbox settings (writes limited to the cwd and `writableRoots`), the user's own
+// settings (user, project and local), and the per-account `CLAUDE_CONFIG_DIR` (through `env`). The SDK starts the installed `claude` binary with
 // the allowlisted environment only.
 //
 // Not run against the real CLI: the Claude account is at its weekly limit, so the tests drive a fake `query()` that
@@ -19,7 +19,7 @@ import type { Options, PermissionResult, PermissionUpdate, SDKUserMessage } from
 import type { PermissionMode, PlanLimit, WorkerCapabilities } from "../contract/index.ts";
 import { Channel } from "./channel.ts";
 import { CLAUDE_SDK_CAPS } from "./capabilities.ts";
-import { ClaudeMapper } from "./claude.ts";
+import { ClaudeMapper, devSandbox } from "./claude.ts";
 import { buildEnv } from "./process.ts";
 import {
   type AgentRuntime, type RuntimeRequest, type RuntimeSession, type RuntimeSink, type SessionAnswer, type SessionSpec,
@@ -66,13 +66,9 @@ export function sdkPermissionMode(mode: PermissionMode): NonNullable<Options["pe
 
 /** Sandbox on, writes limited to the cwd plus `writableRoots` (as `sandboxSettings` in claude.ts). */
 export function sdkSandbox(writableRoots: readonly string[] = [], readOnly = false): object {
-  return {
-    sandbox: {
-      // Read-only (the lead): every command goes through `canUseTool`, even sandboxed ones.
-      enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: !readOnly,
-      filesystem: { allowWrite: [...writableRoots] },
-    },
-  };
+  const s = devSandbox(writableRoots).sandbox;
+  // Read-only (the lead): every command goes through `canUseTool`, even sandboxed ones.
+  return { sandbox: { ...s, autoAllowBashIfSandboxed: !readOnly } };
 }
 
 /** Claude Code's tools that change files. */
@@ -161,7 +157,9 @@ export class ClaudeSdkRuntime implements AgentRuntime {
       permissionMode: sdkPermissionMode(spec.permission),
       ...(full ? { allowDangerouslySkipPermissions: true } : { settings: sdkSandbox(spec.writableRoots, spec.readOnly) as Options["settings"] }),
       ...(spec.readOnly ? { disallowedTools: [...EDIT_TOOLS] } : {}),
-      settingSources: ["project"],
+      // The user's own Claude Code setup (hooks, skills, plugins, MCP servers, CLAUDE.md) loads as in their terminal. Oasis adds its
+      // sandbox settings and MCP server on top; flag settings win over the user's where they overlap.
+      settingSources: ["user", "project", "local"],
       canUseTool: canUseTool as Options["canUseTool"],
       ...(spec.model ? { model: spec.model } : {}),
       ...(spec.effort ? { effort: spec.effort as Options["effort"] } : {}),

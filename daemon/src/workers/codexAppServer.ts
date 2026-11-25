@@ -9,7 +9,10 @@
 // `item/fileChange/requestApproval`, `item/permissions/requestApproval`) and wait for our answer.
 
 import type { PermissionMode, PlanLimit, ToolKind, WorkerCapabilities, WorkerEvent } from "../contract/index.ts";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { CODEX_APP_SERVER_CAPS } from "./capabilities.ts";
+import { DEV_SANDBOX } from "./claude.ts";
 import { createCodexLimitReader, unwrapShell } from "./codex.ts";
 import { RpcClient } from "./jsonrpc.ts";
 import { runToEnd, type ProcessRunner } from "./process.ts";
@@ -49,10 +52,13 @@ export async function detectAppServer(run: ProcessRunner, bin = "codex", cwd = p
   }
 }
 
-/** Our modes as Codex thread settings. `auto` matches the `exec` launch (workspace-write, never ask). */
+/**
+ * Our modes as Codex thread settings. `auto`: workspace-write, and Codex asks only when a command needs to leave the
+ * sandbox (the simulator and Xcode reach system services the sandbox blocks); the ask is an approval card in the app.
+ */
 export function codexPolicy(mode: PermissionMode): { approvalPolicy: string; sandbox: string } {
   if (mode === "full") return { approvalPolicy: "never", sandbox: "danger-full-access" };
-  if (mode === "auto") return { approvalPolicy: "never", sandbox: "workspace-write" };
+  if (mode === "auto") return { approvalPolicy: "on-request", sandbox: "workspace-write" };
   return { approvalPolicy: "untrusted", sandbox: "workspace-write" };
 }
 
@@ -338,7 +344,11 @@ export class CodexAppServerRuntime implements AgentRuntime {
       const base = {
         cwd: spec.cwd, approvalPolicy: policy.approvalPolicy, sandbox: spec.readOnly ? "read-only" : policy.sandbox,
         ...(spec.model ? { model: spec.model } : {}),
-        ...(spec.writableRoots?.length && policy.sandbox === "workspace-write" ? { config: { "sandbox_workspace_write.writable_roots": spec.writableRoots } } : {}),
+        // Builds and tests need the network and Xcode's caches (daemon/workers.md, "Dev tools").
+        ...(policy.sandbox === "workspace-write" && !spec.readOnly ? { config: {
+          "sandbox_workspace_write.writable_roots": [...(spec.writableRoots ?? []), ...DEV_SANDBOX.writePaths.map((p) => join(homedir(), p))],
+          "sandbox_workspace_write.network_access": true,
+        } } : {}),
       };
       const r = thread ? await rpc.call("thread/resume", { threadId: thread, ...base }) : await rpc.call("thread/start", base);
       thread = str(obj(r.thread).id) || thread;

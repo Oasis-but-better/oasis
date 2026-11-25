@@ -7,6 +7,7 @@
 // way (cwd, MCP servers, permission mode, `readOnly`). `RuntimeAdapter` below is the worker side: it turns a runtime
 // into a `WorkerRunAdapter` for the manager, and applies the task's permission mode to each request.
 
+import { isDevToolCommand } from "./claude.ts";
 import { join } from "node:path";
 import type {
   ApprovalScope, PermissionMode, PlanLimit, WorkerCapabilities, WorkerEvent, WorkerProvider,
@@ -350,6 +351,12 @@ export class RuntimeAdapter implements WorkerRunAdapter {
     const auto = (answer: SessionAnswer) => void session.respond(r.id, answer).catch(() => undefined);
     if (r.kind === "question") return auto({ decision: "deny", note: QUESTION_DENIED });
     if (mode === "full" || (mode === "auto-edits" && r.kind === "edit")) {
+      push({ type: "approval_answer", request: r.id, decision: "approve", scope: "once", source: "policy" });
+      return auto({ decision: "approve", scope: "once" });
+    }
+    // The simulator, Xcode and gh reach system services a sandbox blocks: auto mode lets them out, as Claude Code's
+    // `excludedCommands` does (daemon/workers.md, "Dev tools").
+    if (mode === "auto" && r.kind === "command" && isDevToolCommand(r.title)) {
       push({ type: "approval_answer", request: r.id, decision: "approve", scope: "once", source: "policy" });
       return auto({ decision: "approve", scope: "once" });
     }

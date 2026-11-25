@@ -41,7 +41,7 @@ async function drain(a: WorkerRunAdapter, task = 1, on?: (e: WorkerEvent) => voi
 }
 
 const appServer = (dir: string, flags: string[]) =>
-  new RuntimeAdapter(new CodexAppServerRuntime({ run: spawnRunner, bin: process.execPath, prefixArgs: [fakeAppServer, ...flags] }), { rawDir: dir });
+  new RuntimeAdapter(new CodexAppServerRuntime({ run: spawnRunner, bin: process.execPath, prefixArgs: [fakeAppServer, ...flags], sessionsDir: () => join(dir, "no-sessions") }), { rawDir: dir });
 
 describe("codex app-server runtime", () => {
   it("replays a recorded session: the approval goes to the user, the answer back to Codex", async () => {
@@ -71,7 +71,7 @@ describe("codex app-server runtime", () => {
     const evs = await drain(a);
     expect(evs.some((e) => e.type === "approval_request")).toBe(false);
     expect(evs.find((e) => e.type === "approval_needed")).toMatchObject({ command: "brew install jq" });
-    expect(received().find((m) => m.method === "thread/start")?.params).toMatchObject({ approvalPolicy: "never", sandbox: "workspace-write" });
+    expect(received().find((m) => m.method === "thread/start")?.params).toMatchObject({ approvalPolicy: "on-request", sandbox: "workspace-write" });
     expect(received().find((m) => m.result)?.result).toEqual({ decision: "decline" });
     expect((await a.result(1)).blocked[0]?.command).toBe("brew install jq");
     await a.stop(1);
@@ -255,7 +255,7 @@ describe("claude agent sdk runtime", () => {
     expect(await a.result(1)).toMatchObject({ finished: true, failed: false });
     expect(a.sessionId(1)).toBe("00000000-0000-0000-0000-000000000001");
     const o = q.seen.options!;
-    expect(o).toMatchObject({ cwd: dir, permissionMode: "auto", settingSources: ["project"], model: "claude-sonnet-4-6", effort: "high" });
+    expect(o).toMatchObject({ cwd: dir, permissionMode: "auto", settingSources: ["user", "project", "local"], model: "claude-sonnet-4-6", effort: "high" });
     expect((o.settings as { sandbox: { enabled: boolean; allowUnsandboxedCommands: boolean } }).sandbox).toMatchObject({ enabled: true, allowUnsandboxedCommands: false });
     expect(o.env?.CLAUDE_CONFIG_DIR).toBe("/Users/me/.claude-work");
     expect(o.allowDangerouslySkipPermissions).toBeUndefined();

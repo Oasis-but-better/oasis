@@ -43,6 +43,7 @@ export const LIMIT_RESUME_NOTE = "Your usage limit has reset. Continue the task 
 export const WORKER_RULES = [
   "How to work:",
   "- Run every command in the foreground and wait for it to finish. Never end your turn while a command is still running.",
+  "- To check UI work, build and run it: xcodebuild and xcrun simctl for iOS (screenshots with xcrun simctl io booted screenshot), the browser for web. Run simulator, Xcode and gh commands one at a time, not chained or piped. If one fails because of the sandbox (for example \"CoreSimulatorService connection became invalid\"), run it again asking for escalated permissions.",
   "- Finish all the acceptance criteria before you stop. Stopping means you are done: Oasis then runs the check, commits anything left, pushes and opens or updates the PR.",
   `- In ${PR_DIR}/body.md, add a section "## Acceptance criteria" with every criterion as a task list item in the brief's order, by number: "- [x] 3. <criterion> — how you verified it" when it is done and verified, "- [ ] 3. <criterion> — what is missing" when it is not. Oasis marks the criteria from these boxes, so tick only what you checked.`,
   `- Write the PR description to ${PR_DIR}/body.md in the worktree, in Markdown: what changed, why, how you checked it, and the evidence. Save screenshots and recordings in ${PR_DIR}/ and embed each one as ![what it shows](./name.png). Oasis uploads them with the PR. ${PR_DIR}/ is never committed. To change the PR description later, edit that file and stop.`,
@@ -81,6 +82,8 @@ export interface ManagerDeps {
   run?: ProcessRunner;
   /** Secrets for a worker, as environment variables only. */
   env?: (provider: WorkerProvider) => Record<string, string>;
+  /** The account each worker CLI is signed in to now (its email). Limit rows carry it; rows on another account are dropped. */
+  accountOf?: (provider: WorkerProvider) => string | undefined;
   /** Extra plan-limit readers (the adapters' own are always included). */
   limitReaders?: LimitReader[];
   /** Timer hooks for waking the queue at a limit reset. Tests pass a no-op. */
@@ -156,7 +159,10 @@ export class WorkerManager {
       ...(deps.limitReaders ?? []),
     ];
     this.limitBook = new LimitBook(deps.store, readers, (l: PlanLimit) =>
-      deps.bus.emit("state", { entity: "plan_limit", id: limitId(l), value: l }),
+      deps.bus.emit("state", { entity: "plan_limit", id: limitId(l), value: l }), {
+        of: deps.accountOf,
+        forget: (id) => deps.bus.emit("state", { entity: "plan_limit", id, value: null }),
+      },
     );
     // A merged task's checkpoints are no use any more.
     deps.bus.on("state", (f) => {
@@ -191,6 +197,11 @@ export class WorkerManager {
   /** Plan windows read outside a worker run: the vendor lead's stream, on the CLI's own account. */
   noteLimits(limits: PlanLimit[]): void {
     this.limitBook.put(limits);
+  }
+
+  /** A CLI is signed in to `account` now: its windows from any other account leave the table. */
+  forgetOtherAccounts(provider: WorkerProvider, account: string): void {
+    this.limitBook.forgetOtherAccounts(provider, account);
   }
 
   /** The stored plan limits. */
