@@ -11,7 +11,8 @@ export interface GithubLogin {
   refresh(): Promise<void>;
 }
 
-export function createGithubLogin(runner: Runner, clock: Clock): GithubLogin {
+/** `onChange` runs when the login read differs from the last one, so clients that connected before the first read learn it. */
+export function createGithubLogin(runner: Runner, clock: Clock, onChange?: (login: string | undefined) => void): GithubLogin {
   let login: string | undefined;
   let at: number | undefined;
   let busy: Promise<void> | undefined;
@@ -19,8 +20,11 @@ export function createGithubLogin(runner: Runner, clock: Clock): GithubLogin {
     (busy ??= runner.run("gh", ["api", "user", "--jq", ".login"], { timeoutMs: 15_000 })
       .then((r) => {
         const v = r.stdout.trim();
-        login = r.code === 0 && /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(v) ? v : undefined;
+        const next = r.code === 0 && /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(v) ? v : undefined;
+        const changed = next !== login || at === undefined;
+        login = next;
         at = clock.now().getTime();
+        if (changed) onChange?.(login);
       }, () => undefined)
       .finally(() => {
         busy = undefined;

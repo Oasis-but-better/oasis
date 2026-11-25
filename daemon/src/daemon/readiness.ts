@@ -13,8 +13,11 @@ export interface ReadinessDeps {
   runner: Runner;
   /** The keep-awake assertion is held right now. */
   awakeHeld: () => boolean;
-  /** The lead's Keychain credential exists (a key or a sign-in). Never returns the value. */
-  leadCredential: () => Promise<{ provider: string; present: boolean }>;
+  /**
+   * Whether the lead can run. An API provider: its key is in the Keychain (never the value). A vendor lead
+   * (`vendor` set): that CLI is installed and signed in on this Mac, since it uses the CLI's own sign-in.
+   */
+  leadCredential: () => Promise<{ provider: string; present: boolean; vendor?: string }>;
   /** The LaunchAgent that starts the daemon is installed. */
   autostart: () => boolean;
 }
@@ -44,7 +47,9 @@ export function sleepCheck(power: Power, held: boolean): ReadinessCheck {
 export function autorestartCheck(power: Power): ReadinessCheck {
   const title = "Restart after power loss";
   if (power?.autorestart === 1) return { id: "autorestart", title, status: "ok", detail: "On" };
-  if (!power || power.autorestart === undefined) return { id: "autorestart", title, status: "warn", detail: "Power settings not readable", hint: HINT_AUTORESTART };
+  if (!power) return { id: "autorestart", title, status: "warn", detail: "Power settings not readable", hint: HINT_AUTORESTART };
+  // Laptops have no `autorestart` key: the battery carries them through a short cut, and the setting does not exist.
+  if (power.autorestart === undefined) return { id: "autorestart", title, status: "ok", detail: "Not offered on this Mac (laptop)" };
   return { id: "autorestart", title, status: "warn", detail: "Off: stays down after a power cut", hint: HINT_AUTORESTART };
 }
 
@@ -52,14 +57,18 @@ export async function runReadiness(d: ReadinessDeps): Promise<ReadinessCheck[]> 
   const [power, self, lead] = await Promise.all([
     readPower(d.runner),
     createTailnet({ runner: d.runner }).selfInfo().catch(() => null),
-    d.leadCredential().catch(() => ({ provider: "the lead", present: false })),
+    d.leadCredential().catch((): { provider: string; present: boolean; vendor?: string } => ({ provider: "the lead", present: false })),
   ]);
   const tailscale: ReadinessCheck = self?.running
     ? { id: "tailscale", title: "Tailscale", status: "ok", detail: `Signed in as ${self.shortName}` }
     : { id: "tailscale", title: "Tailscale", status: "fail", detail: self ? "Not running" : "Not installed or not signed in", hint: "Open Tailscale and sign in" };
-  const keychain: ReadinessCheck = lead.present
-    ? { id: "keychain", title: "Lead credential", status: "ok", detail: `${lead.provider} stored in the Keychain` }
-    : { id: "keychain", title: "Lead credential", status: "fail", detail: `No ${lead.provider} key or sign-in`, hint: "Run: oasis setup" };
+  const keychain: ReadinessCheck = lead.vendor
+    ? lead.present
+      ? { id: "keychain", title: "Workspace agent", status: "ok", detail: `${lead.vendor} signed in on this Mac` }
+      : { id: "keychain", title: "Workspace agent", status: "fail", detail: `${lead.vendor} is not installed or not signed in`, hint: `Sign in to ${lead.vendor} on the Mac` }
+    : lead.present
+      ? { id: "keychain", title: "Workspace agent", status: "ok", detail: `${lead.provider} API key in the Keychain` }
+      : { id: "keychain", title: "Workspace agent", status: "fail", detail: `No ${lead.provider} API key`, hint: "Run: oasis setup" };
   const autostart: ReadinessCheck = d.autostart()
     ? { id: "autostart", title: "Autostart", status: "ok", detail: "LaunchAgent installed" }
     : { id: "autostart", title: "Autostart", status: "warn", detail: "Not set", hint: HINT_AUTOSTART };

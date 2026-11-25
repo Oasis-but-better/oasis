@@ -50,7 +50,7 @@ describe("readiness", () => {
     const cs = await runReadiness(deps({ runner: runnerFor(PMSET(0, 1), undefined), leadCredential: async () => ({ provider: "deepseek", present: false }), autostart: () => false }));
     const c = byId(cs);
     expect(c.tailscale!.status).toBe("fail");
-    expect(c.keychain).toMatchObject({ status: "fail", detail: "No deepseek key or sign-in" });
+    expect(c.keychain).toMatchObject({ status: "fail", detail: "No deepseek API key" });
     expect(c.autostart).toMatchObject({ status: "warn", hint: "Run: oasis autostart on" });
   });
 
@@ -64,5 +64,17 @@ describe("readiness", () => {
     expect(await powerWarnings(runnerFor(PMSET(0, 1), undefined))).toEqual([]);
     const w = await powerWarnings(runnerFor(PMSET(1, 0), undefined));
     expect(w.map((x) => x.hint)).toEqual(["sudo pmset -a sleep 0, or set Keep awake to Always", "sudo pmset -a autorestart 1"]);
+  });
+  it("a vendor lead is ready when its CLI is signed in, and names the CLI when not", async () => {
+    const up = byId(await runReadiness(deps({ runner: runnerFor(PMSET(0, 1), TS_UP), leadCredential: async () => ({ provider: "antigravity", vendor: "Antigravity", present: true }) })));
+    expect(up.keychain).toMatchObject({ status: "ok", detail: "Antigravity signed in on this Mac" });
+    const down = byId(await runReadiness(deps({ runner: runnerFor(PMSET(0, 1), TS_UP), leadCredential: async () => ({ provider: "antigravity", vendor: "Antigravity", present: false }) })));
+    expect(down.keychain).toMatchObject({ status: "fail", hint: "Sign in to Antigravity on the Mac" });
+  });
+
+  it("a laptop without an autorestart key passes", async () => {
+    const laptop = "System-wide power settings:\nCurrently in use:\n displaysleep 30\n sleep 1\n";
+    const c = byId(await runReadiness(deps({ runner: runnerFor(laptop, TS_UP) })));
+    expect(c.autorestart).toMatchObject({ status: "ok" });
   });
 });

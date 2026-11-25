@@ -52,7 +52,7 @@ struct ReadinessCheck: Equatable, Identifiable {
         ReadinessCheck(id: "sleep", title: "Sleep", status: .ok, detail: "System sleep is off"),
         ReadinessCheck(id: "autorestart", title: "Restart after power loss", status: .warn, detail: "Off: stays down after a power cut", hint: "sudo pmset -a autorestart 1"),
         ReadinessCheck(id: "tailscale", title: "Tailscale", status: .ok, detail: "Signed in as mac-mini"),
-        ReadinessCheck(id: "keychain", title: "Lead credential", status: .ok, detail: "deepseek stored in the Keychain"),
+        ReadinessCheck(id: "keychain", title: "Workspace agent", status: .ok, detail: "Claude Code signed in on this Mac"),
         ReadinessCheck(id: "autostart", title: "Autostart", status: .ok, detail: "LaunchAgent installed"),
     ]
 }
@@ -76,7 +76,7 @@ struct KeepAwakeSection: View {
             } label: { Row(icon: "timer", title: "Keep awake", detail: state) { ValueChevron(value: store.keepAwake.title) } }
             .buttonStyle(.plain)
             Hairline(inset: 16)
-            Row(icon: nil, title: "Also on battery", detail: "Off: unplugged, the Mac may sleep") {
+            Row(icon: nil, title: "Also on battery", detail: store.keepAwakeOnBattery ? "On: stays awake when unplugged" : "Off: unplugged, the Mac may sleep") {
                 Toggle("", isOn: $store.keepAwakeOnBattery).labelsHidden().tint(T.toggle)
             }
         }
@@ -105,7 +105,7 @@ struct ReadinessSection: View {
                         Text(c.title).font(.sans(16, relativeTo: .body)).foregroundStyle(T.ink).lineLimit(1).truncationMode(.middle)
                         Text(c.detail).font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2).lineLimit(1).truncationMode(.middle)
                         if c.status != .ok, let h = c.hint {
-                            Text(h).font(.mono(12)).foregroundStyle(color(c.status)).lineLimit(1).truncationMode(.middle)
+                            Text(h).font(.mono(12)).foregroundStyle(color(c.status)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) // a command: never cut, so it can be copied whole
                         }
                     }
                     Spacer(minLength: 0)

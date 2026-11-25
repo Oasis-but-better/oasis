@@ -148,7 +148,7 @@ struct OnboardingView: View {
         return VStack(alignment: .leading, spacing: 20) {
             title("Checking \(name)", "What the Mac reports about its tools.")
             Card {
-                Row(icon: "sf.macmini", title: "Oasis", detail: synced ? "Connected · \(store.machines.first?.version ?? "")" : "Waiting for the Mac…") {
+                Row(icon: store.machines.first?.icon ?? "sf.macmini", title: "Oasis", detail: synced ? "Connected · \(store.machines.first?.version ?? "")" : "Waiting for the Mac…") {
                     mark(synced ? true : nil)
                 }
                 Hairline()

@@ -104,6 +104,7 @@ export interface Daemon {
 }
 
 const KEY_ACCOUNTS = ["deepseek", "groq"] as const;
+const VENDOR_LABEL: Record<WorkerProvider, string> = { "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity", kimi: "Kimi", gemini: "Gemini CLI" };
 
 /** The Groq keys in one stored value: split on spaces, commas or newlines, duplicates dropped. */
 export function groqKeys(stored: string | undefined | null): { id: string; key: string }[] {
@@ -314,6 +315,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
 
     // Worker CLIs: read in the background so a slow CLI never delays the server; each change goes out as a state frame.
     let workerClis: WorkerCliStatus[] = [];
+    /** Set once readiness checks exist: re-runs them after each CLI probe (the lead check reads a vendor CLI's sign-in). */
+    let afterCliProbe: () => void = () => {};
     const checkClis = async (): Promise<void> => {
       if (!opts.cliRunner) return;
       const dirs: Partial<Record<WorkerProvider, string>> = {};
@@ -328,6 +331,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         if (!old || key(old) !== key(s)) bus.emit("state", { entity: "worker_cli", id: s.provider, value: s });
       }
       workerClis = next;
+      afterCliProbe();
       await refreshCatalog().catch(() => undefined);
       // The Mac's dev tools ride the same check.
       const nextTools = await probeTools(opts.cliRunner, clock.now());
@@ -438,8 +442,10 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     let awake: KeepAwake | undefined;
     let readiness: ReadinessCheck[] = [];
     let readinessBusy = false;
+    let readinessAgain = false;
     const checkReadiness = async (): Promise<void> => {
-      if (!opts.cliRunner || readinessBusy) return;
+      if (!opts.cliRunner) return;
+      if (readinessBusy) { readinessAgain = true; return; } // a change during a read: read once more after it
       readinessBusy = true;
       try {
         const next = await runReadiness({
@@ -447,7 +453,11 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
           awakeHeld: () => awake?.state.held ?? false,
           leadCredential: async () => {
             const provider = settingsNow()?.agent_provider ?? "deepseek";
-            return { provider, present: Boolean(await opts.keys.get(provider)) };
+            const cli = workerClis.find((w) => w.provider === provider);
+            if ((WORKER_PROVIDERS as readonly string[]).includes(provider)) {
+              return { provider, vendor: VENDOR_LABEL[provider as WorkerProvider], present: Boolean(cli?.installed && cli.signed_in) };
+            }
+            return { provider, present: Boolean(apiKeyOnly(await opts.keys.get(provider))) };
           },
           autostart: () => existsSync(opts.plistPath ?? resolvePaths({ ...process.env, ...(opts.userHome ? { OASIS_USER_HOME: opts.userHome } : {}) }).plist),
         });
@@ -457,6 +467,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         }
       } finally {
         readinessBusy = false;
+        if (readinessAgain) { readinessAgain = false; void checkReadiness().catch(() => undefined); }
       }
     };
     if (opts.cliRunner || opts.awakeSpawner) {
@@ -481,6 +492,12 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       }));
     }
     void checkReadiness().catch(() => undefined);
+    // The workspace-agent check follows the chosen lead and, for a vendor lead, that CLI's sign-in.
+    afterCliProbe = () => void checkReadiness().catch(() => undefined);
+    afterCliProbe();
+    stops.push(bus.on("state", (f) => {
+      if (f.entity === "setting") void checkReadiness().catch(() => undefined);
+    }));
 
     // ---- Server ----
     const usage = (): UsageSummary => usageSummary(store, clock);
@@ -490,11 +507,16 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       const timer = setInterval(() => void checkClis().catch(() => undefined), 15 * 60_000);
       stops.push(() => clearInterval(timer));
     }
+    // The first snapshot can go out before `gh` answers: the read sends a `github_login` state when it lands.
+    const githubLogin = opts.cliRunner
+      ? createGithubLogin(opts.cliRunner, clock, (login) => bus.emit("state", { entity: "github_login", id: "global", value: login ?? null }))
+      : undefined;
+    void githubLogin?.refresh();
     const server = createServer({
       store, bus, clock, machine: opts.machine, port: opts.port ?? 7878,
       tailnet: opts.tailnet ?? (opts.cliRunner ? createTailnet({ runner: opts.cliRunner, port: opts.port || 7878 }) : undefined),
       handlers: all, reader: createReader({ store, gh, repos, runDiff: (t, r) => manager.runDiff(t, r) }), usage, dictation, leadCatalog: () => catalog, workerClis: () => workerClis, workerCaps: () => workerCapabilities(adapters), readiness: () => readiness, keepAwake: () => awake?.state, tools: () => tools, stats: () => weekStats(store, clock),
-      ...(opts.cliRunner ? { githubLogin: createGithubLogin(opts.cliRunner, clock).get } : {}),
+      ...(githubLogin ? { githubLogin: githubLogin.get } : {}),
     });
 
     // The lead wakes on a typed message, a worker report, or a merge or close; it also frees its browser tab at turn end.

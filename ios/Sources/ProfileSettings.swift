@@ -201,7 +201,7 @@ struct SettingsView: View {
                 Hairline()
                 link("key", "API keys", "\(store.apiKeys.values.filter(\.isSet).count) set", .keys)
                 Hairline()
-                link("sf.macmini", "Mac", store.macOffline ? store.link.short.capitalized : store.primaryMachineLabel, .mac)
+                link(store.machines.first?.icon ?? "sf.macmini", "Mac", store.macOffline ? store.link.short.capitalized : store.primaryMachineLabel, .mac)
             }
 
             SectionLabel(text: "Review")
@@ -445,7 +445,7 @@ struct MacSettings: View {
 
     var body: some View {
         Card {
-            Row(icon: "sf.macmini", title: store.primaryMachineLabel, detail: store.macDetail) {
+            Row(icon: store.machines.first?.icon ?? "sf.macmini", title: store.primaryMachineLabel, detail: store.macDetail) {
                 StatusDot(color: store.link.color)
             }
             Hairline()
@@ -461,9 +461,7 @@ struct MacSettings: View {
         Card {
             ForEach(Array(store.listedProviders.enumerated()), id: \.element) { i, p in
                 if i > 0 { Hairline() }
-                Row(icon: p.icon, title: p.title, detail: store.isConnected(p) ? "\(p.version) · \(p.plan)" : (p == .claude ? "Run claude login on the Mac" : "\(p.version) · not signed in")) {
-                    if store.isConnected(p) { StatusDot(color: T.success) } else { Tag(text: p == .claude ? "Signed out" : "Off", color: p == .claude ? T.danger : T.ink2) }
-                }
+                agentRow(p)
             }
         }
         Text("A config folder gives a CLI its own sign-in, so workers can use another account than yours.")
@@ -487,7 +485,7 @@ struct MacSettings: View {
         if store.mode == .live {
             let w = store.workerClis[p]
             if let w, w.installed, w.signedIn {
-                Row(icon: p.icon, title: p.title, detail: [w.version, w.email ?? w.account, w.plan].compactMap { $0 }.joined(separator: " · ")) { Tag(text: "Active", color: T.success) }
+                Row(icon: p.icon, title: p.title, detail: [w.version, w.email ?? w.account, w.plan].compactMap { $0 }.joined(separator: " · ")) { StatusDot(color: T.success) }
             } else if let w, w.installed {
                 Row(icon: p.icon, title: p.title, detail: w.hint ?? "Sign in on the Mac") { Tag(text: "Signed out", color: T.danger) }
             } else if let w {

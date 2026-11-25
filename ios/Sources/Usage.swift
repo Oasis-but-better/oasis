@@ -53,36 +53,43 @@ struct UsageSheet: View {
 
             LeadLine(model: model)
 
-            Card(padding: 18) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("Context window").font(.sans(15)).foregroundStyle(T.ink)
-                        Spacer()
-                        Text("\(Int((fraction * 100).rounded()))% used").font(.sans(14)).foregroundStyle(T.ink2).monospacedDigit()
-                    }
-                    GeometryReader { g in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(T.well)
-                            Capsule().fill(usageTint(fraction)).frame(width: g.size.width * fraction)
-                        }
-                    }
-                    .frame(height: 6)
-                    Text("\(k(used)) of \(k(window)) tokens").font(.sans(13)).foregroundStyle(T.ink2)
-                    VStack(spacing: 6) {
-                        row("Messages", fresh ? 0 : store.leadContext.messages)
-                        row("Tool definitions", store.leadContext.tools)
-                        row("System prompt", store.leadContext.system)
-                    }
-                    .padding(.top, 2)
+            if store.isVendorLead(ws) {
+                Card(padding: 18) {
+                    Text("\(store.leadCatalog.first { $0.id == model.provider }?.title ?? "The CLI") runs this agent on your plan and keeps its own context, so there is nothing to compact here. Its limits are under Worker plans.")
+                        .font(.sans(14)).foregroundStyle(T.ink2).fixedSize(horizontal: false, vertical: true)
                 }
+            } else {
+                Card(padding: 18) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text("Context window").font(.sans(15)).foregroundStyle(T.ink)
+                            Spacer()
+                            Text("\(Int((fraction * 100).rounded()))% used").font(.sans(14)).foregroundStyle(T.ink2).monospacedDigit()
+                        }
+                        GeometryReader { g in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(T.well)
+                                Capsule().fill(usageTint(fraction)).frame(width: g.size.width * fraction)
+                            }
+                        }
+                        .frame(height: 6)
+                        Text("\(k(used)) of \(k(window)) tokens").font(.sans(13)).foregroundStyle(T.ink2)
+                        VStack(spacing: 6) {
+                            row("Messages", fresh ? 0 : store.leadContext.messages)
+                            row("Tool definitions", store.leadContext.tools)
+                            row("System prompt", store.leadContext.system)
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+
+                UsageCard(usage: store.usageSummary(for: ws))
+
+                Button("Compact now") { dismiss(); if let w = workspace { store.compact(w) } }
+                    .buttonStyle(.oasis(.secondary))
+                    .needsMac("Compacting")
+                    .frame(maxWidth: .infinity)
             }
-
-            UsageCard(usage: store.usageSummary(for: ws))
-
-            Button("Compact now") { dismiss(); if let w = workspace { store.compact(w) } }
-                .buttonStyle(.oasis(.secondary))
-                .needsMac("Compacting")
-                .frame(maxWidth: .infinity)
 
             // Workers run on CLI plans; these quotas decide when they can start.
             SectionLabel(text: "Worker plans").padding(.top, 10).padding(.bottom, 14)

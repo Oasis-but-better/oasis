@@ -767,9 +767,9 @@ final class AppStore {
         if mode == .demo && p == .claude { c.approvals = true; c.steer = true; c.interrupt = true; c.runtime = "sdk" }
         return c
     }
-    /// The worker CLIs a picker lists. Kimi and Gemini CLI show only when the Mac has them installed; demo never lists them.
+    /// The worker CLIs a picker lists. Kimi and Gemini CLI show only when they are signed in on the Mac; demo never lists them.
     var listedProviders: [Provider] {
-        Provider.allCases.filter { ![.kimi, .gemini].contains($0) || (mode == .live && workerClis[$0]?.installed == true) }
+        Provider.allCases.filter { ![.kimi, .gemini].contains($0) || (mode == .live && workerClis[$0]?.signedIn == true) }
     }
     /// Sets (or with "" clears) the config folder a worker CLI runs with.
     func setWorkerHome(_ p: Provider, _ dir: String) {
@@ -1238,7 +1238,12 @@ final class AppStore {
 
     /// Tokens the lead may fill before it compacts: the workspace's limit, else the model's full window.
     func contextWindow(_ ws: Workspace?) -> Int { min(ws?.contextLimit ?? defaultContextLimit ?? .max, (ws?.agentModel ?? leadModel).window) }
-    func leadContextFraction(_ ws: Workspace?) -> Double { Double(leadContext.used) / Double(contextWindow(ws)) }
+    func leadContextFraction(_ ws: Workspace?) -> Double { isVendorLead(ws) ? 0 : Double(leadContext.used) / Double(contextWindow(ws)) }
+    /// The lead runs in a vendor CLI, which keeps and compacts its own context; Oasis has no window to show.
+    func isVendorLead(_ ws: Workspace?) -> Bool {
+        let p = (ws?.agentModel ?? leadModel).provider
+        return leadCatalog.first { $0.id == p }?.vendor == true
+    }
 
     func send(_ text: String, attachments: [Attachment] = [], to ws: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

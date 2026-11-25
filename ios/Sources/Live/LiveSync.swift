@@ -379,6 +379,8 @@ final class LiveSync {
             s.settings["readiness"] = v?["checks"] ?? .null
         case "keep_awake":
             s.settings["keep_awake_state"] = v ?? .null
+        case "github_login":
+            s.settings["github_login"] = v ?? .null
         case "run_diff":
             guard let v else { return }
             store.runDiffFailed.remove(id)
@@ -866,8 +868,9 @@ final class LiveSync {
     }
 
     private static func machineRow(_ m: PairedMachine) -> Machine {
-        let icon = m.model.localizedCaseInsensitiveContains("book") ? "sf.laptopcomputer"
-            : m.model.localizedCaseInsensitiveContains("studio") ? "sf.macstudio" : "sf.macmini"
+        let kind = "\(m.model) \(m.name ?? "") \(m.id)"
+        let icon = kind.localizedCaseInsensitiveContains("book") ? "sf.laptopcomputer"
+            : kind.localizedCaseInsensitiveContains("studio") ? "sf.macstudio" : "sf.macmini"
         return Machine(id: m.id, model: m.model, icon: icon, address: m.host, paired: "Connected \(m.pairedAt.formatted(.dateTime.month(.abbreviated).day()))", version: m.version, name: m.name ?? "")
     }
 

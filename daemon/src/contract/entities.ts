@@ -519,6 +519,8 @@ export interface EntityMap {
   readiness: { checks: ReadinessCheck[] };
   /** Keep-awake state, id `global`. Sent when it changes. */
   keep_awake: KeepAwakeState;
+  /** The GitHub user `gh` is signed in as; null when signed out. */
+  github_login: string;
   /** Replies to `repo.overview` (id `<workspace>|<repo>`), `repo.prs` (id `<workspace>|<repo>|<state>|<cursor or 0>`) and `pr.view` (id `<workspace>|<repo>|<number>`). */
   repo_overview: RepoOverview;
   repo_prs: RepoPrPage;
@@ -528,5 +530,5 @@ export interface EntityMap {
 export type EntityName = keyof EntityMap;
 
 export const ENTITY_NAMES = [
-  "workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "tool", "stats", "readiness", "keep_awake", "repo_overview", "repo_prs", "gh_pr",
+  "workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "tool", "stats", "readiness", "keep_awake", "github_login", "repo_overview", "repo_prs", "gh_pr",
 ] as const satisfies readonly EntityName[];
