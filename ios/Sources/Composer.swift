@@ -60,7 +60,7 @@ struct Composer<Leading: View, Caption: View>: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 4)
         .background(alignment: .bottom) {
-            LinearGradient(stops: [.init(color: T.canvas.opacity(0), location: 0), .init(color: T.canvas, location: 0.3)],
+            LinearGradient(stops: [.init(color: T.canvas.opacity(0), location: 0), .init(color: T.canvas.opacity(expanded ? 0.55 : 1), location: expanded ? 0.7 : 0.3)],
                            startPoint: .top, endPoint: .bottom)
                 .padding(.top, -28)
                 .ignoresSafeArea(edges: .bottom)
@@ -174,7 +174,8 @@ struct Composer<Leading: View, Caption: View>: View {
             .padding(.horizontal, 9)
             .padding(.bottom, 9)
         }
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        // Same Liquid Glass as the capsule: the chat stays visible through the open card.
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
             .strokeBorder(voice.phase == .recording ? T.accent : T.hairline, lineWidth: voice.phase == .recording ? 1 : 0.5))
         .shadow(color: .black.opacity(0.06), radius: 12, y: 4)

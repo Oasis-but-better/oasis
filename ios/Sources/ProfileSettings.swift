@@ -44,7 +44,7 @@ struct ProfileView: View {
 
             SectionLabel(text: "Devices")
             MachinesCard()
-            DataSourceCard()
+            if AppStore.demoAllowed { DataSourceCard() }
 
             Card {
                 Button { push(.settingsHome) } label: {
@@ -64,7 +64,7 @@ struct ProfileView: View {
         } trailing: {
             CircleButton(icon: "edit-pencil", label: "Edit profile") { editing = true }
         }
-        .confirmSheet("Sign out of Oasis?", isPresented: $confirmSignOut, message: "This iPhone forgets every paired machine. Workers keep running on the Macs.", confirm: "Sign out") { store.signOut() }
+        .confirmSheet("Sign out of Oasis?", isPresented: $confirmSignOut, message: "This iPhone forgets every Mac. Workers keep running on the Macs.", confirm: "Sign out") { store.signOut() }
         .sheet(isPresented: $editing) { EditProfileSheet() }
     }
 
@@ -130,7 +130,7 @@ struct SettingsView: View {
                 Hairline()
                 link("key", "API keys", "\(store.apiKeys.values.filter(\.isSet).count) set", .keys)
                 Hairline()
-                link("sf.macmini", "Mac", store.macOffline ? store.link.short.capitalized : "mac-mini", .mac)
+                link("sf.macmini", "Mac", store.macOffline ? store.link.short.capitalized : store.primaryMachineName, .mac)
             }
 
             SectionLabel(text: "Review")
@@ -142,12 +142,14 @@ struct SettingsView: View {
 
             SectionLabel(text: "Developer")
             Card {
-                link("warning-triangle", "Simulate errors", activeSims, .simulate)
-                Hairline()
-                Button { store.reset(); store.flash("Demo reset") } label: { Row(icon: "refresh-double", title: "Reset the demo") }
-                    .buttonStyle(.plain)
-                Hairline()
-                Button { store.signOut() } label: { Row(icon: "play", title: "Replay onboarding") }
+                if AppStore.demoAllowed {
+                    link("warning-triangle", "Simulate errors", activeSims, .simulate)
+                    Hairline()
+                    Button { store.reset(); store.flash("Demo reset") } label: { Row(icon: "refresh-double", title: "Reset the demo") }
+                        .buttonStyle(.plain)
+                    Hairline()
+                }
+                Button { store.signOut() } label: { Row(icon: "play", title: AppStore.demoAllowed ? "Replay onboarding" : "Forget Macs and set up again") }
                     .buttonStyle(.plain)
             }
             Card {
@@ -294,7 +296,7 @@ struct SettingsPageView: View {
 
         case .github:
             Card {
-                Row(icon: "github", title: "@\(store.github)", detail: "Signed in with gh on mac-mini") { Tag(text: "Connected", color: T.success) }
+                Row(icon: "github", title: "@\(store.github)", detail: "Signed in with gh on \(store.primaryMachineName)") { Tag(text: "Connected", color: T.success) }
                 Hairline()
                 Row(icon: "open-new-window", title: "Open links in") { ValueChevron(value: "Oasis") }
             }
@@ -339,7 +341,7 @@ struct SettingsPageView: View {
 
         case .simulate:
             Card {
-                Row(icon: nil, title: "Link to mac-mini", detail: "Cached snapshot, queued messages") { EmptyView() }
+                Row(icon: nil, title: "Link to \(store.primaryMachineName)", detail: "Cached snapshot, queued messages") { EmptyView() }
                 Segmented(options: LinkState.allCases.map { ($0, $0.title) }, selection: $store.link)
                     .padding(.horizontal, 12).padding(.bottom, 12)
                 Hairline(inset: 16)
@@ -391,11 +393,11 @@ struct MacSettings: View {
 
     var body: some View {
         Card {
-            Row(icon: "sf.macmini", title: "mac-mini", detail: store.macDetail) {
+            Row(icon: "sf.macmini", title: store.primaryMachineName, detail: store.macDetail) {
                 StatusDot(color: store.link.color)
             }
             Hairline()
-            Row(icon: "tailscale", title: "Tailscale") { Text("100.84.12.7").font(.mono(13)).foregroundStyle(T.ink2) }
+            Row(icon: "tailscale", title: "Tailscale") { Text(store.machines.first?.address ?? "—").font(.mono(13)).foregroundStyle(T.ink2) }
             Hairline()
             Row(icon: "cpu", title: "Workers busy") { Text("\(store.busyWorkers) of \(store.maxWorkers)").font(.mono(13)).foregroundStyle(T.ink2) }
         }
@@ -417,7 +419,7 @@ struct MacSettings: View {
             tool("code", "xcodebuild", "Xcode 27 · 3 simulators")
         }
         DangerRow(icon: "wifi-off", title: "Disconnect this iPhone") { confirmDisconnect = true }
-            .confirmSheet("Disconnect from mac-mini?", isPresented: $confirmDisconnect, message: "Workers keep running on the Mac. Pair again to see them.", confirm: "Disconnect") { store.signOut() }
+            .confirmSheet("Disconnect from \(store.primaryMachineName)?", isPresented: $confirmDisconnect, message: "Workers keep running on the Mac. Connect again to see them.", confirm: "Disconnect") { store.signOut() }
     }
 
     private func tool(_ icon: String, _ name: String, _ detail: String) -> some View {

@@ -215,6 +215,8 @@ export interface Plan {
   version: number;
   tasks: PlanTask[];
   started: boolean;
+  /** When the user started it. `oasis.start_worker` reads the most recently started plan. */
+  started_at?: string;
   /** The user's model choice at `plan.start`. Applies to tasks run by the workspace's default worker CLI. */
   worker_model?: string;
 }

@@ -1,7 +1,7 @@
 // Builds the `snapshot` frame from the store's state tables.
 
 import type {
-  LeadCatalogProvider, Plan, WorkerCliStatus, PlanLimit, PullRequest, Repo, Settings, SnapshotFrame, Task, UsageSummary, Workspace,
+  TailnetPeerInfo, LeadCatalogProvider, Plan, WorkerCliStatus, PlanLimit, PullRequest, Repo, Settings, SnapshotFrame, Task, UsageSummary, Workspace,
 } from "../contract/index.ts";
 import type { Store } from "../store/index.ts";
 
@@ -35,7 +35,7 @@ export const EMPTY_USAGE: UsageSummary = {
   cache_hit_ratio: 0,
 };
 
-export function buildSnapshot(store: Store, machine: MachineInfo, usage?: () => UsageSummary, leadCatalog?: () => LeadCatalogProvider[], workerClis?: () => WorkerCliStatus[]): SnapshotFrame {
+export function buildSnapshot(store: Store, machine: MachineInfo, usage?: () => UsageSummary, leadCatalog?: () => LeadCatalogProvider[], workerClis?: () => WorkerCliStatus[], peers: TailnetPeerInfo[] = []): SnapshotFrame {
   const workspaces = store.list<Workspace>("workspaces").map((w) => {
     const repos = store.list<Repo>("repos", w.id);
     return { ...w, repos: repos.length > 0 ? repos : (w.repos ?? []) };
@@ -52,5 +52,6 @@ export function buildSnapshot(store: Store, machine: MachineInfo, usage?: () => 
     settings: { ...DEFAULT_SETTINGS, ...(store.get<Partial<Settings>>("settings", "global") ?? {}) },
     ...(leadCatalog ? { lead_catalog: leadCatalog() } : {}),
     ...(workerClis ? { worker_clis: workerClis() } : {}),
+    peers,
   };
 }

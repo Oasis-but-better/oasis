@@ -236,7 +236,7 @@ export function parseClientFrame(input: unknown): Result<ClientFrame> {
   if (!isObj(x)) return fail("frame must be an object");
   switch (x.type) {
     case "hello":
-      return shape({ token: str, app_version: str, cursors: rec(num) })(x)
+      return shape({ token: opt(str), app_version: str, cursors: rec(num) })(x)
         ? { ok: true, value: x as unknown as ClientFrame }
         : fail("invalid hello frame");
     case "pair":
@@ -268,7 +268,7 @@ export function parseServerFrame(input: unknown): Result<ServerFrame> {
       return ok(
         shape({
           machine: isObj, workspaces: arr(any), tasks: arr(any), prs: arr(any), plans: arr(any),
-          plan_limits: arr(any), usage: isObj, settings: isObj,
+          plan_limits: arr(any), usage: isObj, settings: isObj, peers: opt(arr(any)),
         })(x),
         "snapshot",
       );

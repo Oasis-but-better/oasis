@@ -23,9 +23,9 @@ The app's behavior is already designed and running on mock data in `../ios`. The
 
 ## Interface to the app
 
-- One WebSocket at the Mac's Tailscale MagicDNS name. Nothing on the public internet.
+- One WebSocket on `127.0.0.1:7878` and on the Mac's Tailscale IPv4, port 7878. Nothing on the public internet, no `tailscale serve`.
 - On connect, the app sends its last `seq` per session; the daemon replays newer events, then streams.
-- Pairing: the Mac shows a code, the app confirms it, the daemon issues a token. Each Mac pairs on its own; the app can revoke one.
+- Login: the tailnet is the login. The daemon asks `tailscale whois` who is calling and accepts only the owner of this Mac's Tailscale user; `hello` needs no token. Loopback still needs a token (the terminal UI). `oasis pair` stays as a fallback code. See `docs/protocol.md`.
 - Writes from the app (messages, answers, approvals, notes, change requests, merge, Start) arrive as commands. Commands that change state must be safe to receive after the app was offline, because the app queues some of them.
 - Push notifications go from the Mac straight to APNs, off by default until an APNs key is set up: [push.md](push.md).
 
@@ -44,7 +44,7 @@ Settled with the user on 2026-11-21.
 1. **Language and runtime.** TypeScript on Node 25, one package, no monorepo.
 2. **Install, run and update.** One `oasis` command manages everything; nobody edits launchd files by hand.
    - Install: `git clone`, then `./install.sh`. It builds the daemon and puts `oasis` on the PATH. A one-line `curl` install comes once the repo has a GitHub remote.
-   - Typing `oasis` on a Mac that is not set up starts a step-by-step terminal setup: check Node, `gh`, Tailscale and each CLI's login; store provider keys in the Keychain; turn on autostart; show the pairing code. After setup, bare `oasis` shows status.
+   - Typing `oasis` on a Mac that is not set up starts a step-by-step terminal setup: check Node, `gh`, Tailscale and each CLI's login; store provider keys in the Keychain; turn on autostart; check Tailscale and show the name to type on the iPhone. After setup, bare `oasis` shows status.
    - Commands: `oasis setup`, `start`, `stop`, `restart`, `status`, `logs`, `pair`, `update`, `autostart on|off`.
    - Autostart and restart after a crash use a per-user launchd agent, which `oasis autostart` writes and loads. macOS offers no other supported way.
    - `oasis update` builds the new version into an idle slot beside the live one, then switches and restarts. A failed build leaves the running daemon alone. The design follows the old fork's `scripts/app-channel.mjs`; the code is new.

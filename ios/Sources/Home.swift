@@ -49,7 +49,7 @@ struct HomeView: View {
                 HeaderCapsule {
                     let up = store.machines.filter { store.link(of: $0.id) == .live }.count
                     StatusDot(color: up == store.machines.count ? T.success : (up == 0 ? store.link.color : T.warning))
-                    Text(store.machines.count > 1 ? "\(up) of \(store.machines.count) Macs" : AppStore.home).font(.sans(14, .semibold)).foregroundStyle(T.ink)
+                    Text(store.machines.count > 1 ? "\(up) of \(store.machines.count) Macs" : store.primaryMachineName).font(.sans(14, .semibold)).foregroundStyle(T.ink)
                     Text(store.macOffline ? store.link.short : "\(store.busyWorkers) working").font(.sans(13)).foregroundStyle(T.ink2)
                 }
             }

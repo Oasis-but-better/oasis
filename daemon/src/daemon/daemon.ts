@@ -10,7 +10,7 @@ import type { Bus, BusTopics, Clock, LeadTool } from "../core/index.ts";
 import { DictationSession, KeyPool } from "../dictation/index.ts";
 import type { FetchLike } from "../dictation/index.ts";
 import { GitHub, RepoReader, createPrHandlers, execRunner, startPrSync, syncPrs, type Runner } from "../github/index.ts";
-import { createServer, type DictationHost, type MachineInfo, type OasisServer } from "../server/index.ts";
+import { createServer, createTailnet, type DictationHost, type MachineInfo, type OasisServer, type Tailnet } from "../server/index.ts";
 import { PushService, createPushHandlers, http2Transport, type ApnsTransport } from "../push/index.ts";
 import { Store } from "../store/index.ts";
 import { createLeadTools, type BrowserLauncher } from "../tools/index.ts";
@@ -36,6 +36,8 @@ export interface DaemonOptions {
   /** Where Oasis-made workspace folders live (`~/Oasis`). */
   workspacesRoot: string;
   machine: MachineInfo;
+  /** Tailscale identity for the tailnet listener. Default: real Tailscale when `cliRunner` is set, else none. */
+  tailnet?: Tailnet;
   /** Default 7878; 0 picks a free port. */
   port?: number;
   keys: KeySource;
@@ -149,7 +151,14 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
 
     // ---- Command handlers ----
     const leads = new Map<string, LeadAgent>();
-    const providers = opts.providers ?? piAiProviders(keychainCredentialStore(opts.keys));
+    // At most one write a minute: every lead request carries the headers.
+    let lastClaudeLimit = 0;
+    const providers = opts.providers ?? piAiProviders(keychainCredentialStore(opts.keys), (l) => {
+      const now = clock.now().getTime();
+      if (now - lastClaudeLimit < 60_000) return;
+      lastClaudeLimit = now;
+      manager.noteLimits([l]);
+    });
     let leadTools: ReturnType<typeof createLeadTools>;
     const balance = opts.balanceFetch
       ? new BalancePoller({ fetch: opts.balanceFetch, getKey: () => keyCache.get("deepseek"), store, clock })
@@ -291,6 +300,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     }
     const server = createServer({
       store, bus, clock, machine: opts.machine, port: opts.port ?? 7878,
+      tailnet: opts.tailnet ?? (opts.cliRunner ? createTailnet({ runner: opts.cliRunner, port: opts.port || 7878 }) : undefined),
       handlers: all, reader: createReader({ store, gh, repos }), usage, dictation, leadCatalog: () => catalog, workerClis: () => workerClis,
     });
 

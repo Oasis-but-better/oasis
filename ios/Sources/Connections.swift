@@ -71,7 +71,7 @@ struct ConnectionView: View {
                 Text(connection.title).font(.serif(28)).foregroundStyle(T.ink)
                 HStack(spacing: 6) {
                     StatusDot(color: on ? T.success : T.ink3)
-                    Text(on ? "Connected on mac-mini" : "Not connected").font(.sans(14)).foregroundStyle(T.ink2)
+                    Text(on ? "Connected on \(store.primaryMachineName)" : "Not connected").font(.sans(14)).foregroundStyle(T.ink2)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -113,7 +113,7 @@ struct ConnectionView: View {
         case .tailscale:
             Row(icon: nil, title: "Tailnet") { value(on ? "you.ts.net" : "—") }
             Hairline(inset: 16)
-            Row(icon: nil, title: "mac-mini") { value(on ? "100.84.12.7" : "—") }
+            Row(icon: nil, title: store.primaryMachineName) { value(on ? (store.machines.first?.address ?? "—") : "—") }
         }
     }
 
@@ -134,8 +134,8 @@ struct ConnectionView: View {
 
     private var hint: String {
         switch connection {
-        case .agent(.claude): "Runs claude login on mac-mini. Finish signing in on the Mac."
-        case .agent(let p): "Signs \(p.title) in on mac-mini with your \(p.vendor) account."
+        case .agent(.claude): "Runs claude login on \(store.primaryMachineName). Finish signing in on the Mac."
+        case .agent(let p): "Signs \(p.title) in on \(store.primaryMachineName) with your \(p.vendor) account."
         case .github: "Opens GitHub to approve the Oasis app for your repos."
         case .tailscale: "Opens Tailscale to add this iPhone to your tailnet."
         }
@@ -145,7 +145,7 @@ struct ConnectionView: View {
         switch connection {
         case .agent(let p): "Workspaces that use \(p.title) stop until you pick another agent."
         case .github: "Workers keep their branches, but Oasis cannot open or merge pull requests."
-        case .tailscale: "This iPhone reaches mac-mini only on the same Wi-Fi."
+        case .tailscale: "This iPhone reaches \(store.primaryMachineName) only on the same Wi-Fi."
         }
     }
 

@@ -2,14 +2,14 @@ import SwiftUI
 
 // MARK: - Link to the Mac
 
-/// How this iPhone reaches mac-mini over Tailscale. Every state other than `live` shows the
+/// How this iPhone reaches a Mac over Tailscale. Every state other than `live` shows the
 /// last synced snapshot from the on-device cache and queues messages until the link is back.
 enum LinkState: String, CaseIterable {
     /// Connected; events stream in.
     case live
     /// The socket dropped a moment ago; the app retries with backoff and keeps the snapshot on screen.
     case reconnecting
-    /// The iPhone has a network but mac-mini does not answer: asleep, off, or off the tailnet.
+    /// The iPhone has a network but the Mac does not answer: asleep, off, or off the tailnet.
     case unavailable
     /// The iPhone itself has no network.
     case offline
@@ -24,7 +24,7 @@ enum LinkState: String, CaseIterable {
         }
     }
 
-    /// The word after "mac-mini" in status lines.
+    /// The word after the Mac name in status lines.
     var short: String {
         switch self {
         case .live: "online"
@@ -46,7 +46,7 @@ enum LinkState: String, CaseIterable {
 
 extension AppStore {
     /// "Synced 2:41 PM", for screens that show the cached snapshot.
-    var syncedLabel: String { syncedLabel(of: Self.home) }
+    var syncedLabel: String { syncedLabel(of: primaryMachineName) }
 
     /// "Synced 8:40 AM" for one machine's cached snapshot.
     func syncedLabel(of machine: String) -> String {
@@ -54,11 +54,11 @@ extension AppStore {
             guard let d = liveSynced[machine] else { return "Not synced yet" }
             return "Synced \(d.formatted(date: .omitted, time: .shortened))"
         }
-        let d = machine == Self.home ? lastSynced : Self.today(8, 40)
+        let d = machine == primaryMachineName ? lastSynced : Self.today(8, 40)
         return "Synced \(d.formatted(date: .omitted, time: .shortened))"
     }
 
-    /// The detail line under mac-mini in Profile and Mac settings.
+    /// The detail line under the first Mac in Profile and Mac settings.
     var macDetail: String {
         switch link {
         case .live: "Online · up 6 days"
@@ -127,7 +127,7 @@ struct LimitWindow: Identifiable {
     func isStale(now: Date = .now) -> Bool { resets <= now }
 }
 
-/// The quotas one provider's plan reports, read by the daemon from the CLI on mac-mini.
+/// The quotas one provider's plan reports, read by the daemon from the CLI on the Mac.
 struct PlanLimits: Identifiable {
     var id: Provider { provider }
     let provider: Provider
@@ -216,7 +216,7 @@ struct PlanLimitsBlock: View {
             AdaptiveStack {
                 HStack(spacing: 10) {
                     Icon(limits.provider.icon, size: 22)
-                    Text("\(limits.provider.title) · \(store.mode == .live ? store.workerClis[limits.provider]?.plan ?? limits.plan : limits.plan)").font(.sans(16, .semibold)).foregroundStyle(T.ink)
+                    Text(limits.provider.shortName).font(.sans(16, .semibold)).foregroundStyle(T.ink)
                         .lineLimit(1).layoutPriority(1)
                 }
                 Spacer(minLength: 0)
@@ -272,7 +272,7 @@ struct PlanLimitsCard: View {
 // MARK: - Actions that need the Mac
 
 extension LinkState {
-    /// Why an action cannot run now, as the end of "Merge needs mac-mini, which …".
+    /// Why an action cannot run now, as the end of "Merge needs <Mac>, which …".
     var blockedReason: String {
         switch self {
         case .live: ""
@@ -283,7 +283,7 @@ extension LinkState {
     }
 }
 
-/// Dims a control that changes state on mac-mini while the link is down. A tap says why instead
+/// Dims a control that changes state on the Mac while the link is down. A tap says why instead
 /// of acting, because the cached snapshot may be behind what the Mac would act on.
 private struct NeedsMac: ViewModifier {
     @Environment(AppStore.self) private var store
@@ -312,7 +312,7 @@ private struct NeedsMac: ViewModifier {
 }
 
 extension AppStore {
-    /// "Merge needs mac-mini, which is not answering".
+    /// "Merge needs macbook-pro, which is not answering".
     func blockedMessage(_ action: String, on machine: String) -> String {
         let l = link(of: machine)
         return l == .unavailable ? "\(action) needs \(machine), which \(l.blockedReason)" : "\(action) needs \(machine): \(l.blockedReason)"
@@ -327,6 +327,6 @@ extension AppStore {
 }
 
 extension View {
-    /// Marks a control whose action runs on mac-mini; it is dimmed and explains itself while the link is down.
+    /// Marks a control whose action runs on the Mac; it is dimmed and explains itself while the link is down.
     func needsMac(_ action: String) -> some View { modifier(NeedsMac(action: action)) }
 }

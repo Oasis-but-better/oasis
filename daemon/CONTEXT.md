@@ -26,10 +26,12 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/testing/fixtures/` | One recording each: `lead-turn.json`, `worker-claude.ndjson` |
 | `src/testing/fixtures/recorded/` | Real vendor streams, redacted: claude, codex, agy ACP, codex rollout limits; `*.events.json` golden snapshots |
 | `src/testing/testing.test.ts` | Tests for both fakes |
-| `src/server/server.ts` | Stream B: `createServer` (ws, 127.0.0.1): pair, hello, snapshot, replay, live frames, command routing and id de-dup, read commands via `ReadCommandReader`, attachment upload |
+| `src/server/server.ts` | Stream B: `createServer` (ws, 127.0.0.1 plus the Tailscale IPv4 listener): pair, hello (token, or tokenless on the tailnet), snapshot, replay, live frames, command routing and id de-dup, read commands via `ReadCommandReader`, attachment upload |
 | `src/server/pairing.ts` | 6-digit pair codes (in store, hashed, 5 min, one use), token issue/hash, `listDevices`, `revokeDevice` (for the CLI) |
 | `src/server/snapshot.ts` | `buildSnapshot` from store state tables; `MachineInfo`, default settings and usage |
-| `src/server/server.test.ts` | Real-socket tests on an ephemeral port |
+| `src/server/tailnet.ts` | `createTailnet(runner)`: `selfInfo`, `whois` (60 s cache), `peers` (probe :7878); injectable `Tailnet` interface |
+| `src/server/tailnet.test.ts` | Tailnet module tests with a fake Runner and probe |
+| `src/server/server.test.ts` | Real-socket tests on an ephemeral port, incl. tailnet login with a fake `Tailnet` |
 | `src/github/exec.ts` | `Runner` (injectable `gh`/`git` process runner), `execRunner`, `CommandError` |
 | `src/github/git.ts` | Local git helpers: origin slug, default branch, worktrees, unpushed-work check |
 | `src/github/gh.ts` | `GitHub` over `gh`: clone, create (private), PR open/update/merge/close/list/diff, repo default merge method; `parseDiff` |
@@ -58,6 +60,7 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/cli/paths.ts`, `context.ts`, `runner.ts` | Paths rooted at `OASIS_HOME` (data) and `OASIS_USER_HOME` (`~`); `CliContext` and `Io`; `Runner` for every external program |
 | `src/cli/checks.ts`, `keychain.ts`, `onboarding.ts` | Setup: tool checks, Keychain keys via `security -i` (never printed), the 5-step terminal onboarding |
 | `src/cli/daemonctl.ts` | `runDaemon` (store + `createServer`), start (detached or via launchd), stop, restart, status |
+| `src/cli/tailnetStep.ts` | Setup step: Tailscale installed and running, this Mac's tailnet name (CLI and TUI setup) |
 | `src/cli/launchd.ts` | LaunchAgent plist writer, `autostartOn` / `autostartOff` |
 | `src/cli/slots.ts`, `update.ts` | Two-slot layout (`app/slots/a|b`, `current` symlink, `state.json`); `oasis update` stage, verify, swap, rollback |
 | `src/cli/logs.ts`, `pair.ts` | `oasis logs` JSONL from the events table; `oasis pair` code, `--list`, `--revoke` |

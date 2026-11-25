@@ -8,6 +8,19 @@ targets:
     type: application
     platform: iOS
     sources: [Sources]
+    # Merged with the generated Info.plist. Plain ws:// reaches Macs by tailnet name: unqualified names and
+    # Tailscale IPs (local networking) and *.ts.net (exception). WireGuard encrypts the tailnet.
+    info:
+      path: Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.oasis.stub

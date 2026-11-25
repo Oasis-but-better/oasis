@@ -78,6 +78,16 @@ export function readPrContent(worktree: string, task: number): PrContent | undef
   return { body, dir, bodyFile: COMPOSED, attach: media.map((m) => `./${m}`), hash: h.digest("hex") };
 }
 
+/**
+ * The worker's verdict per acceptance criterion: task-list items like "- [x] 3. …" under any heading, keyed by the
+ * criterion's number. Items without a number are ignored, so an unrelated checklist cannot tick the wrong criterion.
+ */
+export function criteriaTicks(body: string): Map<number, boolean> {
+  const out = new Map<number, boolean>();
+  for (const m of body.matchAll(/^\s*[-*]\s+\[([ xX])\]\s+(\d+)[.)]\s/gm)) out.set(Number(m[2]), (m[1] as string) !== " ");
+  return out;
+}
+
 /** Alt text per referenced file, for captions. */
 function altText(body: string): Map<string, string> {
   const out = new Map<string, string>();

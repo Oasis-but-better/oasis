@@ -1,4 +1,6 @@
-// WebSocket server (stream B). Binds 127.0.0.1 only; `tailscale serve` publishes it to the tailnet.
+// WebSocket server (stream B). Binds 127.0.0.1 (token login) and the Mac's Tailscale IPv4 (the tailnet is the login).
+// Tailnet connections: WireGuard authenticates the remote IP, `tailscale whois` names its user, and only the
+// owner of this Mac's Tailscale user is let in. Loopback still needs a token. Never binds any other interface.
 // Protocol: docs/protocol.md. Built on the `ws` package (Node 25 has no stable built-in WebSocket server).
 //
 // Attachment upload wire format (not fixed by docs/protocol.md; chosen here):
@@ -12,6 +14,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import type { IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
 import type { RawData } from "ws";
@@ -26,6 +29,7 @@ import type { Store } from "../store/index.ts";
 import { consumePairCode, hashToken, issueToken, revokeDevice } from "./pairing.ts";
 import { buildSnapshot } from "./snapshot.ts";
 import type { MachineInfo } from "./snapshot.ts";
+import type { Tailnet, TailnetPeer, TailnetSelf, TailnetWho } from "./tailnet.ts";
 
 export const READ_COMMANDS = ["pr.diff", "repo.overview", "repo.prs", "pr.view", "task.transcript", "evidence.get"] as const;
 export type ReadCommandName = (typeof READ_COMMANDS)[number];
@@ -82,12 +86,20 @@ export interface ServerOptions {
   workerClis?: () => WorkerCliStatus[];
   /** Handles `dictation.start` / `dictation.stop` and the binary frames between them. */
   dictation?: DictationHost;
+  /** Tailscale identity. Without it there is no tailnet listener and the snapshot has no peers. */
+  tailnet?: Tailnet;
+  /** Port of the tailnet listener. Default: the loopback port. Tests set 0. */
+  tailnetPort?: number;
+  /** How often a missing or changed tailnet address is checked. Default 30 s. */
+  tailnetRetryMs?: number;
   /** Bad pairing attempts before a connection is closed. Default 3. */
   maxBadCodesPerConnection?: number;
 }
 
 export interface OasisServer {
   listen(): Promise<{ host: string; port: number }>;
+  /** Where the tailnet listener is bound now, or null while Tailscale is off. */
+  readonly tailnetAddress: { host: string; port: number } | null;
   close(): Promise<void>;
   register(handler: CommandHandler<CommandName, never>): void;
   /** Close live connections that use this token hash. */
@@ -112,7 +124,12 @@ interface Upload {
 
 interface Conn {
   ws: WebSocket;
+  /** Set when the connection logged in with a token. */
   tokenHash: string | null;
+  /** Logged in, by token or by tailnet identity. */
+  authed: boolean;
+  /** Set on a connection that came in on the tailnet listener. */
+  tailnet: TailnetWho | null;
   badCodes: number;
   upload: Upload | null;
   dictation: { id: string; handle: DictationHandle } | null;
@@ -132,6 +149,13 @@ export function createServer(opts: ServerOptions): OasisServer {
   const inflight = new Map<string, Promise<AckFrame>>();
   const conns = new Set<Conn>();
   let wss: WebSocketServer | null = null;
+  let tailWss: { s: WebSocketServer; host: string } | null = null;
+  let tailTimer: ReturnType<typeof setInterval> | null = null;
+  let tailBusy = false;
+  let closed = false;
+  let self: TailnetSelf | null = null;
+  let peers: TailnetPeer[] = [];
+  let loopPort = 0;
   let unsubs: (() => void)[] = [];
 
   const send = (c: Conn, f: ServerFrame) => {
@@ -144,13 +168,24 @@ export function createServer(opts: ServerOptions): OasisServer {
   const ctx = (source?: string, device?: string): Omit<CommandContext, "tx"> => ({ store, clock, bus, ...(source ? { source } : {}), ...(device ? { device } : {}) });
   /** The terminal UI pairs as device "terminal" (see tui/localPair.ts); every other device is the phone. */
   const sourceOf = (c: Conn): string => (c.tokenHash && store.tokenDevice(c.tokenHash) === "terminal" ? "tui" : "ios");
+  const snapshot = () => {
+    // The tailnet HostName ("MacBook Pro") reads better than the local hostname; the id never changes.
+    const machine = self?.shortName ? { ...opts.machine, host: self.shortName, ...(self.hostName ? { name: self.hostName } : {}) } : opts.machine;
+    return buildSnapshot(store, machine, opts.usage, opts.leadCatalog, opts.workerClis, peers);
+  };
 
   // ---- hello: snapshot, replay, then live (all synchronous, so no event slips between) ----
   function onHello(c: Conn, f: HelloFrame) {
-    const hash = hashToken(f.token);
-    if (!store.isTokenValid(hash)) return fail(c, "unpaired", undefined, true);
-    c.tokenHash = hash;
-    send(c, buildSnapshot(store, opts.machine, opts.usage, opts.leadCatalog, opts.workerClis));
+    if (f.token === undefined) {
+      // No token: only a tailnet connection (already checked against the owner) may log in. Loopback needs a token.
+      if (!c.tailnet) return fail(c, "unpaired", undefined, true);
+    } else {
+      const hash = hashToken(f.token);
+      if (!store.isTokenValid(hash)) return fail(c, "unpaired", undefined, true);
+      c.tokenHash = hash;
+    }
+    c.authed = true;
+    send(c, snapshot());
     const sessions = new Set([...store.listSessions(), ...Object.keys(f.cursors)]);
     for (const session of sessions) {
       for (const event of store.readEvents(session as never, f.cursors[session] ?? 0)) send(c, { type: "event", event });
@@ -262,7 +297,7 @@ export function createServer(opts: ServerOptions): OasisServer {
 
   function onBinary(c: Conn, data: Buffer) {
     const u = c.upload;
-    if (!c.tokenHash) return;
+    if (!c.authed) return;
     if (!u) {
       if (c.dictation && data.length > 0 && data.length % 2 === 0) c.dictation.handle.push(data);
       return;
@@ -305,8 +340,9 @@ export function createServer(opts: ServerOptions): OasisServer {
   }
 
   function onRevoke(c: Conn, f: TypedCommandFrame) {
+    if (!c.tokenHash) return send(c, { type: "ack", id: f.id, ok: false, error: "remove the device from your tailnet" });
     try {
-      const hash = revokeDevice(store, c.tokenHash!);
+      const hash = revokeDevice(store, c.tokenHash);
       send(c, { type: "ack", id: f.id, ok: true });
       for (const o of [...conns]) if (o.tokenHash === hash) o.ws.close(4401, "unpaired");
     } catch (e) {
@@ -322,25 +358,25 @@ export function createServer(opts: ServerOptions): OasisServer {
       // A command with a bad shape still gets an ack, so the app can stop retrying it.
       let raw: { type?: unknown; id?: unknown } = {};
       try { raw = JSON.parse(text) as typeof raw; } catch { /* not JSON */ }
-      if (c.tokenHash && raw.type === "command" && typeof raw.id === "string" && raw.id !== "") {
+      if (c.authed && raw.type === "command" && typeof raw.id === "string" && raw.id !== "") {
         return send(c, { type: "ack", id: raw.id, ok: false, error: parsed.error });
       }
-      return fail(c, "bad_frame", parsed.error, !c.tokenHash);
+      return fail(c, "bad_frame", parsed.error, !c.authed);
     }
     const f: ClientFrame = parsed.value;
     if (f.type === "pair") return onPair(c, f.code, f.device);
     if (f.type === "hello") return onHello(c, f);
-    if (!c.tokenHash || !store.isTokenValid(c.tokenHash)) return fail(c, "unpaired", undefined, true);
+    if (!c.authed || (c.tokenHash && !store.isTokenValid(c.tokenHash))) return fail(c, "unpaired", undefined, true);
     if ((READ_COMMANDS as readonly string[]).includes(f.cmd)) return void onRead(c, f);
     if (f.cmd === "device.revoke") return onRevoke(c, f);
     if (f.cmd === "dictation.start") return void onDictationStart(c, f as Extract<TypedCommandFrame, { cmd: "dictation.start" }>);
     if (f.cmd === "dictation.stop") return void onDictationStop(c, f as Extract<TypedCommandFrame, { cmd: "dictation.stop" }>);
     if (f.cmd === "attachment.upload") return beginUpload(c, f as Extract<TypedCommandFrame, { cmd: "attachment.upload" }>);
-    void dispatch(f, sourceOf(c), c.tokenHash ?? undefined).then((ack) => send(c, ack));
+    void dispatch(f, sourceOf(c), c.tokenHash ?? c.tailnet?.node).then((ack) => send(c, ack));
   }
 
-  function onConnection(ws: WebSocket) {
-    const c: Conn = { ws, tokenHash: null, badCodes: 0, upload: null, dictation: null };
+  function onConnection(ws: WebSocket, tailnet: TailnetWho | null = null) {
+    const c: Conn = { ws, tokenHash: null, authed: false, tailnet, badCodes: 0, upload: null, dictation: null };
     conns.add(c);
     ws.on("message", (data: RawData, isBinary: boolean) => {
       const buf = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as Buffer);
@@ -356,7 +392,74 @@ export function createServer(opts: ServerOptions): OasisServer {
     ws.on("error", () => ws.terminate());
   }
 
+  // ---- tailnet listener ----
+  const owners = new WeakMap<IncomingMessage, TailnetWho>();
+  const tailnet = opts.tailnet;
+
+  /** Accept only the owner of this Mac's Tailscale user. Everything else gets 403. */
+  function verifyTailnet(info: { origin: string; req: IncomingMessage }, cb: (ok: boolean, code?: number, msg?: string) => void) {
+    if (info.origin) return cb(false, 403, "Forbidden");
+    const ip = (info.req.socket.remoteAddress ?? "").replace(/^::ffff:/, "");
+    void (async () => {
+      try {
+        const who = await tailnet!.whois(ip);
+        const owner = self?.ownerLogin || (await tailnet!.selfInfo())?.ownerLogin;
+        if (!who || !owner || who.login !== owner) return cb(false, 403, "Forbidden");
+        owners.set(info.req, who);
+        cb(true);
+      } catch {
+        cb(false, 403, "Forbidden");
+      }
+    })();
+  }
+
+  function bindTailnet(host: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      const s = new WebSocketServer({ host, port: opts.tailnetPort ?? loopPort, maxPayload: 16 * 1024 * 1024, verifyClient: verifyTailnet });
+      s.on("connection", (ws: WebSocket, req: IncomingMessage) => onConnection(ws, owners.get(req) ?? null));
+      s.once("error", () => resolve(false));
+      s.once("listening", () => {
+        if (closed) {
+          s.close();
+          return resolve(false);
+        }
+        s.removeAllListeners("error");
+        s.on("error", () => undefined);
+        tailWss = { s, host };
+        resolve(true);
+      });
+    });
+  }
+
+  function unbindTailnet() {
+    const t = tailWss;
+    tailWss = null;
+    if (!t) return;
+    // Connections that came in on the old address are gone with it.
+    for (const c of [...conns]) if (c.tailnet) c.ws.terminate();
+    t.s.close();
+  }
+
+  /** One pass: read the Tailscale state, (re)bind the listener to its IPv4, refresh peers. */
+  async function syncTailnet() {
+    if (!tailnet || tailBusy || closed) return;
+    tailBusy = true;
+    try {
+      self = await tailnet.selfInfo().catch(() => null);
+      const ip = self?.running ? self.ipv4 : null;
+      if (tailWss && tailWss.host !== ip) unbindTailnet();
+      if (ip && !tailWss) await bindTailnet(ip);
+      peers = self?.running ? await tailnet.peers().catch(() => []) : [];
+    } finally {
+      tailBusy = false;
+    }
+  }
+
   return {
+    get tailnetAddress() {
+      const a = tailWss?.s.address() as AddressInfo | null | undefined;
+      return a ? { host: tailWss!.host, port: a.port } : null;
+    },
     listen() {
       return new Promise((resolve, reject) => {
         const s = new WebSocketServer({
@@ -367,28 +470,40 @@ export function createServer(opts: ServerOptions): OasisServer {
           verifyClient: (info: { origin: string }) => !info.origin,
         });
         wss = s;
-        s.on("connection", onConnection);
+        s.on("connection", (ws: WebSocket) => onConnection(ws));
         s.once("error", reject);
         s.once("listening", () => {
+          loopPort = (s.address() as AddressInfo).port;
           unsubs = [
             bus.on("event", (event) => {
-              for (const c of conns) if (c.tokenHash) send(c, { type: "event", event });
+              for (const c of conns) if (c.authed) send(c, { type: "event", event });
             }),
             bus.on("state", (st) => {
-              for (const c of conns) if (c.tokenHash) send(c, { type: "state", ...st });
+              for (const c of conns) if (c.authed) send(c, { type: "state", ...st });
             }),
             bus.on("delta", (d) => {
-              for (const c of conns) if (c.tokenHash) send(c, { type: "delta", session: d.session, turn: d.turn, text: d.text });
+              for (const c of conns) if (c.authed) send(c, { type: "delta", session: d.session, turn: d.turn, text: d.text });
             }),
           ];
-          resolve({ host: "127.0.0.1", port: (s.address() as AddressInfo).port });
+          const done = () => resolve({ host: "127.0.0.1", port: loopPort });
+          if (!tailnet) return done();
+          tailTimer = setInterval(() => void syncTailnet(), opts.tailnetRetryMs ?? 30_000);
+          tailTimer.unref();
+          // A hung `tailscale` must not hold the daemon's start.
+          void Promise.race([syncTailnet(), new Promise((r) => setTimeout(r, 3000))]).finally(done);
         });
       });
     },
     close() {
+      closed = true;
+      if (tailTimer) clearInterval(tailTimer);
+      tailTimer = null;
+      const tw = tailWss;
+      tailWss = null;
       for (const u of unsubs) u();
       unsubs = [];
       for (const c of conns) c.ws.terminate();
+      tw?.s.close();
       return new Promise((resolve) => (wss ? wss.close(() => resolve()) : resolve()));
     },
     register(h) {
@@ -401,7 +516,7 @@ export function createServer(opts: ServerOptions): OasisServer {
       return conns.size;
     },
     get appConnected() {
-      for (const c of conns) if (c.tokenHash && c.ws.readyState === WebSocket.OPEN && sourceOf(c) === "ios") return true;
+      for (const c of conns) if (c.authed && c.ws.readyState === WebSocket.OPEN && sourceOf(c) === "ios") return true;
       return false;
     },
   };

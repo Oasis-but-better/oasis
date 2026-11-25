@@ -40,10 +40,10 @@ struct Markdown: View {
             }
         case .code(let s):
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(s).font(.mono(size - 2)).foregroundStyle(T.ink).padding(12)
+                Text(s).font(.mono(size - 2)).foregroundStyle(T.codeInk).padding(12)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(T.well.opacity(0.7), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(T.codeBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         case .paragraph(let s):
             Text(inline(s)).font(.sans(size)).foregroundStyle(color).lineSpacing(3)
         }
@@ -53,6 +53,8 @@ struct Markdown: View {
         var out = (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
         for run in out.runs where run.inlinePresentationIntent?.contains(.code) == true {
             out[run.range].font = .mono(size - 1)
+            out[run.range].foregroundColor = T.codeInk
+            out[run.range].backgroundColor = T.codeBg
         }
         return out
     }
@@ -124,5 +126,12 @@ enum ChatText {
             out.replaceSubrange(r, with: label(id))
         }
         return out
+    }
+}
+
+extension String {
+    /// The text without a leading list marker ("- ", "* ", "• ", "1. ", "2) "): for rows the app already bullets or numbers.
+    var withoutListMarker: String {
+        replacingOccurrences(of: "^\\s*(?:[-*•]|\\d+[.)])\\s+", with: "", options: .regularExpression)
     }
 }

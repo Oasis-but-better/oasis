@@ -27,6 +27,9 @@ enum T {
     /// Switch fill: marine in both modes; butter glares as a large dark-mode fill.
     static let toggle = dyn(0x1565C0, 0x1565C0)
     static let accentSoft = dyn(0x1565C0, 0xFFF09E, alpha: 0.12)
+    /// Code and other mono text: a cool blue ink on a faint blue chip, apart from the warm prose.
+    static let codeInk = dyn(0x1F5A9E, 0xA9C8EE)
+    static let codeBg = dyn(0x1565C0, 0x7FA8DC, alpha: 0.10)
     static let butter = dyn(0xFFF09E, 0x4A4220)
     static let success = dyn(0x2E7D32, 0x8FD19E)
     static let warning = dyn(0xB26A00, 0xF0B35A)

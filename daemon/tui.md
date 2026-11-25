@@ -17,7 +17,7 @@ Steps, in order. Each can be re-entered later from Settings.
    - Compaction limit in tokens. Default 80% of the model's window.
 4. **Other keys.** Groq for dictation. Optional.
 5. **Workers.** Default worker CLI (Antigravity by default) and max workers per Mac (3).
-6. **Pairing and autostart.** Show a pair code for the iPhone; offer the launchd agent.
+6. **Tailscale and autostart.** Check Tailscale runs (offer "Check again"), show this Mac's tailnet name for the iPhone; offer the launchd agent. `oasis pair` stays as a fallback.
 
 ## Home
 

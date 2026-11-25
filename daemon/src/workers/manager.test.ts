@@ -547,6 +547,17 @@ describe("review, handoff, stop", () => {
     expect(task().status.kind).toBe("prReady");
   }
 
+  it("a message after the PR is ready shows the task as running again, then PR ready", async () => {
+    await toPrReady();
+    claude.scripts.push({ effect: edit("a.txt", "redo\n") });
+    m.resume(1, "You did the wrong task: redo it.");
+    expect(task().status.kind).toBe("running");
+    await m.idle();
+    expect(kinds().slice(-3)).toEqual(["prReady", "running", "prReady"]);
+    const markers = log().flatMap((e) => (e.type === "phase" && /^Worker (started|resumed)$/.test(e.summary ?? "") ? [e.summary] : []));
+    expect(markers).toEqual(["Worker started", "Worker resumed"]);
+  });
+
   it("request changes with the same provider resumes it with the note and line comments", async () => {
     await toPrReady();
     claude.scripts.push({ effect: edit("a.txt", "better\n"), events: [toolCall()] });
@@ -651,7 +662,7 @@ describe("worker service through the lead's tools", () => {
     await m.idle();
     expect(task().branch).toBe("task/lead-chosen");
     expect(task().criteria).toEqual([{ text: "a.txt exists", done: false }]);
-    expect(claude.calls[0]?.text).toContain("- a.txt exists");
+    expect(claude.calls[0]?.text).toContain("1. a.txt exists");
     expect(task().status.kind).toBe("prReady");
     expect((await by["oasis.start_worker"]?.run(startArgs, ctx))?.preview).toMatch(/task 1 already works on branch task\/lead-chosen/);
     // Task ids are global: another workspace's plan task 1 gets the next free id.
@@ -660,6 +671,16 @@ describe("worker service through the lead's tools", () => {
     const again = await by["oasis.start_worker"]?.run(startArgs, ctx);
     expect(again?.preview).toMatch(/^Task 2 \(plan task 1\)/);
     expect((await by["oasis.start_worker"]?.run({ ...startArgs, task: 2, repo: "x/none" }, ctx))?.ok).toBe(false);
+  });
+
+  it("oasis.start_worker reads the plan started last, not the highest version across plans", async () => {
+    const { by, ctx } = lead();
+    h.store.upsert("plans", "old@2", { id: "old", workspace: "pebble", version: 2, started: true, started_at: "2026-11-22T10:00:00.000Z", tasks: [{ title: "Old", repo: "you/pebble-api", criteria: ["old criterion"] }] }, "pebble");
+    h.store.upsert("plans", "new@1", { id: "new", workspace: "pebble", version: 1, started: true, started_at: "2026-11-23T10:00:00.000Z", tasks: [{ title: "New", repo: "you/pebble-api", criteria: ["new criterion"] }] }, "pebble");
+    claude.scripts.push({ effect: edit("a.txt") });
+    expect((await by["oasis.start_worker"]?.run(startArgs, ctx))?.ok).toBe(true);
+    await m.idle();
+    expect(task().criteria).toEqual([{ text: "new criterion", done: false }]);
   });
 
   it("list, read, check, message, evidence and stop answer for the workspace's tasks only", async () => {

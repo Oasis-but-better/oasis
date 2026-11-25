@@ -1,15 +1,14 @@
 import Foundation
 
-enum PairError: LocalizedError {
-    case badHost, badCode, timeout, daemon(String), network(String)
+enum ConnectError: LocalizedError {
+    case badHost, rejected, unreachable(String), daemon(String)
 
     var errorDescription: String? {
         switch self {
-        case .badHost: "That address is not valid. Use the Mac's Tailscale name, like mac-mini.tailnet.ts.net."
-        case .badCode: "That code did not match. Run oasis pair again for a new one."
-        case .timeout: "The Mac did not answer. Check that Tailscale is on for both devices and that oasis start is running."
+        case .badHost: "That name is not valid. Use the Mac's name on your tailnet, like macbook-pro."
+        case .rejected: "This Mac did not accept this iPhone. Check Tailscale is on, signed in to the same account as the Mac, and that oasis is running there."
+        case .unreachable(let name): "Could not reach \(name). Is Tailscale on and is the Mac awake?"
         case .daemon(let m): m
-        case .network(let m): "Could not reach the Mac. \(m)"
         }
     }
 }
@@ -20,7 +19,8 @@ enum PairError: LocalizedError {
 @MainActor
 final class DaemonConnection {
     let machine: PairedMachine
-    private let token: String
+    /// Nil on the tailnet: the daemon accepts this iPhone because its Tailscale account matches the Mac's.
+    private let token: String?
     private let version: String
 
     var cursors: () -> [String: Int] = { [:] }
@@ -41,7 +41,7 @@ final class DaemonConnection {
     /// How long a dropped link counts as `reconnecting` before it counts as `unavailable`.
     static let reconnectWindow: TimeInterval = 30
 
-    init(machine: PairedMachine, token: String, version: String) {
+    init(machine: PairedMachine, token: String?, version: String) {
         self.machine = machine; self.token = token; self.version = version
     }
 
@@ -159,37 +159,44 @@ final class DaemonConnection {
                 }
                 onFrame(frame)
             }
-        } catch {}
+        } catch {
+            // A refused upgrade (HTTP 403) or close code 4401 means the Mac does not accept this iPhone.
+            if (task.response as? HTTPURLResponse)?.statusCode == 403 || task.closeCode.rawValue == 4401 { unpaired = true }
+        }
         return live
     }
 
-    // MARK: Pairing
+    // MARK: Joining
 
-    /// Opens a socket, sends the 6-digit code and waits for the token.
-    static func pair(url: URL, code: String, device: String) async throws -> (token: String, machine: JSON) {
+    /// Opens a socket, sends `hello` without a token and waits for the snapshot. Returns the snapshot frame.
+    static func probe(url: URL, name: String, version: String) async throws -> JSON {
         let task = URLSession.shared.webSocketTask(with: url)
         task.resume()
         defer { task.cancel(with: .normalClosure, reason: nil) }
-        guard let data = ClientFrame.pair(code: code, device: device).data, let text = String(data: data, encoding: .utf8) else { throw PairError.badHost }
-        return try await withThrowingTaskGroup(of: (String, JSON).self) { group in
+        guard let data = ClientFrame.hello(token: nil, version: version, cursors: [:]).data, let text = String(data: data, encoding: .utf8) else { throw ConnectError.badHost }
+        return try await withThrowingTaskGroup(of: JSON.self) { group in
             group.addTask {
-                do { try await task.send(.string(text)) } catch { throw PairError.network(error.localizedDescription) }
+                do { try await task.send(.string(text)) } catch { throw ConnectError.unreachable(name) }
                 while true {
                     let message: URLSessionWebSocketTask.Message
-                    do { message = try await task.receive() } catch { throw PairError.network(error.localizedDescription) }
+                    do { message = try await task.receive() } catch {
+                        if (task.response as? HTTPURLResponse)?.statusCode == 403 || task.closeCode.rawValue == 4401 { throw ConnectError.rejected }
+                        throw ConnectError.unreachable(name)
+                    }
                     guard case .string(let s) = message, let json = JSON.parse(s) else { continue }
                     switch ServerFrame(json) {
-                    case .paired(let token, let machine): return (token, machine)
-                    case .error(let code, let message): throw code == "bad_code" ? PairError.badCode : PairError.daemon(message ?? code)
+                    case .snapshot(let j): return j
+                    case .error(let code, let message): throw code == "unpaired" ? ConnectError.rejected : ConnectError.daemon(message ?? code)
                     default: continue
                     }
                 }
             }
             group.addTask {
-                try await Task.sleep(for: .seconds(12))
-                throw PairError.timeout
+                // A cold tailnet path (MagicDNS plus the first WireGuard handshake, often via a relay) can take several seconds.
+                try await Task.sleep(for: .seconds(20))
+                throw ConnectError.unreachable(name)
             }
-            guard let first = try await group.next() else { throw PairError.timeout }
+            guard let first = try await group.next() else { throw ConnectError.unreachable(name) }
             group.cancelAll()
             return first
         }

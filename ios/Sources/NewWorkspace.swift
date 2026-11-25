@@ -16,10 +16,13 @@ struct NewWorkspaceSheet: View {
     @State private var privateRepo = true
     @State private var agent: LeadModel = .deepseekFlash
     @State private var workers: Provider = .claude
-    @State private var machine = AppStore.home
+    @State private var chosenMachine: String?
     @State private var choosingRoot = false
     @State private var step = -1
     @State private var failed: String?
+
+    /// The machine the workspace lands on: the one picked, else the first.
+    private var machine: String { get { chosenMachine ?? store.primaryMachineName } nonmutating set { chosenMachine = newValue } }
 
     let repos = [("you/fulcrum-ios", "Swift · 2 weeks ago"), ("you/fulcrum", "Python · 3 days ago"),
                  ("you/pebble", "Swift · yesterday"), ("old-org/archive", "No access · shows an error")]
@@ -77,8 +80,8 @@ struct NewWorkspaceSheet: View {
             Card {
                 if store.machines.count > 1 {
                     Menu {
-                        Picker("Machine", selection: $machine) {
-                            ForEach(store.machines) { m in Text(m.id).tag(m.id) }
+                        Picker("Machine", selection: Binding(get: { machine }, set: { machine = $0 })) {
+                            ForEach(store.machines) { m in Text(m.label).tag(m.id) }
                         }
                         .pickerStyle(.inline)
                     } label: {
@@ -133,7 +136,7 @@ struct NewWorkspaceSheet: View {
                     .buttonStyle(.plain)
                 }
             }
-            Text("Pick one or more. Listed by gh on mac-mini.").font(.sans(13)).foregroundStyle(T.ink3).padding(.horizontal, 4)
+            Text("Pick one or more. Listed by gh on \(machine).").font(.sans(13)).foregroundStyle(T.ink3).padding(.horizontal, 4)
         }
     }
 
@@ -267,6 +270,7 @@ struct NewWorkspaceSheet: View {
 /// Browses folders on the Mac through the daemon and returns the one picked as the Oasis folder.
 /// The stub lists a fixed tree; the daemon lists real directories under the home folder.
 struct FolderPicker: View {
+    @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State var path: String
     var onPick: (String) -> Void
@@ -313,7 +317,7 @@ struct FolderPicker: View {
             .floatingHeader(inSheet: true) {
                 CircleButton(icon: "xmark", label: "Cancel") { dismiss() }
             } center: {
-                HeaderTitle(title: "Oasis folder", subtitle: "mac-mini")
+                HeaderTitle(title: "Oasis folder", subtitle: store.primaryMachineName)
             } trailing: {
                 CircleButton(icon: "check", label: "Use this folder") { onPick(path); dismiss() }
             }

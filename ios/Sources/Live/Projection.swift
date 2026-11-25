@@ -495,6 +495,12 @@ struct WorkerProjector {
     /// Tool call id to (activity index, entry index in that step's group).
     private var calls: [String: (Int, Int)] = [:]
     private var groups: [Int: Group] = [:]
+    /// The newest log line of any kind, and the current line's time (stamped on the steps it adds).
+    private(set) var lastAt: Date?
+    private var now: Date?
+    /// "Worker started" lines seen, and when the latest one was written.
+    private(set) var sessions = 0
+    private(set) var sessionStart: Date?
 
     private struct Group {
         var kind: String
@@ -502,9 +508,12 @@ struct WorkerProjector {
     }
 
     mutating func apply(_ j: JSON) {
+        now = j["ts"]?.string.flatMap(Wire.date)
+        if let now, lastAt.map({ now > $0 }) ?? true { lastAt = now }
         switch j["type"]?.string ?? "" {
         case "phase":
             if let p = Phase(wire: j["phase"]?.string) { phase = p }
+            if j["summary"]?.string == "Worker started" { sessions += 1; sessionStart = now }
             if let next = j["provider"]?.string {
                 if let old = provider, old != next {
                     let name = { (id: String) in Provider(wire: id)?.title ?? id }
@@ -599,7 +608,7 @@ struct WorkerProjector {
     private mutating func flushThought() {
         guard let p = pending else { return }
         pending = nil
-        activity.append(Activity(phase: phase, icon: "brain", title: "Thought process", output: p.text.isEmpty ? nil : p.text))
+        activity.append(Activity(phase: phase, icon: "brain", title: "Thought process", output: p.text.isEmpty ? nil : p.text, at: now))
     }
 
     /// Thinking that has not ended yet: the transcript's live line reads "Thinking".
@@ -639,7 +648,7 @@ struct WorkerProjector {
         return out.isEmpty ? nil : out
     }
 
-    private mutating func add(_ a: Activity) { flushThought(); activity.append(a) }
+    private mutating func add(_ a: Activity) { flushThought(); var a = a; a.at = a.at ?? now; activity.append(a) }
 
     private static func kind(_ k: String?) -> (icon: String, verb: String?) {
         switch k {

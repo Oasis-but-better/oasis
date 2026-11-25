@@ -75,6 +75,9 @@ export const wireName = (logName: string): string => logName.replace(/\./g, "_")
 /** User actions that wake the agent by themselves. Others reach it with the next request. */
 const WAKE_ACTIONS = new Set(["merge_pr", "close_pr"]);
 
+/** Pausing tools the app draws from `workspace.pending_ask`. */
+const CARD_TOOLS = new Set(["oasis.ask_user", "oasis.request_approval", "oasis.propose_memory"]);
+
 const PENDING_BY_TOOL: Record<string, keyof ContextEvent["pending"]> = {
   "oasis.ask_user": "asks",
   "oasis.request_approval": "approvals",
@@ -234,6 +237,7 @@ export class LeadAgent {
       if (!s.startsWith("agent:")) continue;
       const ws = s.slice("agent:".length);
       if (opts.only !== undefined && ws !== opts.only) continue;
+      this.syncPendingAsk(s);
       const evs = this.events(s);
       let start = -1;
       for (let i = evs.length - 1; i >= 0; i--) {
@@ -314,7 +318,21 @@ export class LeadAgent {
     const e = this.d.store.appendEvent(session, body);
     this.d.bus?.emit("event", e);
     this.d.recorder?.event(e);
+    if (body.type === "turn_paused" || body.type === "tool_result") this.syncPendingAsk(session);
     return e;
+  }
+
+  /** Keeps `workspace.pending_ask` on the first open pause, so the app shows the card (or clears it once answered). */
+  private syncPendingAsk(session: SessionId): void {
+    const id = session.slice("agent:".length);
+    const ws = this.d.store.get<Workspace>("workspaces", id);
+    if (!ws) return;
+    // Plans show as their own card; an id the lead reuses for a plan must not bring back an answered question.
+    const next = this.openPauses(this.events(session)).find((p) => CARD_TOOLS.has(p.tool))?.id ?? null;
+    if ((ws.pending_ask ?? null) === next) return;
+    const value = { ...ws, pending_ask: next };
+    this.d.store.upsert("workspaces", id, value, id);
+    this.d.bus?.emit("state", { entity: "workspace", id, value });
   }
 
   private events(session: SessionId): AgentLogEvent[] {
@@ -456,7 +474,10 @@ export class LeadAgent {
   private contextBody(workspace: string, evs: AgentLogEvent[]): ContextBody {
     const s = this.d.store;
     const plans = s.list<Plan>("plans", workspace);
-    const latest = plans.reduce<Plan | undefined>((a, p) => (!a || p.version >= a.version ? p : a), undefined);
+    // The current plan is the one proposed last; versions count within one plan id, never across plans.
+    const lastId = [...evs].reverse().find((e) => e.type === "tool_call" && e.tool === "oasis.propose_plan" && typeof e.input.id === "string");
+    const current = lastId?.type === "tool_call" ? plans.filter((p) => p.id === lastId.input.id) : [];
+    const latest = (current.length ? current : plans).reduce<Plan | undefined>((a, p) => (!a || p.version >= a.version ? p : a), undefined);
     const pending: ContextEvent["pending"] = { asks: [], approvals: [], memory: [] };
     for (const p of this.openPauses(evs)) {
       const slot = PENDING_BY_TOOL[p.tool];

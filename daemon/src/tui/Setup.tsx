@@ -1,4 +1,4 @@
-// First-run setup: checks, folders, lead agent, other keys, workers, pairing and autostart.
+// First-run setup: checks, folders, lead agent, other keys, workers, Tailscale and autostart.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { Box, Text } from "ink";
@@ -6,15 +6,15 @@ import { useEffect, useState } from "react";
 import { blockingFailures, runChecks, type CheckResult } from "../cli/checks.ts";
 import { daemonRunning, stopDaemon } from "../cli/daemonctl.ts";
 import { autostartOn } from "../cli/launchd.ts";
+import { tailnetStep, type TailnetStepResult } from "../cli/tailnetStep.ts";
 import { formatCheck } from "../cli/onboarding.ts";
 import type { CommandArgs, WorkerProvider } from "../contract/index.ts";
 import { LeadSetup } from "./LeadSetup.tsx";
 import { saveKey } from "./leadChoice.ts";
-import { mintCode } from "./localPair.ts";
 import { useDaemon, useServices } from "./services.ts";
 import { Hint, Note, Pick, TextField, Title } from "./ui.tsx";
 
-const STEPS = ["Checks", "Folders", "Lead agent", "Other keys", "Workers", "Pairing and autostart"];
+const STEPS = ["Checks", "Folders", "Lead agent", "Other keys", "Workers", "Tailscale and autostart"];
 
 const WORKERS: { id: WorkerProvider; label: string }[] = [
   { id: "antigravity", label: "Antigravity (default)" },
@@ -166,23 +166,27 @@ function Workers({ onNext, onBack }: { onNext: () => void; onBack: () => void })
 
 function Finish({ onDone, onBack }: { onDone: () => void; onBack: () => void }) {
   const { ctx } = useServices();
-  const [code, setCode] = useState<string>();
+  const [tail, setTail] = useState<TailnetStepResult>();
+  const [run, setRun] = useState(0);
   const [auto, setAuto] = useState<string>();
-  useEffect(() => setCode(mintCode(ctx)), [ctx]);
+  useEffect(() => {
+    setTail(undefined);
+    void tailnetStep(ctx.runner).then(setTail);
+  }, [ctx, run]);
   const finish = () => {
     writeFileSync(ctx.paths.setupFile, JSON.stringify({ completedAt: ctx.clock.now().toISOString(), version: ctx.version }, null, 2) + "\n");
     onDone();
   };
   return (
     <Box flexDirection="column">
-      <Text>Pairing code for the iPhone: <Text bold color="cyan">{code ?? "…"}</Text></Text>
-      <Text dimColor>Valid 5 minutes, one use. Type it in the Oasis app. Later: Settings, Devices.</Text>
+      {!tail ? <Text dimColor>checking Tailscale…</Text> : tail.lines.map((l, i) => <Text key={i} color={tail.ok ? undefined : "yellow"}>{l}</Text>)}
       <Box marginTop={1} flexDirection="column">
         <Pick
-          items={["Start Oasis at login (autostart)", "Skip autostart", "Back"]}
+          items={[...(tail && !tail.ok ? ["Check again"] : []), "Start Oasis at login (autostart)", "Skip autostart", "Back"]}
           render={(t) => <Text>{t}</Text>}
           onSelect={async (t) => {
             if (t === "Back") return onBack();
+            if (t === "Check again") return setRun((n) => n + 1);
             if (t.startsWith("Skip")) return finish();
             if (daemonRunning(ctx)) await stopDaemon(ctx);
             const r = await autostartOn(ctx);

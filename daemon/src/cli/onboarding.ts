@@ -1,5 +1,5 @@
 // `oasis setup`: short terminal onboarding on a Mac that is not set up yet.
-// Checks tools, stores provider keys in the Keychain, makes the folders, offers pairing and autostart.
+// Checks tools, stores provider keys in the Keychain, makes the folders, explains the Tailscale link to the iPhone, offers autostart.
 // Keys are read without echo, written through `security -i`, and never printed.
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import type { CliContext } from "./context.ts";
 import { daemonRunning, startDaemon, stopDaemon } from "./daemonctl.ts";
 import { hasKey, PROVIDER_KEYS, setKey } from "./keychain.ts";
 import { autostartOn } from "./launchd.ts";
-import { pairCode } from "./pair.ts";
+import { tailnetStep } from "./tailnetStep.ts";
 
 export const BANNER = String.raw`
    ___   _   ___ ___ ___
@@ -79,9 +79,16 @@ export async function runOnboarding(ctx: CliContext): Promise<boolean> {
   }
 
   io.say();
-  io.say("5/5  Pair the iPhone");
-  if (await io.confirm("     Show a pairing code now?", true)) pairCode(ctx);
-  else io.say("     Later: oasis pair");
+  io.say("5/5  Tailscale (the link to the iPhone)");
+  for (;;) {
+    const t = await tailnetStep(runner);
+    for (const l of t.lines) io.say(`     ${l}`);
+    if (t.ok) break;
+    if (!(await io.confirm("     Check again?", true))) {
+      io.say("     Later: run oasis setup again.");
+      break;
+    }
+  }
 
   writeFileSync(paths.setupFile, JSON.stringify({ completedAt: ctx.clock.now().toISOString(), version: ctx.version }, null, 2) + "\n");
   io.say();

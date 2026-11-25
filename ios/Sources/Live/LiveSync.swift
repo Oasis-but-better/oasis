@@ -2,7 +2,7 @@ import Foundation
 import Network
 import SwiftUI
 
-/// The real store behind the views: one connection per paired Mac, a reducer from snapshot, state
+/// The real store behind the views: one connection per Mac, a reducer from snapshot, state
 /// and event frames into `AppStore`'s model types, the disk cache and the outbox.
 ///
 /// `AppStore` stays the object the views read. In live mode it holds no scripted data: this class
@@ -57,7 +57,7 @@ final class LiveSync {
     init(store: AppStore) {
         self.store = store
         if let data = defaults.data(forKey: Self.machinesKey), let list = try? JSONDecoder().decode([PairedMachine].self, from: data) {
-            machines = list.filter { Keychain.token(for: $0.id) != nil }
+            machines = list
         }
         outbox = cache.loadOutbox().filter { c in machines.contains { $0.id == c.machine } }
     }
@@ -90,15 +90,14 @@ final class LiveSync {
     }
 
     private func connect(_ m: PairedMachine) {
-        guard let token = Keychain.token(for: m.id) else { return }
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1"
-        let c = DaemonConnection(machine: m, token: token, version: version)
+        // A token from an earlier code pairing still goes along; on the tailnet there is none.
+        let c = DaemonConnection(machine: m, token: Keychain.token(for: m.id), version: Self.appVersion)
         c.cursors = { [weak self] in self?.states[m.id]?.cursors ?? [:] }
         c.onFrame = { [weak self] f in self?.receive(f, from: m.id) }
         c.onLink = { [weak self] l in self?.linkChanged(l, m.id) }
         c.onUnpaired = { [weak self] in
             self?.links[m.id] = .unavailable
-            self?.store.flash("\(m.id) no longer accepts this iPhone. Pair it again.")
+            self?.store.flash("\(m.id) did not accept this iPhone. Check Tailscale is on and signed in to the same account as the Mac.")
             self?.publish()
         }
         conns[m.id] = c
@@ -121,34 +120,73 @@ final class LiveSync {
         publish()
     }
 
-    // MARK: Pairing
+    // MARK: Joining
 
-    /// Pairs with the daemon at `host` using the 6-digit code from `oasis pair`.
-    func pair(host: String, code: String) async throws -> PairedMachine {
-        var probe = PairedMachine(id: "", model: "", version: "", host: host, pairedAt: .now)
-        guard let url = probe.url, url.host != nil else { throw PairError.badHost }
-        let device = UIDevice.current.model
-        let reply = try await DaemonConnection.pair(url: url, code: code, device: device)
-        guard !reply.token.isEmpty, let id = reply.machine["id"]?.string, !id.isEmpty else {
-            throw PairError.daemon("The Mac sent an unexpected reply. Update Oasis on the Mac and try again.")
+    private static var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1" }
+    private static let forgottenKey = "oasis.forgottenHosts"
+    /// Peers tried lately, by host, so a snapshot does not retry a Mac that just failed.
+    private var peerTried: [String: Date] = [:]
+
+    /// Connects to the Mac named `input` on the tailnet: no code, no token. Success is a snapshot.
+    @discardableResult
+    func connect(name input: String) async throws -> PairedMachine {
+        let host = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let m = try await join(host: host, name: host)
+        var gone = Set(defaults.stringArray(forKey: Self.forgottenKey) ?? [])
+        gone.remove(m.id); gone.remove(host.lowercased())
+        defaults.set(Array(gone), forKey: Self.forgottenKey)
+        return m
+    }
+
+    /// Opens a tokenless socket to `host` and, on a snapshot, adds the machine. A known machine id is not added twice.
+    private func join(host: String, name: String) async throws -> PairedMachine {
+        guard let url = PairedMachine.url(for: host), url.host != nil else { throw ConnectError.badHost }
+        let snap: JSON
+        do { snap = try await DaemonConnection.probe(url: url, name: name, version: Self.appVersion) }
+        catch ConnectError.unreachable {
+            // The first try often only wakes the tailnet path; the second finds it warm.
+            snap = try await DaemonConnection.probe(url: url, name: name, version: Self.appVersion)
         }
-        probe = PairedMachine(id: id, model: reply.machine["model"]?.string ?? "Mac", version: reply.machine["version"]?.string ?? "",
-                              host: host.trimmingCharacters(in: .whitespacesAndNewlines), pairedAt: .now)
-        guard Keychain.setToken(reply.token, for: id) else { throw PairError.daemon("This iPhone could not save the pairing token.") }
-        conns[id]?.stop(); conns[id] = nil
-        machines.removeAll { $0.id == id }
-        machines.append(probe)
+        guard let id = snap["machine"]?["id"]?.string, !id.isEmpty else {
+            throw ConnectError.daemon("The Mac sent an unexpected reply. Update Oasis on the Mac and try again.")
+        }
+        if let known = machines.first(where: { $0.id == id }) { return known }
+        let info = snap["machine"]
+        let m = PairedMachine(id: id, model: info?["model"]?.string ?? "Mac", version: info?["version"]?.string ?? "", host: host, pairedAt: .now, name: info?["name"]?.string)
+        machines.append(m)
         saveMachines()
         loadCache(id)
-        connect(probe)
+        connect(m)
         publish()
-        return probe
+        return m
+    }
+
+    /// Joins every peer in a snapshot that is not a known machine yet, quietly. The user typed one Mac; the rest follow.
+    private func joinPeers(_ peers: JSON?, from m: String) {
+        let gone = Set(defaults.stringArray(forKey: Self.forgottenKey) ?? [])
+        for p in peers?.array ?? [] {
+            guard let host = p["host"]?.string?.lowercased(), !host.isEmpty else { continue }
+            let names = Set([host, p["dns"]?.string?.lowercased()].compactMap { $0 })
+            if names.contains(where: { gone.contains($0) }) { continue }
+            if machines.contains(where: { k in names.contains(k.id) || names.contains(Self.bareHost(k.host)) }) { continue }
+            if let t = peerTried[host], Date.now.timeIntervalSince(t) < 120 { continue }
+            peerTried[host] = .now
+            Task { [weak self] in _ = try? await self?.join(host: host, name: host) }
+        }
+    }
+
+    private static func bareHost(_ host: String) -> String {
+        (PairedMachine.url(for: host)?.host ?? host).lowercased()
     }
 
     /// Forgets one machine here: its token, cache, queued commands and workspaces leave the phone.
-    /// Tells the Mac to drop this iPhone's token (when reachable), then drops local data.
+    /// A machine that issued a token is told to drop it (when reachable). A tailnet machine is only forgotten here.
     func revoke(_ id: String) {
-        if links[id] == .live, let conn = conns[id] {
+        var gone = Set(defaults.stringArray(forKey: Self.forgottenKey) ?? [])
+        gone.insert(id)
+        if let h = machines.first(where: { $0.id == id })?.host { gone.insert(Self.bareHost(h)) }
+        defaults.set(Array(gone), forKey: Self.forgottenKey)
+        if Keychain.token(for: id) != nil, links[id] == .live, let conn = conns[id] {
             let frame = OutCommand(machine: id, cmd: "device.revoke", args: .obj(["device": .string(UIDevice.current.model)])).frame
             Task { _ = await conn.send(frame); unpair(id) }
         } else {
@@ -172,6 +210,7 @@ final class LiveSync {
 
     func unpairAll() {
         for m in machines.map(\.id) { unpair(m) }
+        defaults.removeObject(forKey: Self.forgottenKey)
         cache.removeAll()
     }
 
@@ -231,8 +270,13 @@ final class LiveSync {
         switch frame {
         case .snapshot(let j):
             s.machine = j["machine"] ?? .null
+            joinPeers(j["peers"], from: m)
             if let model = s.machine["model"]?.string, !model.isEmpty, let i = machines.firstIndex(where: { $0.id == m }), machines[i].model != model {
                 machines[i].model = model
+                saveMachines()
+            }
+            if let name = s.machine["name"]?.string, !name.isEmpty, let i = machines.firstIndex(where: { $0.id == m }), machines[i].name != name {
+                machines[i].name = name
                 saveMachines()
             }
             s.entities["workspace"] = Self.index(j["workspaces"]) { $0["id"]?.string }
@@ -681,7 +725,12 @@ final class LiveSync {
                 let live = workers[pm.id]?[id]?.activity ?? []
                 let full = transcripts[pm.id]?[id]?.activity ?? []
                 if var t = Mapper.task(j, activity: full.count > live.count ? full : live) {
-                    t.thinking = workers[pm.id]?[id]?.thinking ?? false
+                    let w = workers[pm.id]?[id], r = transcripts[pm.id]?[id]
+                    t.thinking = w?.thinking ?? false
+                    t.lastActive = [w?.lastAt, r?.lastAt].compactMap { $0 }.max()
+                    let fuller = (r?.sessions ?? 0) >= (w?.sessions ?? 0) ? r : w
+                    t.sessions = fuller?.sessions ?? 0
+                    t.sessionStart = [w?.sessionStart, r?.sessionStart].compactMap { $0 }.max()
                     tasks.append(t)
                 }
             }
@@ -771,7 +820,7 @@ final class LiveSync {
     private static func machineRow(_ m: PairedMachine) -> Machine {
         let icon = m.model.localizedCaseInsensitiveContains("book") ? "sf.laptopcomputer"
             : m.model.localizedCaseInsensitiveContains("studio") ? "sf.macstudio" : "sf.macmini"
-        return Machine(id: m.id, model: m.model, icon: icon, address: m.host, paired: "Paired \(m.pairedAt.formatted(.dateTime.month(.abbreviated).day()))", version: m.version)
+        return Machine(id: m.id, model: m.model, icon: icon, address: m.host, paired: "Connected \(m.pairedAt.formatted(.dateTime.month(.abbreviated).day()))", version: m.version, name: m.name ?? "")
     }
 
     private func applySettings(_ s: [String: JSON]) {

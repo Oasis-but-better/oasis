@@ -13,10 +13,13 @@ struct Machine: Identifiable, Hashable {
     let address: String
     let paired: String
     let version: String
+    /// The Mac's display name from its snapshot ("MacBook Pro"). Empty until one arrives.
+    var name: String = ""
+    var label: String { name.isEmpty ? id : name }
 }
 
 extension AppStore {
-    static let home = "mac-mini"
+    nonisolated static let home = "mac-mini"
 
     /// The link to one machine. The iPhone being offline takes every machine down with it.
     func link(of machine: String) -> LinkState {
@@ -25,7 +28,13 @@ extension AppStore {
         return otherLinks[machine] ?? .unavailable
     }
 
-    func machine(of ws: String) -> String { workspace(ws)?.machine ?? Self.home }
+    /// The first machine: its name, or "your Mac" while none is connected. Live mode never shows the demo's mac-mini.
+    var primaryMachineName: String { machines.first?.id ?? "your Mac" }
+
+    /// The machine a workspace lives on, for status lines and banners.
+    func machineName(for workspaceID: String) -> String { workspace(workspaceID)?.machine ?? primaryMachineName }
+
+    func machine(of ws: String) -> String { machineName(for: ws) }
 
     /// A machine's detail line in Profile.
     func detail(of m: Machine) -> String {
@@ -52,19 +61,19 @@ extension AppStore {
             .filter { d in !machines.contains { $0.id == d.id } }
     }
 
-    /// Pairs after you confirm the code the Mac shows. The new machine's workspaces sync in.
+    /// Connects a Mac found on the tailnet. Its workspaces sync in.
     func pair(_ m: Machine) {
-        withAnimation(.snappy) { machines.append(Machine(id: m.id, model: m.model, icon: m.icon, address: m.address, paired: "Paired today", version: m.version)) }
+        withAnimation(.snappy) { machines.append(Machine(id: m.id, model: m.model, icon: m.icon, address: m.address, paired: "Connected today", version: m.version)) }
         otherLinks[m.id] = .live
-        flash("Paired with \(m.id)")
+        flash("Connected to \(m.id)")
     }
 
     /// Forgets a machine on this iPhone: its token, cache and workspaces leave the phone. Nothing on the machine changes.
     func revoke(_ id: String) {
         if mode == .live {
             live?.revoke(id)
-            if live?.machines.allSatisfy({ $0.id == id }) == true { enterDemo(); withAnimation(.snappy) { onboarded = false } }
-            flash("\(id) removed from this iPhone")
+            if live?.machines.allSatisfy({ $0.id == id }) == true { leaveLive(); withAnimation(.snappy) { onboarded = false } }
+            flash("\(id) forgotten")
             return
         }
         guard id != Self.home else { return }
@@ -84,59 +93,41 @@ extension AppStore {
 
 extension EnvironmentValues {
     /// The machine the current screen's workspace lives on; controls that need it check its link.
-    @Entry var machine: String = AppStore.home
+    @Entry var machine: String = "your Mac"
 }
 
-// MARK: - Pairing
+// MARK: - Connecting
 
-/// Daemons found on the tailnet. Pairing shows a code on the Mac; you confirm it matches here.
+/// Macs of the same Tailscale account that run Oasis. The tailnet is the login, so one tap connects.
 struct PairMachineSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @State private var confirming: Machine?
 
     var body: some View {
         NavigationStack {
             Page {
-                if let m = confirming {
-                    Card(padding: 20) {
-                        VStack(spacing: 12) {
-                            Icon(m.icon, size: 34)
-                            Text("Does \(m.id) show this code?").font(.sans(17, .semibold)).foregroundStyle(T.ink)
-                            Text("482 913").font(.mono(30, .medium)).foregroundStyle(T.ink)
-                            Text("Run oasis pair on the Mac if it shows nothing.").font(.sans(14)).foregroundStyle(T.ink2)
-                        }
-                        .frame(maxWidth: .infinity)
+                SectionLabel(text: "On your tailnet")
+                Card {
+                    if store.discoveredMachines.isEmpty {
+                        Text("No other Mac runs Oasis. Install it there and run oasis.").font(.sans(15)).foregroundStyle(T.ink2).padding(16)
                     }
-                    VStack(spacing: 10) {
-                        Button("The codes match") { store.pair(m); dismiss() }.buttonStyle(.oasis(.primary))
-                        Button("Cancel") { withAnimation(.snappy) { confirming = nil } }.buttonStyle(.oasis(.quiet))
-                    }
-                    .environment(\.fullWidthButtons, true)
-                } else {
-                    SectionLabel(text: "On your tailnet")
-                    Card {
-                        if store.discoveredMachines.isEmpty {
-                            Text("No other Mac runs the Oasis daemon. Install it, then run oasis pair.").font(.sans(15)).foregroundStyle(T.ink2).padding(16)
-                        }
-                        ForEach(Array(store.discoveredMachines.enumerated()), id: \.element.id) { i, m in
-                            if i > 0 { Hairline() }
-                            Row(icon: m.icon, title: m.id, detail: "\(m.model) · Oasis \(m.version) · \(m.address)") {
-                                Button("Pair") { withAnimation(.snappy) { confirming = m } }.buttonStyle(.oasis(.primary, compact: true))
-                            }
+                    ForEach(Array(store.discoveredMachines.enumerated()), id: \.element.id) { i, m in
+                        if i > 0 { Hairline() }
+                        Row(icon: m.icon, title: m.label, detail: "\(m.model) · Oasis \(m.version) · \(m.address)") {
+                            Button("Connect") { store.pair(m); dismiss() }.buttonStyle(.oasis(.primary, compact: true))
                         }
                     }
-                    Text("Oasis looks for daemons on the Tailscale account this iPhone signs in to. Nothing is exposed to the internet.").font(.sans(13)).foregroundStyle(T.ink3).padding(.horizontal, 4)
                 }
+                Text("Oasis finds Macs on the Tailscale account this iPhone uses. Nothing is exposed to the internet.").font(.sans(13)).foregroundStyle(T.ink3).padding(.horizontal, 4)
             }
-            .floatingHeader(inSheet: true) { CircleButton(icon: "xmark", label: "Cancel") { dismiss() } } center: { HeaderTitle(title: "Pair a machine") } trailing: { HeaderSpacer() }
+            .floatingHeader(inSheet: true) { CircleButton(icon: "xmark", label: "Cancel") { dismiss() } } center: { HeaderTitle(title: "Connect a Mac") } trailing: { HeaderSpacer() }
         }
         .presentationDetents([.medium, .large])
         .presentationBackground(T.canvas)
     }
 }
 
-/// Every paired machine with its link, plus pairing and revoking. mac-mini, the first machine, opens its settings.
+/// Every machine with its link, plus connecting and forgetting. The first machine opens its settings.
 struct MachinesCard: View {
     @Environment(AppStore.self) private var store
     @Environment(\.push) private var push
@@ -146,19 +137,19 @@ struct MachinesCard: View {
     var body: some View {
         Card {
             ForEach(store.machines) { m in
-                if m.id == AppStore.home {
+                if m.id == store.primaryMachineName {
                     Button { push(.settings(.mac)) } label: {
-                        Row(icon: m.icon, title: m.id, detail: store.detail(of: m)) {
+                        Row(icon: m.icon, title: m.label, detail: store.detail(of: m)) {
                             HStack(spacing: 10) { StatusDot(color: store.link(of: m.id).color); Chevron() }
                         }
                     }
                     .buttonStyle(.plain)
                 } else {
-                    Row(icon: m.icon, title: m.id, detail: store.detail(of: m)) {
+                    Row(icon: m.icon, title: m.label, detail: store.detail(of: m)) {
                         HStack(spacing: 6) {
                             StatusDot(color: store.link(of: m.id).color)
                             Menu {
-                                Button(role: .destructive) { revoking = m.id } label: { Label { Text("Remove from this iPhone") } icon: { MenuGlyph.image("trash", T.danger) } }
+                                Button(role: .destructive) { revoking = m.id } label: { Label { Text("Forget this Mac") } icon: { MenuGlyph.image("trash", T.danger) } }
                             } label: { Icon("more-horiz", size: 18, color: T.ink3).frame(width: 32, height: 32).contentShape(Rectangle()) }
                             .accessibilityLabel("Actions for \(m.id)")
                         }
@@ -166,16 +157,16 @@ struct MachinesCard: View {
                 }
                 Hairline()
             }
-            Row(icon: "sf.iphone", title: "This iPhone", detail: "iPhone 17 Pro · paired Nov 21") { EmptyView() }
+            Row(icon: "sf.iphone", title: "This iPhone", detail: store.mode == .live ? UIDevice.current.name : "iPhone 17 Pro · paired Nov 21") { EmptyView() }
             Hairline()
             Button { pairing = true } label: {
-                Row(icon: "plus", title: "Pair a machine", detail: "Another Mac with the Oasis daemon", iconColor: T.accent, titleColor: T.accent) { EmptyView() }
+                Row(icon: "plus", title: store.mode == .live ? "Connect another Mac" : "Connect another Mac", detail: store.mode == .live ? "Type its name on your tailnet" : "Another Mac with the Oasis daemon", iconColor: T.accent, titleColor: T.accent) { EmptyView() }
             }
             .buttonStyle(.plain)
         }
         .sheet(isPresented: $pairing) { if store.mode == .live { LivePairSheet() } else { PairMachineSheet() } }
-        .confirmSheet("Remove \(revoking ?? "") from this iPhone?", isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
-                      message: "This iPhone forgets its token and cached workspaces. Workers keep running on the Mac; pair again to see them.",
-                      confirm: "Remove") { if let id = revoking { store.revoke(id) } }
+        .confirmSheet("Forget \(revoking ?? "")?", isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
+                      message: "This iPhone drops its cached workspaces. Workers keep running on the Mac. Connect again to see them.",
+                      confirm: "Forget") { if let id = revoking { store.revoke(id) } }
     }
 }

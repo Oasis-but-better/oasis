@@ -10,6 +10,7 @@ import type { BusTopics, CommandHandler } from "../core/interfaces.ts";
 import { Store } from "../store/index.ts";
 import { createPairCode, issueToken, listDevices, revokeDevice } from "./pairing.ts";
 import { createServer } from "./server.ts";
+import type { Tailnet, TailnetSelf, TailnetWho } from "./tailnet.ts";
 import type { OasisServer, ServerOptions } from "./server.ts";
 
 const machine = { id: "mac-mini", name: "mac-mini", model: "Mac mini", version: "0.1.0" };
@@ -477,5 +478,142 @@ describe("attachment.upload", () => {
     c.bin(new Uint8Array(0));
     await c.waitType("ack");
     expect(readdirSync(join(dir, "attachments")).sort()).toEqual(["tmpcheck", "tmpcheck.json"]);
+  });
+});
+
+describe("tailnet login", () => {
+  const SELF: TailnetSelf = { ipv4: "127.0.0.1", ownerLogin: "me@example.com", hostName: "Mac-mini", dnsName: "mac-mini.tail1.ts.net", shortName: "mac-mini", running: true };
+  const ME: TailnetWho = { login: "me@example.com", node: "iphone-17" };
+  const peer = { name: "MacBook Pro", host: "macbook-pro", dns: "macbook-pro.tail1.ts.net" };
+  let who: TailnetWho | null;
+  let selfNow: TailnetSelf | null;
+  const fake: Tailnet = {
+    selfInfo: async () => selfNow,
+    whois: async () => who,
+    peers: async () => [peer],
+  };
+  beforeEach(() => {
+    who = ME;
+    selfNow = SELF;
+  });
+
+  /** A tailnet-side client: the fake listens on 127.0.0.1 with its own port. */
+  async function startTail(extra: Partial<ServerOptions> = {}) {
+    await start({ tailnet: fake, tailnetPort: 0, tailnetRetryMs: 50, ...extra });
+    return server.tailnetAddress!.port;
+  }
+  const tailConnect = async (tp: number) => new Client(`ws://127.0.0.1:${tp}`).open();
+  const tailHello = async (tp: number) => {
+    const c = await tailConnect(tp);
+    c.send({ type: "hello", app_version: "0.1.0", cursors: {} });
+    return c;
+  };
+  const refused = (tp: number) =>
+    new Promise<string>((res) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${tp}`);
+      ws.on("unexpected-response", (_r, resp) => res(String(resp.statusCode)));
+      ws.on("error", (e) => res(e.message));
+      ws.on("open", () => res("opened"));
+    });
+
+  it("accepts a tokenless hello from the owner; snapshot has host and peers", async () => {
+    const tp = await startTail();
+    const c = await tailHello(tp);
+    await c.waitType("snapshot");
+    const snap = c.ofType("snapshot")[0] as { machine: { id: string; host: string }; peers: unknown[] };
+    expect(snap.machine).toMatchObject({ id: "mac-mini", host: "mac-mini" });
+    expect(snap.peers).toEqual([peer]);
+  });
+
+  it("answers 403 for another login", async () => {
+    const tp = await startTail();
+    who = { login: "other@example.com", node: "their-phone" };
+    expect(await refused(tp)).toBe("403");
+    who = null;
+    expect(await refused(tp)).toBe("403");
+  });
+
+  it("answers 403 to a browser Origin even from the owner", async () => {
+    const tp = await startTail();
+    const err = await new Promise<string>((res) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${tp}`, { origin: "http://evil.example" });
+      ws.on("unexpected-response", (_r, resp) => res(String(resp.statusCode)));
+      ws.on("open", () => res("opened"));
+      ws.on("error", (e) => res(e.message));
+    });
+    expect(err).toBe("403");
+  });
+
+  it("still refuses a tokenless hello on loopback", async () => {
+    await startTail();
+    const c = await connect();
+    c.send({ type: "hello", app_version: "0.1.0", cursors: {} });
+    await c.waitType("error");
+    expect(c.ofType("error")[0]).toMatchObject({ code: "unpaired" });
+    await c.until(() => c.closed, "close");
+  });
+
+  it("gives a tailnet connection events and state, and lets it run commands as ios", async () => {
+    let seen: { source?: string; device?: string } = {};
+    const h: CommandHandler<"task.note", never> = {
+      cmd: "task.note",
+      apply(_tx, _args, _p, ctx) {
+        seen = { source: ctx.source, device: ctx.device };
+        return { noted: true };
+      },
+    };
+    const tp = await startTail({ handlers: [h as never] });
+    const c = await tailHello(tp);
+    await c.waitType("snapshot");
+    expect(server.appConnected).toBe(true);
+    bus.emit("event", store.appendEvent("agent:a", msg("live")));
+    bus.emit("state", { entity: "task", id: "5", value: null });
+    await c.waitType("event");
+    await c.waitType("state");
+    c.send({ type: "command", id: "n1", cmd: "task.note", args: { task: 1, text: "hi" } });
+    await c.waitType("ack");
+    expect(c.ofType("ack")[0]).toEqual({ type: "ack", id: "n1", ok: true, result: { noted: true } });
+    expect(seen).toEqual({ source: "ios", device: "iphone-17" });
+  });
+
+  it("refuses commands before hello", async () => {
+    const tp = await startTail();
+    const c = await tailConnect(tp);
+    c.send({ type: "command", id: "x1", cmd: "task.stop", args: { task: 1 } });
+    await c.waitType("error");
+    expect(c.ofType("error")[0]).toMatchObject({ code: "unpaired" });
+  });
+
+  it("device.revoke on a tailnet connection says to remove the device from the tailnet", async () => {
+    const tp = await startTail();
+    const c = await tailHello(tp);
+    await c.waitType("snapshot");
+    c.send({ type: "command", id: "rv", cmd: "device.revoke", args: { device: "iphone-17" } });
+    await c.waitType("ack");
+    expect(c.ofType("ack")[0]).toEqual({ type: "ack", id: "rv", ok: false, error: "remove the device from your tailnet" });
+  });
+
+  it("a token still works on the tailnet listener", async () => {
+    const tp = await startTail();
+    const c = await tailConnect(tp);
+    c.send({ type: "hello", token: issueToken(store, "iPhone"), app_version: "0.1.0", cursors: {} });
+    await c.waitType("snapshot");
+  });
+
+  it("waits while Tailscale is off, then binds when it comes up", async () => {
+    selfNow = { ...SELF, running: false };
+    await start({ tailnet: fake, tailnetPort: 0, tailnetRetryMs: 30 });
+    expect(server.tailnetAddress).toBeNull();
+    selfNow = SELF;
+    for (let i = 0; i < 100 && !server.tailnetAddress; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(server.tailnetAddress).not.toBeNull();
+  });
+
+  it("snapshot has empty peers and no tailnet when none is configured", async () => {
+    await start();
+    expect(server.tailnetAddress).toBeNull();
+    const c = await hello(issueToken(store, "d"));
+    await c.waitType("snapshot");
+    expect((c.ofType("snapshot")[0] as { peers: unknown[] }).peers).toEqual([]);
   });
 });

@@ -40,7 +40,7 @@ Each stream owns its folder under `daemon/src/`. It touches nothing outside it e
 | Stream | Owns | Builds | Needs at start |
 |---|---|---|---|
 | **A** CLI | `cli/`, `install.sh` | `oasis` command; terminal onboarding (checks Node, `gh`, Tailscale, each CLI's login, Docker; Keychain keys; pairing; autostart); launchd agent writer; two-slot `oasis update`; `oasis logs`, `usage`, `browser`, `pair` | Phase 0 |
-| **B** Server | `server/` | WebSocket at localhost behind `tailscale serve`; `hello`, `snapshot`, replay, live `event` and `state` frames; command routing with id de-duplication; pairing codes and hashed tokens; attachment upload | Phase 0 |
+| **B** Server | `server/` | WebSocket on loopback and the Tailscale IP (the tailnet is the login); `hello`, `snapshot`, replay, live `event` and `state` frames; command routing with id de-duplication; pairing codes and hashed tokens; attachment upload | Phase 0 |
 | **C** Lead loop | `agent/` | Request builder from log and database; pi-agent-core turn loop; pausing tools; `steer` for mid-turn messages; crash recovery; compaction (size, 1-hour idle, by hand); system prompt layers and pushback; usage records, DeepSeek peak and off-peak pricing, balance poller; retries then stop | Phase 0, fake provider |
 | **D** Lead tools | `tools/` | Repo read tools and the read-only `Bash` allowlist; `oasis.*` tools as thin calls into E and F; SearXNG search; Readability fetch; headful Playwright browser with the persistent Chrome profile | Phase 0 |
 | **E** Workers | `workers/` | Worktrees; task state machine; Claude Code, Codex and Antigravity adapters with golden tests from recorded streams; checks and 3 retries; approvals (Allow once runs the command); handoff; plan-limit readers; 3-slot scheduler | Phase 0, fake worker CLI |
@@ -79,7 +79,7 @@ Each belongs to the stream named. None blocks starting.
 | Each CLI's flag or setting for a context limit | E |
 | Codex `rate_limits` on a paid plan (only a free plan has been seen) | E |
 | Google and other sign-ins in the dedicated Chrome for Testing | D |
-| `tailscale serve` carrying WebSockets to the iPhone, with its HTTPS certificate | B |
+| Tailnet listener: `whois` owner check, tokenless `hello`, peers in the snapshot (`server/tailnet.ts`) | B |
 | Headful Chrome from a launchd agent on a Mac Mini with no monitor | D |
 | DeepSeek's thinking and replay fields through pi-ai | C |
 | Real recorded sessions replayed in the app, chat and transcript reworked to match | C, E, H |

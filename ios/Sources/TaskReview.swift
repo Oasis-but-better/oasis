@@ -9,9 +9,9 @@ struct TaskDetailView: View {
     @State private var showMessage = false
     @State private var confirmStop = false
     @State private var note = ""
-    @State private var open: Set<UUID> = []
     /// The model chosen for a retry; nil = the task's current one.
     @State private var retryModel: String?
+    @State private var showAll = false
 
     var body: some View {
         if let t = store.task(id) {
@@ -31,6 +31,8 @@ struct TaskDetailView: View {
                         }
                     }
                 }
+
+                if case .stuck = t.status {} else { WorkerStatusCard(task: t) }
 
                 if case .stuck(let reason) = t.status {
                     VStack(alignment: .leading, spacing: 12) {
@@ -91,7 +93,7 @@ struct TaskDetailView: View {
                             if i > 0 { Hairline() }
                             HStack(spacing: 14) {
                                 Icon(c.done ? "check-circle" : "circle", size: 20, color: c.done ? T.success : T.ink3).frame(width: 22)
-                                Text(c.text).font(.sans(15)).foregroundStyle(c.done ? T.ink : T.ink2)
+                                Text(c.text.withoutListMarker).font(.sans(15)).foregroundStyle(c.done ? T.ink : T.ink2)
                                 Spacer()
                             }
                             .padding(.horizontal, 16).padding(.vertical, 13)
@@ -104,34 +106,23 @@ struct TaskDetailView: View {
 
                 SectionLabel(text: "What the worker did", actionTitle: "Transcript") { push(.transcript(id)) }
                 Card {
+                    let items = WorkItem.fold(t.activity)
+                    let shown = showAll ? items : Array(items.suffix(10))
                     if t.activity.isEmpty { Text("Starting up").font(.sans(15)).foregroundStyle(T.ink2).padding(16) }
-                    ForEach(Array(t.activity.enumerated()), id: \.element.id) { i, a in
-                        if i > 0 { Hairline() }
-                        VStack(alignment: .leading, spacing: 10) {
-                            Button {
-                                guard a.output != nil else { return }
-                                withAnimation(.snappy) { if open.contains(a.id) { open.remove(a.id) } else { open.insert(a.id) } }
-                            } label: {
-                                HStack(spacing: 14) {
-                                    Icon(a.icon, size: 18, color: a.isError ? T.danger : T.ink2).frame(width: 22)
-                                    Text(a.title).font(.sans(15)).foregroundStyle(a.isError ? T.danger : T.ink).multilineTextAlignment(.leading)
-                                    Spacer()
-                                    Text(a.phase.title).font(.mono(11)).foregroundStyle(T.ink3)
-                                    if a.output != nil { Icon("nav-arrow-down", size: 14, color: T.ink3).rotationEffect(.degrees(open.contains(a.id) ? 180 : 0)) }
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            if let out = a.output, open.contains(a.id) { CodeBlock(text: out, isError: a.isError) }
-                        }
-                        .padding(.horizontal, 16).padding(.vertical, 13)
+                    if shown.count < items.count {
+                        Button("Show \(items.count - shown.count) earlier") { withAnimation(.snappy) { showAll = true } }
+                            .font(.sans(14, .semibold)).foregroundStyle(T.accent)
+                            .padding(.horizontal, 16).padding(.top, 13)
                     }
-                    switch t.status {
-                    case .running, .retrying, .changesRequested:
-                        Hairline()
-                        HStack(spacing: 12) { ProgressView().controlSize(.small).frame(width: 22); Text(store.statusText(t)).font(.sans(14)).foregroundStyle(T.accent) }
-                            .padding(.horizontal, 16).padding(.vertical, 13)
-                    default: EmptyView()
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { i, item in
+                        if i > 0 || shown.count < items.count { Hairline() }
+                        Group {
+                            switch item {
+                            case .group(let g): WorkGroupRow(steps: g)
+                            case .single(let a): activityRow(a)
+                            }
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, 11)
                     }
                 }
             }
@@ -166,6 +157,28 @@ struct TaskDetailView: View {
         } else {
             EmptyState(icon: "cpu", title: "Not found", detail: "This task was removed.")
                 .floatingHeader { BackButton() } center: { EmptyView() } trailing: { HeaderSpacer() }
+        }
+    }
+
+    /// One unfolded line: a run marker or phase as a small label, the worker's words as a quote, anything else as a step.
+    @ViewBuilder private func activityRow(_ a: Activity) -> some View {
+        if a.divider {
+            let restart = a.title == "Worker resumed" || a.title == "Worker started"
+            HStack(spacing: 10) {
+                Icon(restart ? "refresh-double" : a.icon, size: 16, color: restart ? T.accent : T.ink3).frame(width: 22)
+                Text(a.title).font(.sans(13, .semibold)).foregroundStyle(restart ? T.accent : T.ink3).textCase(.uppercase).lineLimit(1)
+                Spacer(minLength: 0)
+                if let at = a.at { Text(at.formatted(date: .omitted, time: .shortened)).font(.mono(11)).foregroundStyle(T.ink3) }
+            }
+        } else if a.prose {
+            HStack(alignment: .top, spacing: 10) {
+                Icon("chat-bubble", size: 16, color: T.ink3).frame(width: 22)
+                Text(a.title).font(.sans(15)).foregroundStyle(T.ink).lineLimit(3)
+            }
+        } else if a.icon == "brain" {
+            ThoughtRow(title: a.title, text: a.output)
+        } else {
+            StepRow(icon: a.icon, title: a.title, output: a.output, failed: a.isError)
         }
     }
 

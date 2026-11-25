@@ -129,13 +129,10 @@ enum ServerFrame {
 // MARK: - Frames and commands from the app
 
 enum ClientFrame {
-    static func hello(token: String, version: String, cursors: [String: Int]) -> JSON {
-        .object(["type": .string("hello"), "token": .string(token), "app_version": .string(version),
-                 "cursors": .object(cursors.mapValues { .number(Double($0)) })])
-    }
-
-    static func pair(code: String, device: String) -> JSON {
-        .object(["type": .string("pair"), "code": .string(code), "device": .string(device)])
+    /// `token` is nil on the tailnet: the daemon checks the connection's Tailscale identity instead.
+    static func hello(token: String?, version: String, cursors: [String: Int]) -> JSON {
+        .obj(["type": .string("hello"), "token": JSON.str(token), "app_version": .string(version),
+              "cursors": .object(cursors.mapValues { .number(Double($0)) })])
     }
 }
 

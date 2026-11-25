@@ -40,7 +40,7 @@ No tab bar. The sidebar (top-left button) switches between Home, Inbox, each wor
 ## Jump to a screen
 
 ```sh
-xcrun simctl launch booted dev.oasis.stub -start home        # or inbox, settings, profile, workspace:fulcrum, or an onboarding step: how, mac, find, pair, checks, notify, done
+xcrun simctl launch booted dev.oasis.stub -start home        # or inbox, settings, profile, workspace:fulcrum, or an onboarding step: how, mac, connect, checks, notify, done
 xcrun simctl launch booted dev.oasis.stub -start workspace:btw -push task:7   # also pr:52, settings:lead, workspaceSettings:btw, decisions:cadence
 xcrun simctl launch booted dev.oasis.stub -start home -sidebar 1
 xcrun simctl launch booted dev.oasis.stub -start home -hour 23   # preview the Home greeting for another hour

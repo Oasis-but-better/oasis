@@ -37,11 +37,29 @@ export function daemonRunning(ctx: CliContext): boolean {
   return pid !== null && alive(pid);
 }
 
+/**
+ * The Mac's stable host name, pinned in `machine.json` on first run. `os.hostname()` follows the network
+ * (DHCP can rename it), and the machine id is what the phone keys all of this Mac's data to.
+ */
+export async function machineHost(ctx: CliContext): Promise<string> {
+  const file = join(ctx.paths.root, "machine.json");
+  try {
+    const saved = (JSON.parse(readFileSync(file, "utf8")) as { host?: unknown }).host;
+    if (typeof saved === "string" && saved !== "") return saved;
+  } catch {
+    // first run, or an unreadable file: derive it again
+  }
+  const local = await ctx.runner.run("scutil", ["--get", "LocalHostName"], { timeoutMs: 5_000 }).catch(() => null);
+  const host = (local?.code === 0 ? local.stdout.trim() : "") || (hostname().split(".")[0] ?? "") || "mac";
+  writeFileSync(file, JSON.stringify({ host }, null, 2) + "\n");
+  return host;
+}
+
 /** Foreground daemon: the composition root in `../daemon/`. Resolves after a clean shutdown on SIGTERM or SIGINT. */
 export async function runDaemon(ctx: CliContext): Promise<void> {
   mkdirSync(ctx.paths.root, { recursive: true });
   if (daemonRunning(ctx) && readPid(ctx) !== process.pid) throw new Error(`daemon already running (pid ${readPid(ctx)})`);
-  const host = hostname().split(".")[0] ?? "mac";
+  const host = await machineHost(ctx);
   // The dedicated Chrome that `oasis setup` installs. Without it the browser tools stay off.
   const browserPaths = defaultBrowserPaths(ctx.paths.userHome);
   const browser = existsSync(browserPaths.chromeDir);
@@ -53,7 +71,7 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
   const daemon = await startDaemonProcess({
     dataDir: ctx.paths.data,
     workspacesRoot: ctx.paths.workspaces,
-    machine: { id: host.toLowerCase().replace(/[^a-z0-9-]+/g, "-"), name: host, model: "Mac", version: ctx.version },
+    machine: { id: host.toLowerCase().replace(/[^a-z0-9-]+/g, "-"), name: host, host: host.toLowerCase(), model: "Mac", version: ctx.version },
     port: portOf(ctx),
     keys: keychainKeySource(ctx.runner),
     balanceFetch: globalThis.fetch,
@@ -63,6 +81,8 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
   const { port } = daemon;
   writeFileSync(ctx.paths.pidFile, `${process.pid}\n`);
   ctx.io.say(`${ctx.clock.now().toISOString()} oasis daemon ${ctx.version} listening on 127.0.0.1:${port} (pid ${process.pid})`);
+  const tail = daemon.server.tailnetAddress;
+  ctx.io.say(`${ctx.clock.now().toISOString()} ${tail ? `tailnet: listening on ${tail.host}:${tail.port}` : "tailnet: waiting for Tailscale"}`);
   await new Promise<void>((resolve) => {
     const stop = () => resolve();
     process.once("SIGTERM", stop);

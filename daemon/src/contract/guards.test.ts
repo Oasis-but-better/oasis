@@ -55,6 +55,8 @@ describe("updated agent events", () => {
 describe("frame guards", () => {
   it("parses hello and commands", () => {
     expect(parseClientFrame('{"type":"hello","token":"t","app_version":"0.1.0","cursors":{"agent:cadence":71}}').ok).toBe(true);
+    expect(parseClientFrame('{"type":"hello","app_version":"0.1.0","cursors":{}}').ok).toBe(true);
+    expect(parseClientFrame('{"type":"hello","token":5,"app_version":"0.1.0","cursors":{}}').ok).toBe(false);
     const cmd = parseClientFrame({ type: "command", id: "u1", cmd: "pr.merge", args: { pr: 61, method: "squash" } });
     expect(cmd.ok).toBe(true);
     expect(parseClientFrame({ type: "command", id: "u1", cmd: "pr.merge", args: { pr: "61" } }).ok).toBe(false);

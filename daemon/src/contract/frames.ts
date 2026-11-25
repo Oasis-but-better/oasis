@@ -10,7 +10,8 @@ import type {
 
 export interface HelloFrame {
   type: "hello";
-  token: string;
+  /** Left out on a tailnet connection: the tailnet is the login (docs/protocol.md). */
+  token?: string;
   app_version: string;
   /** Last `seq` the app holds, per session. */
   cursors: Record<string, number>;
@@ -47,6 +48,16 @@ export interface SnapshotFrame {
   lead_catalog?: LeadCatalogProvider[];
   /** Each worker CLI: installed, version, sign-in and plan, as the CLI reports them. */
   worker_clis?: WorkerCliStatus[];
+  /** Other online Macs on the same tailnet that run Oasis. Empty when Tailscale is off. */
+  peers: TailnetPeerInfo[];
+}
+
+export interface TailnetPeerInfo {
+  name: string;
+  /** Short MagicDNS name. */
+  host: string;
+  /** Full MagicDNS name. */
+  dns: string;
 }
 
 export interface EventFrame {

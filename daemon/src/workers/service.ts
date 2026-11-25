@@ -44,7 +44,10 @@ export function createWorkerService(deps: { manager: WorkerManager; store: Store
         const ws = store.get<{ id: string; worker_provider: WorkerProvider; repos: { id: string }[] }>("workspaces", workspace);
         if (!ws) return fail(`unknown workspace: ${workspace}`);
         if (!ws.repos.some((r) => r.id === a.repo)) return fail(`unknown repo: ${a.repo}`);
-        const plan = store.list<Plan>("plans", workspace).filter((p) => p.started).sort((x, y) => y.version - x.version)[0];
+        // The plan the user started last. Versions belong to one plan id: comparing them across plans once handed a
+        // new plan's task the brief of an older plan that had reached v2.
+        const plan = store.list<Plan>("plans", workspace).filter((p) => p.started)
+          .sort((x, y) => (y.started_at ?? "").localeCompare(x.started_at ?? "") || y.version - x.version)[0];
         if (!plan) return fail("no started plan: propose a plan and wait for the user to start it");
         // `a.task` is the task's number in the plan. Task ids are global (one worker session each), so Oasis picks the id.
         const planned = plan.tasks[a.task - 1];
@@ -57,7 +60,7 @@ export function createWorkerService(deps: { manager: WorkerManager; store: Store
         const criteria = planned?.criteria ?? [];
         const brief = [
           a.title,
-          ...(criteria.length ? ["Acceptance criteria:", ...criteria.map((c) => `- ${c}`)] : []),
+          ...(criteria.length ? ["Acceptance criteria:", ...numberCriteria(criteria)] : []),
           ...(planned?.check ? [`Check command: ${planned.check}`] : []),
           ...(planned?.evidence ? [`Evidence for the PR: ${planned.evidence}`] : []),
         ].join("\n");
@@ -159,4 +162,10 @@ export function createWorkerService(deps: { manager: WorkerManager; store: Store
         return done(lines.join("\n"));
       }),
   };
+}
+
+/** The brief's numbered criteria. A plan's own leading numbers ("0. Order of work") are dropped, so the worker ticks
+ *  boxes by the brief's numbers, which are the ones Oasis reads back. */
+export function numberCriteria(criteria: string[]): string[] {
+  return criteria.map((c, i) => `${i + 1}. ${c.replace(/^\s*\d+[.)]\s+/, "")}`);
 }

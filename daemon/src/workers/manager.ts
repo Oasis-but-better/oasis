@@ -19,7 +19,7 @@ import { DEFAULT_MAX_WORKERS, LimitBook, nextReset, pickNext } from "./scheduler
 import type { RunOutcome, WorkerRunAdapter } from "./types.ts";
 import { truncate } from "./util.ts";
 import { branchDiff, branchNumstat, commitAll, createWorktree } from "./worktree.ts";
-import { evidenceEvents, excludePrDir, markPrContentSent, PR_DIR, type PrContent, prContentChanged, readPrContent } from "./prContent.ts";
+import { criteriaTicks, evidenceEvents, excludePrDir, markPrContentSent, PR_DIR, type PrContent, prContentChanged, readPrContent } from "./prContent.ts";
 
 export const MAX_CHECK_FAILURES = 3;
 
@@ -31,6 +31,7 @@ export const WORKER_RULES = [
   "How to work:",
   "- Run every command in the foreground and wait for it to finish. Never end your turn while a command is still running.",
   "- Finish all the acceptance criteria before you stop. Stopping means you are done: Oasis then runs the check, commits anything left, pushes and opens or updates the PR.",
+  `- In ${PR_DIR}/body.md, add a section "## Acceptance criteria" with every criterion as a task list item in the brief's order, by number: "- [x] 3. <criterion> — how you verified it" when it is done and verified, "- [ ] 3. <criterion> — what is missing" when it is not. Oasis marks the criteria from these boxes, so tick only what you checked.`,
   `- Write the PR description to ${PR_DIR}/body.md in the worktree, in Markdown: what changed, why, how you checked it, and the evidence. Save screenshots and recordings in ${PR_DIR}/ and embed each one as ![what it shows](./name.png). Oasis uploads them with the PR. ${PR_DIR}/ is never committed. To change the PR description later, edit that file and stop.`,
   "- Do not push, open or edit PRs yourself (no gh pr create or gh pr edit).",
   "- Stay inside this worktree and the repo. Do not read the home folder, shell history, other projects, or credential and config files outside the repo.",
@@ -153,6 +154,11 @@ export class WorkerManager {
   /** Resolves when no run is in progress. For tests and shutdown. */
   async idle(): Promise<void> {
     while (this.drives.size > 0) await Promise.allSettled([...this.drives]);
+  }
+
+  /** Plan windows read outside a worker run, e.g. from the lead's Claude responses. */
+  noteLimits(limits: PlanLimit[]): void {
+    this.limitBook.put(limits);
   }
 
   async refreshLimits(provider?: WorkerProvider): Promise<PlanLimit[]> {
@@ -459,12 +465,16 @@ export class WorkerManager {
   private async drive(rt: Rt, first?: string): Promise<void> {
     const adapter = (): WorkerRunAdapter => this.deps.adapters[rt.provider];
     let message = first;
+    let fresh = true;
     for (;;) {
       if (!rt.started) await this.begin(rt, message);
       else {
         this.noteRun(rt);
+        // A new run of a session that had stopped (a note, an answer, a lead resume): the app shows it as a restart.
+        if (fresh) this.log(rt.id, { type: "phase", phase: "build", summary: "Worker resumed", provider: rt.provider });
         await adapter().send(rt.id, [message, ...rt.notes.splice(0)].filter(Boolean).join("\n\n"));
       }
+      fresh = false;
       const outcome = await this.consume(rt);
       const next = await this.settle(rt, outcome);
       if (next === null) return;
@@ -510,11 +520,22 @@ export class WorkerManager {
     });
   }
 
+  /** Sets each criterion's `done` from the worker's ticked boxes in body.md (criterion number → ticked). */
+  private markCriteria(tx: Tx, task: number, ticks: Map<number, boolean>): void {
+    if (ticks.size === 0) return;
+    const t = tx.get<Task>("tasks", String(task));
+    if (!t) return;
+    const next: Task = { ...t, criteria: t.criteria.map((c, i) => ({ ...c, done: ticks.get(i + 1) ?? c.done })) };
+    tx.upsert("tasks", String(task), next, t.workspace);
+    this.emitTask(tx, next);
+  }
+
   private noteRun(rt: Rt): void {
     this.deps.store.transaction((tx) => {
       const t = tx.get<Task>("tasks", String(rt.id));
       if (!t) return;
-      const next: Task = { ...t, turn: t.turn + 1, status: t.status.kind === "waiting" ? { kind: "running", phase: "build" } : t.status };
+      // A resumed task works again: a stale "PR ready" or "stuck" would tell the app it is finished.
+      const next: Task = { ...t, turn: t.turn + 1, status: ["waiting", "prReady", "stuck", "stopped"].includes(t.status.kind) ? { kind: "running", phase: "build" } : t.status };
       tx.upsert("tasks", String(rt.id), next, t.workspace);
       this.emitTask(tx, next);
     });
@@ -665,6 +686,7 @@ export class WorkerManager {
           : { type: "pr_opened", pr: id, repo: repo.id, branch: rt.branch as string, files: files.length, check: oasisCheck, touches_ui: touchesUi },
       );
       for (const e of evidence) this.logIn(tx, rt.id, e);
+      if (content) this.markCriteria(tx, rt.id, criteriaTicks(content.body));
       this.statusIn(tx, rt.id, { kind: "prReady", pr: id });
     });
     this.report(rt);
@@ -798,7 +820,7 @@ export class WorkerManager {
 
 function prBody(rt: Rt): string {
   const lines = [rt.summary || `Task ${rt.id}: ${rt.title}`];
-  if (rt.criteria.length > 0) lines.push("", "Acceptance criteria:", ...rt.criteria.map((c) => `- ${c}`));
+  if (rt.criteria.length > 0) lines.push("", "Acceptance criteria:", ...rt.criteria.map((c) => `- [ ] ${c}`));
   lines.push("", `Opened by Oasis from task ${rt.id}.`);
   return lines.join("\n");
 }

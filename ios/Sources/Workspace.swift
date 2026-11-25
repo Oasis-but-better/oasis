@@ -18,6 +18,13 @@ struct WorkspaceView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showUsage = false
 
+    /// What the agent is doing right now, in the header; nil when it is idle.
+    static func leadStatus(_ ws: Workspace) -> String? {
+        if ws.leadBusy { return "Working" }
+        if ws.pendingAsk != nil { return "Waiting for you" }
+        return nil
+    }
+
     var body: some View {
         if let ws = store.workspace(id) {
             // One container: a Group would hand the header, tabs and sheet below to each pane, so they would slide too.
@@ -43,7 +50,8 @@ struct WorkspaceView: View {
             .floatingHeader {
                 MenuButton()
             } center: {
-                HeaderTitle(title: ws.name, subtitle: ws.isMultiRepo ? "\(ws.allRepos.count) repos · \(ws.folder)" : "\(ws.repo) · main")
+                HeaderTitle(title: ws.name, subtitle: Self.leadStatus(ws) ?? (ws.isMultiRepo ? "\(ws.allRepos.count) repos · \(ws.folder)" : "\(ws.repo) · main"),
+                            tint: ws.leadBusy ? T.accent : ws.pendingAsk != nil ? T.warning : nil)
             } trailing: {
                 ContextRingButton(fraction: ws.isNew ? 0.04 : store.leadContextFraction(ws)) { showUsage = true }
                 CircleMenu(icon: "more-horiz", label: "Workspace actions", items: [
@@ -139,7 +147,7 @@ struct LeadChatView: View {
                         }
                     }
                     if ws.leadBusy && !ws.streaming {
-                        HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Thinking").font(.sans(14)).foregroundStyle(T.ink2) }
+                        WorkingLine(text: "Thinking")
                             .id("busy")
                     }
                     Color.clear.frame(height: 4).id("end")
@@ -215,8 +223,11 @@ struct ChatRow: View {
                             ForEach(item.attachments) { AttachmentTile(attachment: $0, side: 88) }
                         }
                     }
+                    // Full screen width: tiles scroll out under the screen edges, never cut inside the chat column.
+                    .contentMargins(.horizontal, 18, for: .scrollContent)
                     .defaultScrollAnchor(.trailing)
-                    .frame(maxWidth: 300)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, -18)
                     .fixedSize(horizontal: false, vertical: true)
                 }
                 if !text.isEmpty {
@@ -353,6 +364,7 @@ struct CompactedRow: View {
     let turns: Int
     let idleMinutes: Int
     let summary: String
+    @Environment(\.machine) private var machine
     @State private var open = false
 
     var body: some View {
@@ -375,7 +387,7 @@ struct CompactedRow: View {
                     }
                     .frame(maxHeight: 240)
                     .scrollBounceBehavior(.basedOnSize)
-                    Text("The full history stays in the session log on mac-mini.").font(.sans(13)).foregroundStyle(T.ink3).padding(.top, 2)
+                    Text("The full history stays in the session log on \(machine).").font(.sans(13)).foregroundStyle(T.ink3).padding(.top, 2)
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)

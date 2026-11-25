@@ -8,7 +8,7 @@ extension AppStore {
     static let pebbleApproval = PendingAsk(id: "peb-a1", questions: [
         AskQuestion(text: "Allow task 31 to run brew install swiftgen?", options: ["Allow once", "Deny"]),
     ], approval: Approval(task: 31, action: "brew install swiftgen",
-                          reason: "Installs software on mac-mini, outside the task's worktree.",
+                          reason: "Installs software on the Mac, outside the task's worktree.",
                           tried: ["brew install swiftgen", "mint install SwiftGen/SwiftGen"]))
 
     /// Runs the blocked action once and lets the worker go on. Auto mode still checks its later calls.

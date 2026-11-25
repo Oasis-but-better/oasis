@@ -1,6 +1,6 @@
 # Session projection
 
-How the session log on mac-mini becomes what the app shows. These rules were written against mock data and will be revised once real sessions are recorded (see [../daemon/build-plan.md](../daemon/build-plan.md), "Expect to rework the chat and transcript"). The example log is [cadence-agent-session.jsonl](cadence-agent-session.jsonl): the live part of the Cadence run-through (14:02 to 14:35), 71 events for about 30 visible chat items.
+How the session log on the Mac becomes what the app shows. These rules were written against mock data and will be revised once real sessions are recorded (see [../daemon/build-plan.md](../daemon/build-plan.md), "Expect to rework the chat and transcript"). The example log is [cadence-agent-session.jsonl](cadence-agent-session.jsonl): the live part of the Cadence run-through (14:02 to 14:35), 71 events for about 30 visible chat items.
 
 ## Two kinds of session
 
@@ -95,11 +95,14 @@ Worker events update the worker card in the chat and fill the task transcript. T
 The transcript shows only what the log holds. It invents no narration and no session id.
 
 - **The brief:** a card with the task title, the criteria and the check, showing the first three lines with "Show all N". Inline `code` renders in mono. The worker's first `message role=user` (the brief with Oasis's worker rules) gets no row of its own.
-- **`phase`:** a divider labelled with the phase ("WRITING CODE"), not a step. Back-to-back phase rows keep only the last.
+- **`phase`:** a divider labelled with the phase ("WRITING CODE"), not a step. Back-to-back phase rows keep only the last, except a run marker.
+- **Run markers:** the daemon logs `phase` with summary "Worker started" when a run begins and "Worker resumed" when a stopped session runs again (a note, an answer, a lead resume). The app shows them in the accent colour with a restart icon and counts them: "Run 3 · resumed 2 times · started 04:45".
 - **Steps:** verb in sans, target in mono. A failed step keeps its colours and carries a "Failed" tag.
 - **Later `message role=user`:** a "Note to the worker" bubble. These come from the lead's `oasis.message_worker` or from you.
 - **`message role=assistant`:** the worker's words, as Markdown prose.
 - **Grouping, as the vendor CLIs do:** back-to-back `bash` calls fold into one "Ran N commands" step. Back-to-back `read` and `search` calls fold into "Explored N files". The step opens to each command with its first output lines, and shows "· N failed" when any failed. A lone call keeps its own title ("Ran git status").
+- **Work groups:** three or more back-to-back thoughts and steps fold into one row, as the Claude app does: "Ran 14 commands · explored 9 files · 6 thoughts", with "· N failed" when any failed. Closed, it names the last step. The live tail stays open. Prose, notes, checks, PR steps, errors and run markers never fold. The task page uses the same groups and shows the last ten items with "Show N earlier".
+- **Worker status:** the task page and transcript show one status card from the task's status and the `ts` of its newest log line of any type (thinking and usage count): "Working" with dots; "No activity for N min" after 3 minutes with no line while running (a long command or a stall); "Queued"; "Waiting for you"; "Not running" with the reason; "Finished". It names the last step and its age.
 - **Paths:** shown relative to the worktree.
 - **Antigravity output:** the "Created At", "Completed At", "Command exited with code 0" and "Command output:" lines are dropped.
 

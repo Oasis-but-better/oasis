@@ -190,10 +190,10 @@ struct ScreenStack: View {
         path.append(p.route)
     }
 
-    /// The machine of the workspace this stack shows; other screens act on mac-mini.
+    /// The machine of the workspace this stack shows; other screens act on the first machine.
     private var machine: String {
         if case .workspace(let id) = screen { return store.machine(of: id) }
-        return AppStore.home
+        return store.primaryMachineName
     }
 }
 
@@ -298,7 +298,7 @@ struct Sidebar: View {
 
     /// One line for the profile row: the single machine's state, or how many machines answer.
     private var machineSummary: String {
-        if store.machines.count == 1 { return "\(AppStore.home) · \(store.link.short)" }
+        if store.machines.count == 1 { return "\(store.primaryMachineName) · \(store.link.short)" }
         let up = store.machines.filter { store.link(of: $0.id) == .live }.count
         return "\(up) of \(store.machines.count) machines online"
     }
@@ -309,7 +309,7 @@ struct Sidebar: View {
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
             StatusDot(color: l.color).scaleEffect(0.8)
             // One Text, so the state wraps under the name instead of squeezing it.
-            Text("\(Text(m.id).font(.sans(13, .semibold)).foregroundStyle(T.ink2))\(Text(l == .live ? "" : " · \(l.short)").foregroundStyle(T.ink3))")
+            Text("\(Text(m.label).font(.sans(13, .semibold)).foregroundStyle(T.ink2))\(Text(l == .live ? "" : " · \(l.short)").foregroundStyle(T.ink3))")
                 .font(.sans(13)).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             Text("\(store.activeWorkspaces.filter { $0.machine == m.id }.count)").font(.mono(12)).foregroundStyle(T.ink3)

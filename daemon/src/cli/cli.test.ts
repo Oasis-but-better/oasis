@@ -12,6 +12,7 @@ import { agyUsageOk, blockingFailures, checkNode, runChecks } from "./checks.ts"
 import type { CliContext, Io } from "./context.ts";
 import { hasKey, setKey } from "./keychain.ts";
 import { autostartOff, autostartOn, plistContent } from "./launchd.ts";
+import { machineHost } from "./daemonctl.ts";
 import { runLogs } from "./logs.ts";
 import { runCli } from "./main.ts";
 import { isSetUp, runOnboarding } from "./onboarding.ts";
@@ -43,7 +44,13 @@ function fakeRunner(handler: Handler): Runner & { calls: Call[] } {
 
 /** A Mac with everything installed and logged in. */
 const healthyMac: Handler = (cmd, args) => {
-  if (cmd === "tailscale") return ok(JSON.stringify({ BackendState: "Running" }));
+  if (cmd === "tailscale") {
+    return ok(JSON.stringify({
+      BackendState: "Running",
+      Self: { UserID: 1, HostName: "Mac-mini", DNSName: "mac-mini.tail1.ts.net.", TailscaleIPs: ["100.1.1.1"] },
+      User: { "1": { LoginName: "me@example.com" } },
+    }));
+  }
   if (cmd === "security" && args[0] === "find-generic-password") return bad("not found", 44);
   return undefined;
 };
@@ -202,7 +209,7 @@ describe("keychain", () => {
 describe("onboarding", () => {
   it("runs end to end, never prints a key, writes folders, plist and setup marker", async () => {
     const runner = fakeRunner(keychainMac());
-    const io = scriptedIo({ secrets: ["sk-test-SECRET-123", ""], confirms: [true, true] });
+    const io = scriptedIo({ secrets: ["sk-test-SECRET-123", ""], confirms: [true] });
     const ctx = makeCtx(runner, io);
     expect(isSetUp(ctx)).toBe(false);
     expect(await runOnboarding(ctx)).toBe(true);
@@ -211,12 +218,23 @@ describe("onboarding", () => {
     expect(existsSync(ctx.paths.plist)).toBe(true);
     const joined = io.out.join("\n");
     expect(joined).not.toContain("SECRET");
-    expect(joined).toMatch(/Pairing code: \d{6}/);
+    expect(joined).toContain("This Mac on your tailnet: mac-mini.");
+    expect(joined).not.toContain("Pairing code");
     expect(joined).toContain("deepseek: saved to Keychain");
     expect(joined).toContain("groq: skipped");
     const keychainWrite = runner.calls.find((c) => c.cmd === "security" && c.args[0] === "-i");
     expect(keychainWrite?.input).toContain("sk-test-SECRET-123");
     expect(runner.calls.some((c) => c.cmd === "launchctl" && c.args[0] === "bootstrap")).toBe(true);
+  });
+
+  it("asks to check again while Tailscale is not running", async () => {
+    const off: Handler = (cmd, args, opts) => (cmd === "tailscale" ? ok(JSON.stringify({ BackendState: "NeedsLogin" })) : healthyMac(cmd, args, opts));
+    const io = scriptedIo({ secrets: ["", ""], confirms: [true, true, false] });
+    const ctx = makeCtx(fakeRunner(off), io, { spawnDetached: () => 1 });
+    expect(await runOnboarding(ctx)).toBe(true);
+    const joined = io.out.join("\n");
+    expect(joined).toContain("Open Tailscale and sign in");
+    expect(joined).not.toContain("Pairing code");
   });
 
   it("stops before touching anything when a required tool is missing", async () => {
@@ -525,5 +543,17 @@ describe("runCli", () => {
     const ctx = makeCtx(runner);
     expect(await runCli(["stop"], ctx)).toBe(0);
     expect(runner.calls).toHaveLength(0);
+  });
+});
+
+describe("machine host", () => {
+  it("pins the LocalHostName on first run and keeps it after the network renames the Mac", async () => {
+    let name = "MacBook-Pro-1792";
+    const runner = fakeRunner((cmd) => (cmd === "scutil" ? ok(`${name}\n`) : undefined));
+    const ctx = makeCtx(runner);
+    mkdirSync(ctx.paths.root, { recursive: true });
+    expect(await machineHost(ctx)).toBe("MacBook-Pro-1792");
+    name = "MacBookPro";
+    expect(await machineHost(ctx)).toBe("MacBook-Pro-1792");
   });
 });

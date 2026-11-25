@@ -174,8 +174,13 @@ struct BackButton: View {
 struct MenuButton: View {
     @Environment(Nav.self) private var nav
     var body: some View {
-        CircleButton(icon: "menu", label: "Open sidebar") {
-            withAnimation(.snappy(duration: 0.28)) { nav.sidebarOpen = true }
+        if nav.screen == .home {
+            CircleButton(icon: "menu", label: "Open sidebar") {
+                withAnimation(.snappy(duration: 0.28)) { nav.sidebarOpen = true }
+            }
+        } else {
+            // Every other screen sits under Home: the chevron leads back there, where the sidebar opens.
+            CircleButton(icon: "nav-arrow-left", label: "Home") { nav.show(.home) }
         }
     }
 }
@@ -187,13 +192,70 @@ struct HeaderSpacer: View {
 struct HeaderTitle: View {
     let title: String
     var subtitle: String? = nil
+    /// A status subtitle ("Working", "Waiting for you"): a dot and the subtitle in this color.
+    var tint: Color? = nil
     var body: some View {
         VStack(spacing: 1) {
             Text(title).font(.sans(16, .semibold, relativeTo: .headline)).foregroundStyle(T.ink).lineLimit(1)
             if let subtitle {
-                Text(subtitle).font(.mono(11)).foregroundStyle(T.ink2).lineLimit(1).truncationMode(.middle)
+                HStack(spacing: 5) {
+                    if let tint { PulseDot(color: tint) }
+                    Text(subtitle).font(.mono(11)).foregroundStyle(tint ?? T.ink2).lineLimit(1).truncationMode(.middle)
+                }
+                .contentTransition(.opacity)
+                .animation(.snappy, value: subtitle)
             }
         }
+    }
+}
+
+/// The live "working" line under a chat or transcript: three accent dots that bounce in turn, then the text at body size.
+struct WorkingLine: View {
+    let text: String
+    var body: some View {
+        HStack(spacing: 10) {
+            TypingDots()
+            Text(text).font(.sans(16)).foregroundStyle(T.ink2)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct TypingDots: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// 0…1 for one dot: each rises and brightens a third of a 1.2 s cycle after the one before.
+    static func phase(_ t: Double, dot: Int, still: Bool) -> Double {
+        if still { return 0.5 }
+        let angle: Double = t * 2 * Double.pi / 1.2 - Double(dot) * 2 * Double.pi / 3
+        return (sin(angle) + 1) / 2
+    }
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 4) {
+                ForEach(0..<3, id: \.self) { i in
+                    let phase = Self.phase(t, dot: i, still: reduceMotion)
+                    Circle().fill(T.accent).frame(width: 6, height: 6)
+                        .opacity(0.35 + 0.65 * phase)
+                        .offset(y: -3 * phase)
+                }
+            }
+            .frame(height: 12)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// A small dot that breathes while something is under way.
+struct PulseDot: View {
+    let color: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dim = false
+    var body: some View {
+        Circle().fill(color).frame(width: 6, height: 6)
+            .opacity(dim ? 0.3 : 1)
+            .onAppear { if !reduceMotion { withAnimation(.easeInOut(duration: 0.8).repeatForever()) { dim = true } } }
     }
 }
 
@@ -373,7 +435,7 @@ struct CodeBlock: View {
         HStack(alignment: .top) {
             Text(text)
                 .font(.mono(12.5))
-                .foregroundStyle(isError ? T.danger : T.ink)
+                .foregroundStyle(isError ? T.danger : T.codeInk)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
             if copyable {
@@ -386,7 +448,7 @@ struct CodeBlock: View {
             }
         }
         .padding(12)
-        .background(T.well, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(isError ? T.well : T.codeBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -658,7 +720,7 @@ struct OutageBanner: View {
     @Environment(AppStore.self) private var store
     var body: some View {
         if store.claudeSignedOut {
-            banner("lock", "Claude Code is signed out", "Run claude login on mac-mini.", T.warning)
+            banner("lock", "Claude Code is signed out", "Run claude login on \(store.primaryMachineName).", T.warning)
         }
     }
 

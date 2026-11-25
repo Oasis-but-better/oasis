@@ -434,7 +434,7 @@ struct APIKeyStatus: Equatable {
 extension AppStore {
     /// Sends the key once to the Mac, which keeps it in its Keychain. The phone stores no key.
     func setAPIKey(_ provider: String, key: String) {
-        let m = machines.first?.id ?? Self.home
+        let m = primaryMachineName
         guard reachable("Saving a key", on: m) else { return }
         if mode == .live {
             live?.command("apikey.set", .obj(["provider": .string(provider), "key": .string(key)]), machine: m, label: "Saving a key")
@@ -445,7 +445,7 @@ extension AppStore {
     }
 
     func removeAPIKey(_ provider: String) {
-        let m = machines.first?.id ?? Self.home
+        let m = primaryMachineName
         guard reachable("Removing a key", on: m) else { return }
         if mode == .live {
             live?.command("apikey.remove", .obj(["provider": .string(provider)]), machine: m, label: "Removing a key")

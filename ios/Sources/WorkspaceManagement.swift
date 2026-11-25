@@ -198,7 +198,7 @@ struct WorkspaceSettingsView: View {
                         .font(.sans(16)).foregroundStyle(T.ink)
                         .padding(.horizontal, 16).padding(.vertical, 13)
                     Hairline()
-                    Row(icon: "folder", title: "Folder on mac-mini") { Text(ws.folder).font(.mono(13)).foregroundStyle(T.ink2) }
+                    Row(icon: "folder", title: "Folder on \(store.machineName(for: ws.id))") { Text(ws.folder).font(.mono(13)).foregroundStyle(T.ink2) }
                 }
 
                 SectionLabel(text: ws.isMultiRepo ? "\(ws.allRepos.count) repos" : "Repo")
@@ -297,10 +297,10 @@ struct WorkspaceSettingsView: View {
                     editingCheck = nil
                 }
                 Button("Cancel", role: .cancel) { editingCheck = nil }
-            } message: { Text("Oasis runs this on mac-mini after each worker turn. Workers cannot change it.") }
+            } message: { Text("Oasis runs this on \(store.machineName(for: id)) after each worker turn. Workers cannot change it.") }
             .confirmationDialog("Remove \(removing?.repoName ?? "") from \(ws.name)?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
                 Button("Remove repo", role: .destructive) { if let r = removing { store.removeRepo(r, from: id) }; removing = nil }
-            } message: { Text("Deletes its folder and worktrees on mac-mini. Open PRs stay on GitHub.") }
+            } message: { Text("Deletes its folder and worktrees on \(store.machineName(for: id)). Open PRs stay on GitHub.") }
         } else {
             EmptyState(icon: "folder", title: "Not found", detail: "This workspace was deleted.")
                 .floatingHeader { BackButton() } center: { EmptyView() } trailing: { HeaderSpacer() }
@@ -361,7 +361,7 @@ private struct ArchiveDialog: ViewModifier {
                 Button("Archive") { store.archive(id, stopWorkers: false); done() }
             }
         } message: {
-            Text("It leaves the sidebar and inbox. The folder, branches and chat stay on mac-mini; restore it from the sidebar.")
+            Text("It leaves the sidebar and inbox. The folder, branches and chat stay on \(store.machineName(for: id)); restore it from the sidebar.")
         }
     }
 }
@@ -383,7 +383,7 @@ struct ArchivedSheet: View {
                         }
                     }
                 }
-                Text("Archived workspaces keep their folder and chat on mac-mini.").font(.sans(13)).foregroundStyle(T.ink3).padding(.horizontal, 4)
+                Text("Archived workspaces keep their folder and chat on \(store.primaryMachineName).").font(.sans(13)).foregroundStyle(T.ink3).padding(.horizontal, 4)
             }
             .floatingHeader(inSheet: true) { CircleButton(icon: "xmark", label: "Close") { dismiss() } } center: { HeaderTitle(title: "Archived") } trailing: { HeaderSpacer() }
         }
@@ -409,7 +409,7 @@ struct DeleteWorkspaceSheet: View {
         let freed = checks.filter { !keep.contains($0.repo) }.map(\.megabytes).reduce(0, +)
         NavigationStack {
             Page(spacing: 20) {
-                Text("Removes the chat, plans and task history from Oasis, and the repo folders and worktrees from mac-mini. PRs stay on GitHub.")
+                Text("Removes the chat, plans and task history from Oasis, and the repo folders and worktrees from \(store.machineName(for: id)). PRs stay on GitHub.")
                     .font(.sans(15)).foregroundStyle(T.ink2)
                 ForEach(checks) { c in
                     Card(padding: 16) {
@@ -434,7 +434,7 @@ struct DeleteWorkspaceSheet: View {
                                 Toggle(isOn: Binding(get: { force.contains(c.repo) }, set: { on in if on { force.insert(c.repo) } else { force.remove(c.repo) } })) {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text("Delete anyway").font(.sans(15)).foregroundStyle(T.ink)
-                                        Text(force.contains(c.repo) ? "This work is lost" : "The folder stays on mac-mini").font(.sans(13)).foregroundStyle(force.contains(c.repo) ? T.danger : T.ink2)
+                                        Text(force.contains(c.repo) ? "This work is lost" : "The folder stays on \(store.machineName(for: id))").font(.sans(13)).foregroundStyle(force.contains(c.repo) ? T.danger : T.ink2)
                                     }
                                 }
                                 .tint(T.danger)
@@ -447,7 +447,7 @@ struct DeleteWorkspaceSheet: View {
                         .buttonStyle(.oasis(.destructive))
                         .needsMac("Deleting a workspace")
                     if !keep.isEmpty {
-                        Text("Keeps \(keep.map(\.repoName).sorted().joined(separator: ", ")) on mac-mini.").font(.sans(13)).foregroundStyle(T.ink3)
+                        Text("Keeps \(keep.map(\.repoName).sorted().joined(separator: ", ")) on \(store.machineName(for: id)).").font(.sans(13)).foregroundStyle(T.ink3)
                     }
                 }
                 .environment(\.fullWidthButtons, true)

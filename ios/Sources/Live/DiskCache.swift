@@ -1,19 +1,25 @@
 import Foundation
 
-/// A Mac this iPhone has paired with. The token is in the Keychain, not here.
+/// A Mac this iPhone talks to. A token, when the Mac issued one, is in the Keychain, not here.
 struct PairedMachine: Codable, Identifiable, Hashable {
     /// The daemon's machine id.
     let id: String
     var model: String
     var version: String
-    /// What the user typed: a MagicDNS name, or a full `ws://` / `wss://` URL for a local daemon.
+    /// What connected: a Tailscale name or IP, or a full `ws://` / `wss://` URL for a local daemon.
     var host: String
     var pairedAt: Date
+    /// Display name from the snapshot; missing in caches written before it existed.
+    var name: String? = nil
 
-    var url: URL? {
+    var url: URL? { Self.url(for: host) }
+
+    /// A bare name, a `*.ts.net` name or an IP becomes `ws://<name>:7878` (WireGuard encrypts the tailnet); a full URL stays as typed.
+    static func url(for host: String) -> URL? {
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
         if h.hasPrefix("ws://") || h.hasPrefix("wss://") { return URL(string: h) }
-        return URL(string: "wss://\(h)")
+        guard !h.isEmpty, !h.contains("/"), !h.contains(" ") else { return nil }
+        return URL(string: h.contains(":") ? "ws://\(h)" : "ws://\(h):7878")
     }
 }
 

@@ -177,7 +177,7 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
       if (!plan) throw new Error(`unknown plan: ${args.plan} v${args.version}`);
       if (plan.started) throw new Error(`plan ${args.plan} v${args.version} is already started`);
       const model = checkModel(args.model);
-      const next: Plan = { ...plan, started: true, ...(model ? { worker_model: model } : {}) };
+      const next: Plan = { ...plan, started: true, started_at: ctx.clock.now().toISOString(), ...(model ? { worker_model: model } : {}) };
       tx.upsert("plans", planKey(plan.id, plan.version), next, plan.workspace);
       tx.appendEvent(`agent:${plan.workspace}`, { type: "user_action", action: "start_plan", plan: plan.id, source: ctx.source ?? "ios" });
       tx.afterCommit(() => ctx.bus.emit("state", { entity: "plan", id: planKey(plan.id, plan.version), value: next }));

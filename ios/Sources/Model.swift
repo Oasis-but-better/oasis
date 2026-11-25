@@ -39,6 +39,10 @@ enum Appearance: String, CaseIterable { case system = "System", light = "Light",
 enum Provider: String, CaseIterable, Identifiable {
     case claude, codex, antigravity
     var id: Self { self }
+    /// Short name for account-level views (plan limits), where the CLI name adds nothing.
+    var shortName: String {
+        switch self { case .claude: "Claude"; case .codex: "Codex"; case .antigravity: "Antigravity" }
+    }
     var title: String {
         switch self { case .claude: "Claude Code"; case .codex: "Codex"; case .antigravity: "Antigravity" }
     }
@@ -134,6 +138,8 @@ struct Activity: Identifiable {
     var prose = false
     /// A phase change ("Writing code"): the transcript shows it as a divider, not a step.
     var divider = false
+    /// When the log line was written on the Mac.
+    var at: Date? = nil
 }
 
 struct WorkerTask: Identifiable {
@@ -154,6 +160,12 @@ struct WorkerTask: Identifiable {
     var thinking = false
     /// The model the worker ran with. Nil = the CLI's default.
     var model: String? = nil
+    /// The newest worker log line of any kind (thinking and usage too): how the app tells working from quiet.
+    var lastActive: Date? = nil
+    /// Worker runs so far ("Worker started" lines). Above 1 means it was resumed or restarted.
+    var sessions = 0
+    /// When the current run started.
+    var sessionStart: Date? = nil
 }
 
 struct FileChange: Identifiable {
@@ -291,7 +303,7 @@ struct ChatItem: Identifiable {
     var kind: ChatKind
     /// Clock time, hidden off the trailing edge until you drag the chat sideways.
     var time: String? = nil
-    /// Sent while mac-mini was out of reach; it waits on this iPhone until the link is back.
+    /// Sent while the Mac was out of reach; it waits on this iPhone until the link is back.
     var queued = false
     var attachments: [Attachment] = []
 }
@@ -332,7 +344,7 @@ struct Workspace: Identifiable {
     /// Every repo in the workspace, in folder order. A single-repo workspace lists just `repo`.
     var allRepos: [String] { repos.isEmpty ? [repo] : repos }
     var isMultiRepo: Bool { allRepos.count > 1 }
-    /// The folder on mac-mini that holds the repos; the agent runs here.
+    /// The folder on the Mac that holds the repos; the agent runs here.
     var folder: String { "~/Oasis/\(id)" }
 }
 
@@ -433,14 +445,14 @@ final class AppStore {
     var onboarded = false
     var openNewWorkspace = false
 
-    // Data source. Demo runs the scripted store below; live shows what paired Macs send (`Sources/Live`).
+    // Data source. Demo runs the scripted store below; live shows what the connected Macs send (`Sources/Live`).
     var mode: DataMode = .demo
     /// Uploads under way or failed, by attachment id (Attachments.swift).
     var uploads: [String: UploadState] = [:]
     var live: LiveSync?
     /// What the Mac last sent for the Repos tab (live mode).
     let repoHub = RepoHub()
-    /// Link and last sync per paired machine, written by `LiveSync`.
+    /// Link and last sync per machine, written by `LiveSync`.
     var liveLinks: [String: LinkState] = [:]
     var liveSynced: [String: Date] = [:]
     var livePlanLimits: [PlanLimits] = []
@@ -517,12 +529,12 @@ final class AppStore {
     var waitingActions: [(machine: String, run: (AppStore) -> Void)] = []
     /// When the cached snapshot was last brought up to date.
     var lastSynced: Date = .now
-    /// True while mac-mini cannot be reached, for any reason.
+    /// True while the first Mac cannot be reached, for any reason.
     var macOffline: Bool { link != .live }
     var claudeSignedOut = false
-    /// Paired machines, mac-mini first.
+    /// Connected machines, first one first.
     var machines: [Machine] = []
-    /// Links to machines other than mac-mini, whose link is `link`.
+    /// Demo links to machines other than the first, whose link is `link`.
     var otherLinks: [String: LinkState] = [:] {
         didSet { if mode == .demo, otherLinks.contains(where: { $0.value == .live && oldValue[$0.key] != .live }) { sendQueued() } }
     }
@@ -625,28 +637,30 @@ final class AppStore {
     private var nextPR = 53
 
     init() {
-        // `-mode demo|live` picks the data source for this launch. Otherwise the saved choice applies, and a paired Mac means live.
+        // Live data is the only source. The scripted demo runs only when launched with `-mode demo` (screenshots, the simulator).
         let ud = UserDefaults.standard
-        let wanted = ud.string(forKey: "mode") ?? ud.string(forKey: Self.modeKey)
         let sync = LiveSync(store: self)
-        if wanted != "demo", sync.hasPairedMachines {
+        if Self.demoAllowed {
+            reset()
+        } else {
             live = sync
             mode = .live
-            onboarded = true
-            sync.start()
-        } else {
-            reset()
+            leadCatalog = []
+            if sync.hasPairedMachines {
+                onboarded = true
+                sync.start()
+            }
         }
-        // `-pairHost ws://127.0.0.1:7878 -pairCode 123456` pairs at launch and switches to live data: a simulator on the
-        // Mac that runs the daemon, with the code from `oasis pair`, without typing it into the pairing sheet.
-        if let host = ud.string(forKey: "pairHost"), let code = ud.string(forKey: "pairCode"), code.count == 6 {
+        // `-connectHost 127.0.0.1` (or ws://127.0.0.1:7878) connects at launch and switches to live data: a simulator on the
+        // Mac that runs the daemon, without typing the name into the connect sheet.
+        if let host = ud.string(forKey: "connectHost") {
             onboarded = true
             Task { @MainActor in
                 do {
-                    _ = try await ensureLive().pair(host: host, code: code)
+                    _ = try await ensureLive().connect(name: host)
                     enterLive()
                 } catch {
-                    flash("Pairing failed: \(error.localizedDescription)")
+                    flash("Connecting failed: \(error.localizedDescription)")
                 }
             }
         }
@@ -663,6 +677,8 @@ final class AppStore {
     }
 
     static let modeKey = "oasis.mode"
+    /// True only when this launch passed `-mode demo`. Without it the app never shows scripted data.
+    static let demoAllowed = UserDefaults.standard.string(forKey: "mode") == "demo"
 
     // MARK: Data source
 
@@ -673,7 +689,7 @@ final class AppStore {
         return l
     }
 
-    /// Switches to the paired Macs' data. The scripted workspaces leave; the cache fills the screens until the link is up.
+    /// Switches to the connected Macs' data. The scripted workspaces leave; the cache fills the screens until the link is up.
     func enterLive() {
         let sync = ensureLive()
         guard sync.hasPairedMachines else { return }
@@ -684,7 +700,17 @@ final class AppStore {
         sync.start()
     }
 
-    /// Back to the scripted store. Paired Macs stay paired.
+    /// No Mac left on this iPhone: empty live state, back to onboarding (or the demo when launched with `-mode demo`).
+    func leaveLive() {
+        if Self.demoAllowed { enterDemo(); return }
+        live?.stop()
+        waitingActions = []; dismissedInbox = []
+        workspaces = []; tasks = []; prs = []; plans = [:]; startedPlans = []; picks = [:]; machines = []; otherLinks = [:]; apiKeys = [:]; liveUsage = nil; leadCatalog = []
+        liveLinks = [:]; liveSynced = [:]; livePlanLimits = []; workerClis = [:]
+        link = .live
+    }
+
+    /// Back to the scripted store. Connected Macs stay on this iPhone.
     func enterDemo() {
         live?.stop()
         mode = .demo
@@ -788,7 +814,7 @@ final class AppStore {
                             Evidence(kind: .screenshot(MockScreen(title: "Push day", rows: ["Bench press · 80 kg × 5", "Bench press · 85 kg × 3", "Bench press · 82.5 kg × 5", "Incline DB · 30 kg × 8"], mark: 1)), title: "After", caption: "Set 2 keeps its place after the edit"),
                             Evidence(kind: .recording(MockScreen(title: "Push day", rows: ["Bench press · 80 kg × 5", "Bench press · 85 kg × 3", "Bench press · 82.5 kg × 5", "Incline DB · 30 kg × 8"], mark: 1), seconds: 14), title: "Edit a set, order holds", caption: "Logs 3 sets, edits set 2 to 85 kg, reopens the session"),
                             Evidence(kind: .log(command: "pytest tests/test_set_order.py -q", output: "test_edit_keeps_position PASSED\ntest_backfill_from_logged_at PASSED\ntest_new_set_goes_last PASSED\n3 passed in 0.42s", passed: true),
-                                     title: "Focused tests", caption: "Run by Oasis on mac-mini"),
+                                     title: "Focused tests", caption: "Run by Oasis on the Mac"),
                         ],
                         proofs: [CriterionProof(criterion: "Editing a set keeps its place", proof: "Recording · After screenshot"),
                                  CriterionProof(criterion: "Old sessions load in the same order", proof: "test_backfill_from_logged_at")]),
@@ -804,8 +830,8 @@ final class AppStore {
         picks = [:]; startedPlans = []; plans = [:]
         apiKeys = APIKeyStatus.demo()
         seedCadence()
-        machines = [Machine(id: Self.home, model: "Mac mini", icon: "sf.macmini", address: "100.84.12.7", paired: "Paired Nov 21", version: "0.1.0"),
-                    Machine(id: "macbook-pro", model: "MacBook Pro", icon: "sf.laptopcomputer", address: "100.77.30.5", paired: "Paired Nov 21", version: "0.1.0")]
+        machines = [Machine(id: Self.home, model: "Mac mini", icon: "sf.macmini", address: "100.84.12.7", paired: "Connected Nov 21", version: "0.1.0"),
+                    Machine(id: "macbook-pro", model: "MacBook Pro", icon: "sf.laptopcomputer", address: "100.77.30.5", paired: "Connected Nov 21", version: "0.1.0")]
         otherLinks = ["macbook-pro": .unavailable]
         var handbook = Workspace(id: "handbook", name: "Handbook", repo: "you/handbook", chat: [
             ChatItem(kind: .user("Add a search box to the sidebar that filters pages by title.")),
@@ -866,7 +892,7 @@ final class AppStore {
         case .queued: return nearLimit ? "Waiting for plan limit" : "Queued"
         case .running(let p): return "\(p.title) · turn \(t.turn)"
         case .retrying(let a): return "Fixing a failed check · attempt \(a)"
-        case .stuck: return "Stuck after 3 failed checks"
+        case .stuck: return "Stopped · needs you"
         case .waiting: return "Waiting for you"
         case .prReady(let n): return "PR \(prLabel(n)) ready"
         case .changesRequested: return "Applying your changes"
@@ -901,11 +927,11 @@ final class AppStore {
             }
         }
         if link == .unavailable {
-            items.append(InboxItem(id: "offline", kind: .system, age: "now", workspace: "mac-mini", title: "mac-mini is not answering",
+            items.append(InboxItem(id: "offline", kind: .system, age: "now", workspace: primaryMachineName, title: "\(primaryMachineName) is not answering",
                                    detail: "Asleep or off Tailscale · synced \(lastSynced.formatted(date: .omitted, time: .shortened))", icon: "wifi-off", tint: T.danger, route: .settings(.mac)))
         }
         if claudeSignedOut {
-            items.append(InboxItem(id: "auth", kind: .system, age: "now", workspace: "mac-mini", title: "Claude Code is signed out",
+            items.append(InboxItem(id: "auth", kind: .system, age: "now", workspace: primaryMachineName, title: "Claude Code is signed out",
                                    detail: "Run claude login on the Mac", icon: "lock", tint: T.danger, route: .settings(.mac)))
         }
         return items.filter { !dismissedInbox.contains($0.id) }
@@ -1016,7 +1042,7 @@ final class AppStore {
         flash("\(what) sends when \(machine) is back")
     }
 
-    /// Sends what waited on this iPhone while mac-mini was out of reach, oldest first.
+    /// Sends what waited on this iPhone while the Mac was out of reach, oldest first.
     func sendQueued() {
         guard mode == .demo else { return }
         let ready = waitingActions.filter { link(of: $0.machine) == .live }
@@ -1033,7 +1059,7 @@ final class AppStore {
     }
 
     private func reply(to ws: String, text: String, attachments: Bool) {
-        if claudeSignedOut { appendChat(ws, .error("Claude Code is signed out on mac-mini. Run `claude login` on the Mac, then resend.")); return }
+        if claudeSignedOut { appendChat(ws, .error("Claude Code is signed out on \(machineName(for: ws)). Run `claude login` on the Mac, then resend.")); return }
         setLeadBusy(ws, true)
         Task {
             try? await Task.sleep(for: .seconds(1.4))
@@ -1089,7 +1115,7 @@ final class AppStore {
                                    evidence: [
                                        Evidence(kind: .recording(MockScreen(title: "Rest · 1:30", rows: ["Bench press · 80 kg × 5", "Rest timer · 1:30 left", "Next · Bench press set 2"], mark: 1), seconds: 9),
                                                 title: "Log a set, timer starts", caption: "Logs a set and the 90 s rest starts on its own"),
-                                       Evidence(kind: .log(command: "pytest timer -q", output: "12 passed in 0.88s", passed: true), title: "Focused tests", caption: "Run by Oasis on mac-mini"),
+                                       Evidence(kind: .log(command: "pytest timer -q", output: "12 passed in 0.88s", passed: true), title: "Focused tests", caption: "Run by Oasis on the Mac"),
                                    ],
                                    proofs: [CriterionProof(criterion: "Timer starts when a set is logged", proof: "Recording"),
                                             CriterionProof(criterion: "Buzz when the timer ends", proof: "No evidence yet", met: false)]))
@@ -1169,7 +1195,7 @@ final class AppStore {
                                    oasisCheck: "All passed", actions: "2/2 green",
                                    files: [FileChange(path: "src/fix.py", added: 12, removed: 5, diff: ["-    return round(total, 2)", "+    return total.quantize(Decimal(\"0.01\"), ROUND_HALF_UP)"])],
                                    state: .open,
-                                   evidence: [Evidence(kind: .log(command: t.checkCommand, output: "test_invoice_totals PASSED\nAll checks passed", passed: true), title: "Check after your note", caption: "Run by Oasis on mac-mini")]))
+                                   evidence: [Evidence(kind: .log(command: t.checkCommand, output: "test_invoice_totals PASSED\nAll checks passed", passed: true), title: "Check after your note", caption: "Run by Oasis on the Mac")]))
             updateTask(id) { $0.status = .prReady(n); for i in $0.criteria.indices { $0.criteria[i].done = true }
                 $0.activity.append(Activity(phase: .pr, icon: "git-pull-request", title: "Opened PR #\(n)")) }
             appendChat(t.workspace, .taskReady(task: id, pr: n))
@@ -1286,7 +1312,7 @@ final class AppStore {
         withAnimation(.snappy) { onboarded = false }
         if mode == .live {
             live?.unpairAll()
-            enterDemo()
+            leaveLive()
             return
         }
         reset()

@@ -158,14 +158,17 @@ describe("lead turn", () => {
 describe("pausing tools", () => {
   it("pauses on ask_user, then resumes with the answer", async () => {
     const agent = setup();
+    store.upsert("workspaces", WS, { id: WS, name: WS }, WS);
     fake.setResponses([reply(fauxToolCall("oasis_ask_user", { id: "ask1", q: "which?" }, { id: "c1" })), reply(fauxText("thanks"))]);
     say("start");
     await agent.notify(WS);
     expect(types().slice(-3)).toEqual(["tool_call", "turn_paused", "turn_ended"]);
+    expect(store.get<{ pending_ask?: string | null }>("workspaces", WS)?.pending_ask).toBe("ask1");
     expect(log().some((e) => e.type === "tool_result")).toBe(false);
     expect(log().find((e) => e.type === "turn_paused")).toMatchObject({ waiting_for: "ask1" });
     store.appendEvent(S, { type: "user_answer", ask: "ask1", source: "ios", text: "blue" } as never);
     expect(await agent.resume(WS, "ask1", { text: "blue" })).toBe(true);
+    expect(store.get<{ pending_ask?: string | null }>("workspaces", WS)?.pending_ask).toBeNull();
     expect(types().filter((t) => t === "turn_started")).toHaveLength(2);
     const tr = seen.at(-1)!.messages.find((m) => m.role === "toolResult");
     expect(tr && tr.role === "toolResult" && tr.content[0]).toMatchObject({ text: "blue" });
@@ -428,6 +431,18 @@ describe("review fixes", () => {
     say("hi");
     await priced.notify(WS);
     expect(store.listUsage()[0]!.value).toMatchObject({ peak: true, cost_source: "estimated" });
+  });
+
+  it("the context names the plan proposed last, not the highest version across plans", async () => {
+    const agent = setup();
+    store.upsert("plans", "old@2", { id: "old", workspace: WS, version: 2, started: true, tasks: [] }, WS);
+    store.upsert("plans", "new@1", { id: "new", workspace: WS, version: 1, started: false, tasks: [] }, WS);
+    store.appendEvent(S, { type: "tool_call", call: "p1", tool: "oasis.propose_plan", input: { id: "new" } } as never);
+    store.appendEvent(S, { type: "tool_result", call: "p1", ok: true, bytes: 0, preview: "" } as never);
+    fake.setResponses([reply(fauxText("ok"))]);
+    say("which plan?");
+    await agent.notify(WS);
+    expect(log().filter((e) => e.type === "context").at(-1)).toMatchObject({ plan: { id: "new", version: 1 } });
   });
 
   it("pushback comes from the logged context line", async () => {

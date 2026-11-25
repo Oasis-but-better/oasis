@@ -70,14 +70,18 @@ export class LimitBook {
         /* a failed read keeps the last stored value */
       }
     }
-    if (fresh.length > 0) {
-      this.store.transaction((tx) => {
-        for (const l of fresh) {
-          tx.upsert("limits", limitId(l), l);
-          tx.afterCommit(() => this.announce(l));
-        }
-      });
-    }
+    this.put(fresh);
     return this.all();
+  }
+
+  /** Store limits read elsewhere (the lead's own Claude responses) and announce them. */
+  put(fresh: readonly PlanLimit[]): void {
+    if (fresh.length === 0) return;
+    this.store.transaction((tx) => {
+      for (const l of fresh) {
+        tx.upsert("limits", limitId(l), l);
+        tx.afterCommit(() => this.announce(l));
+      }
+    });
   }
 }

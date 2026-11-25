@@ -16,13 +16,18 @@ struct TranscriptView: View {
                         Icon(t.provider.icon, size: 14, color: T.ink3)
                         Text("\(t.provider.title) · \(t.branch.isEmpty ? "no branch yet" : t.branch)").font(.mono(11)).foregroundStyle(T.ink3)
                         Spacer()
-                        if live(t) {
-                            HStack(spacing: 5) { StatusDot(color: T.accent); Text("Live").font(.sans(12, .semibold)).foregroundStyle(T.accent) }
-                        }
                     }
-                    ForEach(entries(t)) { e in row(e) }
+                    WorkerStatusCard(task: t)
+                    let all = entries(t)
+                    ForEach(all) { e in row(e, last: e.id == all.last?.id && live(t)) }
                     if live(t) {
-                        HStack(spacing: 10) { ProgressView().controlSize(.small); Text(t.thinking ? "Thinking" : store.statusText(t)).font(.sans(14)).foregroundStyle(T.ink2) }
+                        TimelineView(.periodic(from: .now, by: 5)) { ctx in
+                            if case .quiet(let d) = WorkerPulse.of(t, now: ctx.date) {
+                                HStack(spacing: 10) { StatusDot(color: T.warning); Text("No activity for \(Int(d / 60)) min").font(.sans(16)).foregroundStyle(T.warning) }
+                            } else {
+                                WorkingLine(text: t.thinking ? "Thinking" : store.statusText(t))
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 20).padding(.vertical, 12)
@@ -42,7 +47,7 @@ struct TranscriptView: View {
     // MARK: Entries
 
     private struct Entry: Identifiable {
-        enum Kind { case brief(String, [String]), note(String), handoff(Activity), divider(String), text(String), thought(Activity), tool(Activity) }
+        enum Kind { case brief(String, [String]), note(String), handoff(Activity), divider(String), text(String), thought(Activity), tool(Activity), work([Activity]) }
         let id = UUID()
         var kind: Kind
     }
@@ -55,16 +60,31 @@ struct TranscriptView: View {
             if a.prose { out.append(Entry(kind: .text(a.output ?? a.title))); continue }
             if a.divider {
                 // Back-to-back phase rows (a summary line, then the phase) keep only the last.
-                if case .divider = out.last?.kind { out.removeLast() }
+                // A run marker ("Worker resumed") is never dropped: it is how a restart shows.
+                if case .divider(let prev) = out.last?.kind, prev != "Worker resumed", prev != "Worker started" { out.removeLast() }
                 out.append(Entry(kind: .divider(a.title))); continue
             }
             if a.icon == "brain" { out.append(Entry(kind: .thought(a))); continue }
             out.append(Entry(kind: .tool(a)))
         }
-        return out
+        // Three or more back-to-back thoughts and tool calls fold into one group, so the worker's words stand out.
+        var folded: [Entry] = [], run: [Activity] = []
+        func flush() {
+            if run.count >= 3 { folded.append(Entry(kind: .work(run))) }
+            else { folded += run.map { Entry(kind: $0.icon == "brain" ? .thought($0) : .tool($0)) } }
+            run = []
+        }
+        for e in out {
+            switch e.kind {
+            case .thought(let a), .tool(let a): run.append(a)
+            default: flush(); folded.append(e)
+            }
+        }
+        flush()
+        return folded
     }
 
-    @ViewBuilder private func row(_ e: Entry) -> some View {
+    @ViewBuilder private func row(_ e: Entry, last: Bool) -> some View {
         switch e.kind {
         case .brief(let title, let lines):
             // Long briefs (a dozen criteria) open on the first few; the rest is one tap away.
@@ -75,7 +95,7 @@ struct TranscriptView: View {
                 ForEach(shown, id: \.self) { l in
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text("•").font(.sans(14)).foregroundStyle(T.ink3)
-                        Text(LocalizedStringKey(l)).font(.sans(14)).foregroundStyle(T.ink2).fixedSize(horizontal: false, vertical: true)
+                        Text(LocalizedStringKey(l.withoutListMarker)).font(.sans(14)).foregroundStyle(T.ink2).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 if lines.count > 3 {
@@ -106,8 +126,10 @@ struct TranscriptView: View {
             }
             .padding(.vertical, 4)
         case .divider(let title):
+            let restart = title == "Worker resumed" || title == "Worker started"
             HStack(spacing: 10) {
-                Text(title).font(.sans(12, .semibold)).foregroundStyle(T.ink3).textCase(.uppercase).lineLimit(1)
+                if restart { Icon("refresh-double", size: 14, color: T.accent) }
+                Text(title).font(.sans(12, .semibold)).foregroundStyle(restart ? T.accent : T.ink3).textCase(.uppercase).lineLimit(1)
                 Rectangle().fill(T.hairline).frame(height: 0.5)
             }
             .padding(.top, 6)
@@ -117,6 +139,9 @@ struct TranscriptView: View {
             ThoughtRow(title: a.title, text: a.output)
         case .tool(let a):
             StepRow(icon: a.icon, title: a.title, output: a.output, failed: a.isError)
+        case .work(let steps):
+            // The live tail stays open so the newest steps show as they land.
+            WorkGroupRow(steps: steps, open: last)
         }
     }
 
