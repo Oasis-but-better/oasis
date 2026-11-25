@@ -48,6 +48,7 @@ export const WORKER_RULES = [
   `- In ${PR_DIR}/body.md, add a section "## Acceptance criteria" with every criterion as a task list item in the brief's order, by number: "- [x] 3. <criterion> — how you verified it" when it is done and verified, "- [ ] 3. <criterion> — what is missing" when it is not. Oasis marks the criteria from these boxes, so tick only what you checked.`,
   `- Write the PR description to ${PR_DIR}/body.md in the worktree, in Markdown: what changed, why, how you checked it, and the evidence. Save screenshots and recordings in ${PR_DIR}/ and embed each one as ![what it shows](./name.png). Oasis uploads them with the PR. ${PR_DIR}/ is never committed. To change the PR description later, edit that file and stop.`,
   "- Do not push, open or edit PRs yourself (no gh pr create or gh pr edit).",
+  "- Use `oasis run <profile>` for anything that needs environment values (API keys, URLs, test accounts). Never look for the values: not in files, shell history or the Keychain. If a profile is missing or unapproved, say so in your summary.",
   "- Stay inside this worktree and the repo. Do not read the home folder, shell history, other projects, or credential and config files outside the repo.",
   "- End with a short summary of what you changed and why. It is the PR description when there is no body.md.",
 ].join("\n");
@@ -82,6 +83,10 @@ export interface ManagerDeps {
   run?: ProcessRunner;
   /** Secrets for a worker, as environment variables only. */
   env?: (provider: WorkerProvider) => Record<string, string>;
+  /** Extra environment per task, merged over `env` at every launch: `OASIS_TASK_TOKEN` and `OASIS_PORT` for `oasis run`. */
+  taskEnv?: (task: { id: number; workspace: string; repo?: string; worktree: string }) => Record<string, string>;
+  /** A task ended (stopped or merged): drop what was minted for it. */
+  onTaskEnd?: (task: number) => void;
   /** The account each worker CLI is signed in to now (its email). Limit rows carry it; rows on another account are dropped. */
   accountOf?: (provider: WorkerProvider) => string | undefined;
   /** Extra plan-limit readers (the adapters' own are always included). */
@@ -168,6 +173,7 @@ export class WorkerManager {
     deps.bus.on("state", (f) => {
       const t = f.entity === "task" ? (f.value as Task | null) : null;
       if (t?.status.kind === "merged") void this.pruneCheckpoints(t.id);
+      if (t && (t.status.kind === "merged" || t.status.kind === "stopped")) deps.onTaskEnd?.(t.id);
     });
   }
 
@@ -788,7 +794,10 @@ export class WorkerManager {
       task: rt.id,
       cwd: rt.worktree as string,
       brief,
-      env: this.deps.env?.(rt.provider) ?? {},
+      env: {
+        ...(this.deps.env?.(rt.provider) ?? {}),
+        ...(this.deps.taskEnv?.({ id: rt.id, workspace: rt.workspace, ...(rt.repoId ? { repo: rt.repoId } : {}), worktree: rt.worktree as string }) ?? {}),
+      },
       ...(rt.model ? { model: rt.model } : {}),
       ...(settings?.context_limit ? { contextLimit: settings.context_limit } : {}),
       permission: rt.permission ?? "auto",

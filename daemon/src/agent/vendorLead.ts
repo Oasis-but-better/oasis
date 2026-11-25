@@ -48,7 +48,7 @@ const NO_TURN = "No Oasis turn is running. Stop here.";
 
 /** Added to the lead's prompt on a new vendor session. */
 export function vendorNote(label: string): string {
-  return `You run inside ${label} as the Oasis workspace agent. Oasis's tools are on the "oasis" MCP server: the rules write them as oasis.<name>, and there they are <name> (ask_user, propose_plan, start_worker, list_tasks, ...). Read the repos with your own read-only tools (Read, Grep, Glob, and read-only shell commands such as git log, git diff, gh pr view, ls, cat, rg). Never edit a file and never run a command that changes anything: workers make every change. Do not ask questions with your own question tool: use ask_user. A tool that needs the user (ask_user, propose_plan, request_approval, propose_memory) returns at once; end your turn right after it, and the answer arrives as your next message. Messages that start with [Live state] come from Oasis, not the user.`;
+  return `You run inside ${label} as the Oasis workspace agent. Oasis's tools are on the "oasis" MCP server: the rules write them as oasis.<name>, and there they are <name> (ask_user, propose_plan, start_worker, list_tasks, ...). Read the repos with your own read-only tools (Read, Grep, Glob, and read-only shell commands such as git log, git diff, gh pr view, ls, cat, rg). Never edit a file and never run a command that changes anything: workers make every change. Do not ask questions with your own question tool: use ask_user. A tool that needs the user (ask_user, propose_plan, request_approval, propose_memory, env_propose, env_request) returns at once; end your turn right after it, and the answer arrives as your next message. Messages that start with [Live state] come from Oasis, not the user.`;
 }
 
 /** A stand-in pi model: the lead's model is the vendor's, and Oasis never calls an API for it. */
@@ -67,7 +67,9 @@ export interface VendorLeadDeps extends Omit<LeadDeps, "model" | "streamFn" | "b
   model?: string;
   mcp: LeadMcpHost;
   /** Extra environment for the vendor process (its config folder: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`). */
-  env?: () => Record<string, string>;
+  env?: (workspace: string) => Record<string, string>;
+  /** A lead's vendor session ended (closed, replaced or the daemon stopped): drop what was minted for it (its `oasis run` token). */
+  onSessionEnd?: (workspace: string) => void;
   /** Raw vendor lines, one file per session opened. */
   rawDir: string;
   secrets?: () => readonly string[];
@@ -133,6 +135,7 @@ export class VendorLead extends LeadAgent {
   async closeAll(): Promise<void> {
     for (const [ws, l] of this.live) {
       this.v.mcp.unregister(l.key);
+      this.v.onSessionEnd?.(ws);
       this.live.delete(ws);
       await l.session.close().catch(() => undefined);
     }
@@ -207,7 +210,10 @@ export class VendorLead extends LeadAgent {
   private async liveSession(workspace: string, resume: string | undefined): Promise<Live> {
     const have = this.live.get(workspace);
     if (have?.session.alive()) return have;
-    if (have) this.v.mcp.unregister(have.key);
+    if (have) {
+      this.v.mcp.unregister(have.key);
+      this.v.onSessionEnd?.(workspace);
+    }
     const ws = this.d.store.get<Workspace>("workspaces", workspace);
     if (!ws) throw new Error(`unknown workspace: ${workspace}`);
     const holder: { live?: Live } = {};
@@ -216,7 +222,7 @@ export class VendorLead extends LeadAgent {
     const model = this.d.model.id === DEFAULT_VENDOR_MODEL ? undefined : this.d.model.id;
     const session = this.v.runtime.open(
       {
-        cwd: ws.folder, env: this.v.env?.() ?? {}, permission: "approval-required", readOnly: true,
+        cwd: ws.folder, env: this.v.env?.(workspace) ?? {}, permission: "approval-required", readOnly: true,
         ...(model ? { model } : {}), mcpServers: [reg.server], ...(resume ? { resume } : {}),
         raw: (line) => raw.line(line),
       },
@@ -241,6 +247,7 @@ export class VendorLead extends LeadAgent {
             return;
           case "closed":
             this.v.mcp.unregister(l.key);
+            if (this.live.get(workspace) === l) this.v.onSessionEnd?.(workspace);
             l.turn?.done({ closed: e.error || `${VENDOR_LABELS[this.provider]} exited during the turn` });
             return;
         }

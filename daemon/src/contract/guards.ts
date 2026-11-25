@@ -70,6 +70,9 @@ const agentBodies: Record<(typeof AGENT_EVENT_TYPES)[number], V> = {
   decision: shape({
     id: str, workspace: str, title: str, decision: str, why: str, rejected: opt(arr(str)), source_seq: opt(arr(num)),
   }),
+  env_requested: shape({ names: arr(str), note: str }),
+  env_value_set: shape({ name: str, by: oneOf("app", "mac") }),
+  env_value_removed: shape({ name: str }),
   decision_updated: shape({ id: str, status: oneOf("active", "retired"), note: opt(str), source: str }),
   context: shape({
     tasks: arr(shape({ id: num, title: str, status: str })),
@@ -230,6 +233,12 @@ const commandArgs: Record<Command["cmd"], V> = {
   "attachment.upload": shape({ id: str, name: str, type: str }),
   "device.revoke": shape({ device: str }),
   "refresh": shape({ what: opt(arr(oneOf(...REFRESH_KINDS))) }),
+  "env.list": shape({ workspace: str }),
+  "env.set": shape({ workspace: str, name: str, value: str, confirm: opt(bool), by: opt(oneOf("app", "mac")) }),
+  "env.remove": shape({ workspace: str, name: str }),
+  "env.approve": shape({ workspace: str, repo: str, kind: oneOf("profile", "setup"), name: opt(str), hash: str }),
+  "env.check": shape({ workspace: str }),
+  "env.run": shape({ profile: opt(str), repo: opt(str), stop: opt(bool), setup: opt(bool), cwd: opt(str), workspace: opt(str) }),
   "dictation.start": shape({ id: str }),
   "dictation.stop": shape({ id: str }),
 };
@@ -276,7 +285,7 @@ export function parseClientFrame(input: unknown): Result<ClientFrame> {
   }
 }
 
-const isEntity = oneOf("workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "tool", "stats", "repo_overview", "repo_prs", "gh_pr");
+const isEntity = oneOf("workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "tool", "stats", "repo_overview", "repo_prs", "gh_pr", "env");
 
 /** Parse a frame the daemon sent. Snapshot bodies are checked for their top-level keys only. */
 export function parseServerFrame(input: unknown): Result<ServerFrame> {
@@ -294,7 +303,7 @@ export function parseServerFrame(input: unknown): Result<ServerFrame> {
       return ok(
         shape({
           machine: isObj, workspaces: arr(any), tasks: arr(any), prs: arr(any), plans: arr(any),
-          plan_limits: arr(any), usage: isObj, settings: isObj, peers: opt(arr(any)),
+          plan_limits: arr(any), usage: isObj, settings: isObj, peers: opt(arr(any)), env: opt(any),
         })(x),
         "snapshot",
       );
@@ -314,6 +323,8 @@ export function parseServerFrame(input: unknown): Result<ServerFrame> {
           (str(x.draft) || str(x.final) || str(x.error)),
         "dictation",
       );
+    case "run":
+      return ok(shape({ id: str, chunk: str })(x), "run");
     case "delta":
       return ok(shape({ session: str, turn: num, text: str })(x), "delta");
     case "paired":

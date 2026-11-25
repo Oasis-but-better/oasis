@@ -19,6 +19,7 @@ The app's behavior is already designed and running on mock data in `../ios`. The
 | Compaction | Two tiers: prune old tool output at 50% of the context limit (no model call), then a rolling summary at 80%; also after 1 hour idle. Decisions are logged apart and survive both | session-projection.md, `compacted` |
 | Plan limits | Reads each CLI plan's quota windows (share used, reset time) and stores them with the read time | connection-and-cache.md, "Plan limits" |
 | Dictation | Receives 16 kHz mono audio, transcribes with Groq Whisper `whisper-large-v3-turbo` through a key pool, sends drafts and a final text. Keys never leave the Mac | connection-and-cache.md, "Dictation" |
+| Environment | Per-repo manifest `.oasis/env.yml` (names only), a vault of values, approvals bound to the command text, `oasis run` for profiles, redaction of every vault value in logs and run output | environment.md |
 | Attachments | Stores uploads; `user_message` references them by id; the lead sees text, images and saved paths (agent-loop.md, "Attachments") | connection-and-cache.md, "Attachments" |
 
 ## Interface to the app

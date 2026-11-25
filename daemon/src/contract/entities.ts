@@ -525,10 +525,54 @@ export interface EntityMap {
   repo_overview: RepoOverview;
   repo_prs: RepoPrPage;
   gh_pr: GhPrDetail;
+  /** A workspace's environment, id = workspace. Names and status only, never a value. */
+  env: EnvState;
+}
+
+export type EnvVarStatus = "set" | "missing" | "default";
+
+export interface EnvVarState {
+  name: string;
+  kind: "secret" | "config";
+  purpose: string;
+  /** The repo whose manifest declares it (the first, when several do). */
+  repo: string;
+  required: boolean;
+  tier: "test" | "dev" | "production";
+  status: EnvVarStatus;
+  set_at?: string;
+}
+
+export interface EnvProfileState {
+  repo: string;
+  name: string;
+  /** The command text, shown before approval. */
+  run: string;
+  needs: string[];
+  service: boolean;
+  /** Hash of the command text; `env.approve` sends it back. */
+  hash: string;
+  approved: boolean;
+  last?: { ok: boolean; at: string };
+}
+
+export interface EnvSetupState {
+  repo: string;
+  commands: string[];
+  hash: string;
+  approved: boolean;
+}
+
+export interface EnvState {
+  vars: EnvVarState[];
+  profiles: EnvProfileState[];
+  setup: EnvSetupState[];
+  /** Manifest problems per repo, for the portal. */
+  problems?: { repo: string; message: string }[];
 }
 
 export type EntityName = keyof EntityMap;
 
 export const ENTITY_NAMES = [
-  "workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "tool", "stats", "readiness", "keep_awake", "github_login", "repo_overview", "repo_prs", "gh_pr",
+  "workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "tool", "stats", "readiness", "keep_awake", "github_login", "repo_overview", "repo_prs", "gh_pr", "env",
 ] as const satisfies readonly EntityName[];

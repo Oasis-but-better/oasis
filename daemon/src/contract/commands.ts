@@ -160,6 +160,16 @@ export type Command =
   | { cmd: "device.revoke"; args: { device: string } }
   /** Re-reads data that must stay current now; default all kinds. Results arrive as `state` frames. */
   | { cmd: "refresh"; args: { what?: RefreshKind[] } }
+  /** Environment status of a workspace (`env` state entity). Names and status only. */
+  | { cmd: "env.list"; args: { workspace: string } }
+  /** Store a value in the vault. Never logged. `confirm` answers a `needs_confirm` refusal (production-looking value). */
+  | { cmd: "env.set"; args: { workspace: string; name: string; value: string; confirm?: boolean; by?: "app" | "mac" } }
+  | { cmd: "env.remove"; args: { workspace: string; name: string } }
+  /** Approve a profile or the setup script by the hash of its command text. */
+  | { cmd: "env.approve"; args: { workspace: string; repo: string; kind: "profile" | "setup"; name?: string; hash: string } }
+  | { cmd: "env.check"; args: { workspace: string } }
+  /** Run a profile (streams `run` frames, then the ack). Local socket; a task token scopes it. */
+  | { cmd: "env.run"; args: { profile?: string; repo?: string; stop?: boolean; setup?: boolean; cwd?: string; workspace?: string } }
   | { cmd: "dictation.start"; args: { id: string } }
   | { cmd: "dictation.stop"; args: { id: string } };
 
@@ -173,7 +183,7 @@ export const COMMAND_NAMES = [
   "workspace.create", "workspace.update", "workspace.archive", "workspace.restore", "workspace.delete",
   "repo.add", "repo.remove", "settings.update", "provider.connect", "provider.disconnect",
   "apikey.set", "apikey.remove", "push.register", "push.configure", "pr.diff", "repo.overview", "repo.prs", "pr.view", "task.transcript", "evidence.get",
-  "task.run_diff", "task.revert", "attachment.upload", "device.revoke", "refresh", "dictation.start", "dictation.stop",
+  "task.run_diff", "task.revert", "attachment.upload", "device.revoke", "refresh", "env.list", "env.set", "env.remove", "env.approve", "env.check", "env.run", "dictation.start", "dictation.stop",
 ] as const satisfies readonly CommandName[];
 
 /** protocol.md "Queues while away" = Yes. `attachment.upload` queues with its message. */

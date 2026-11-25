@@ -309,7 +309,16 @@ export const DEV_SANDBOX = {
     "xcrun simctl *", "xcodebuild *",
     "gh pr view *", "gh pr list *", "gh pr checks *", "gh pr diff *", "gh issue view *", "gh issue list *",
     "gh run view *", "gh run list *", "gh repo view *",
+    // The daemon starts the profile with the environment values; it needs no sandbox escape of its own (daemon/environment.md).
+    "oasis run *",
   ],
+  // Files that hold credentials. Reads of these fail inside the sandbox. `~` entries are relative to the home folder.
+  denyRead: [
+    "~/.zshrc", "~/.zprofile", "~/.bashrc", "~/.bash_profile", "~/.zsh_history", "~/.bash_history",
+    "~/.ssh", "~/.aws", "~/.config/gh", "~/.gemini/**/mcp_config.json", "~/.codex/auth.json", "~/.oasis", "**/.env*",
+  ],
+  // `.env.example` holds names only. `.oasis/.env.local` is written by `oasis run` with config values (never secrets).
+  allowRead: ["**/.env.example", "**/.oasis/.env.local"],
   writePaths: ["Library/Developer/Xcode/DerivedData", "Library/Caches/org.swift.swiftpm", "Library/org.swift.swiftpm", ".cache", ".npm"],
   allowedDomains: [
     "github.com", "*.github.com", "*.githubusercontent.com", "registry.npmjs.org", "*.npmjs.org", "registry.yarnpkg.com",
@@ -340,7 +349,11 @@ export function devSandbox(allowWrite: readonly string[], home = homedir()): { s
       allowUnsandboxedCommands: false,
       autoAllowBashIfSandboxed: true,
       excludedCommands: [...DEV_SANDBOX.excludedCommands],
-      filesystem: { allowWrite: [...allowWrite, ...DEV_SANDBOX.writePaths.map((p) => join(home, p))] },
+      filesystem: {
+        allowWrite: [...allowWrite, ...DEV_SANDBOX.writePaths.map((p) => join(home, p))],
+        denyRead: DEV_SANDBOX.denyRead.map((p) => (p.startsWith("~/") ? join(home, p.slice(2)) : p)),
+        allowRead: [...DEV_SANDBOX.allowRead],
+      },
       network: { allowedDomains: [...DEV_SANDBOX.allowedDomains], allowLocalBinding: true },
     },
   };

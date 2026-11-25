@@ -16,6 +16,8 @@ import { createServer, createTailnet, type DictationHost, type MachineInfo, type
 import { PushService, createPushHandlers, http2Transport, type ApnsTransport } from "../push/index.ts";
 import { Store } from "../store/index.ts";
 import { createLeadTools, type BrowserLauncher } from "../tools/index.ts";
+import { createEnvHandlers, createRunHost, EnvService, leadKey as leadTokenKey, ProfileRunner, taskKey, TaskTokens, valueForms } from "../env/index.ts";
+import { createMemoryVault, type Vault } from "./vault.ts";
 import {
   ACP_AGENTS, AcpRuntime, AntigravityAdapter, ChoiceAdapter, ClaudeAdapter, ClaudeSdkRuntime, CodexAdapter, CodexAppServerRuntime,
   RuntimeAdapter, WorkerManager, createWorkerHandlers, createWorkerService, detectAppServer, findOnPath, spawnRunner,
@@ -77,6 +79,10 @@ export interface DaemonOptions {
   retry?: RetryOptions;
   /** Sends to APNs. Default: HTTP/2 to Apple. Tests pass a fake; push is off until the user sets a key and turns it on. */
   apns?: ApnsTransport;
+  /** The vault of environment values. Default: in memory (the encrypted vault replaces it). */
+  vault?: Vault;
+  /** Runs `oasis run` profiles. Default: real processes. Tests pass a fake. */
+  envRunner?: ProcessRunner;
   /** Start the idle-compaction sweep (once a minute). Default true. */
   idleTimer?: boolean;
   /** The user's home, for `~/` in `worker_homes`. Default the OS home. */
@@ -96,6 +102,8 @@ export interface Daemon {
   readonly bus: Bus;
   readonly server: OasisServer;
   readonly manager: WorkerManager;
+  /** Per-task tokens for `oasis run`. Tests mint one to act as a worker. */
+  readonly taskTokens: TaskTokens;
   /** The lead serving a workspace. */
   lead(workspace: string): LeadAgent;
   /** Resolves when no worker run or lead turn is in progress. */
@@ -143,8 +151,17 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   const clock = opts.clock ?? systemClock;
   // Key values are cached so the store can redact them and the balance poller can read them synchronously.
   const keyCache = new Map<string, string>();
-  const store = new Store({ dataDir: opts.dataDir, clock, knownSecrets: () => [...keyCache.values()] });
+  const vault = opts.vault ?? createMemoryVault();
+  /** Everything the logs must never hold: the lead's keys and every vault value in each form it can take in output. */
+  const secrets = (): string[] => [...keyCache.values(), ...vault.values().flatMap(valueForms)];
+  const store = new Store({ dataDir: opts.dataDir, clock, knownSecrets: secrets });
   const bus = dedupEvents(createBus<BusTopics>());
+  // The workspace environment (daemon/environment.md): manifests, vault status, per-task tokens and `oasis run`.
+  const envSvc = new EnvService({ store, vault, bus, clock });
+  const taskTokens = new TaskTokens();
+  const profiles = new ProfileRunner({ env: envSvc, tokens: taskTokens, ...(opts.envRunner ? { runner: opts.envRunner } : {}) });
+  /** Where `oasis run` finds the daemon; set once the server listens. */
+  let envPort = opts.port ?? 7878;
   const stops: (() => void)[] = [];
   const closers: (() => Promise<unknown>)[] = [];
 
@@ -167,7 +184,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     const workspaces = new WorkspaceManager(gh, opts.workspacesRoot);
     const rawDir = join(store.dataDir, "worker-raw");
     const run = opts.run ?? spawnRunner;
-    const adapterDeps = { run, rawDir, clock, secrets: () => [...keyCache.values()], putBlob: (kind: string, data: string) => store.putBlob(kind, data) };
+    const adapterDeps = { run, rawDir, clock, secrets, putBlob: (kind: string, data: string) => store.putBlob(kind, data) };
     const settingsNow = () => store.get<Partial<Settings>>("settings", SETTINGS_ID);
     // Live runtimes (daemon/workers.md, "Runtimes"). Claude: the Agent SDK unless `claude_runtime: "print"`. Codex:
     // app-server when the installed CLI has it (checked once at start), else `codex exec`. ACP agents: only when on PATH.
@@ -194,6 +211,12 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       store, bus, gh, clock, run, machine: opts.machine.id,
       // `worker_homes`: each CLI's own config folder (another signed-in account), read at every launch.
       env: (provider) => workerHomeEnv(settingsNow(), provider, opts.userHome),
+      // `oasis run` in the worker's shell: its own token, scoped to this workspace and worktree, valid until the task ends.
+      taskEnv: (t) => ({
+        OASIS_TASK_TOKEN: taskTokens.mint(taskKey(t.id), { workspace: t.workspace, worktree: t.worktree, ...(t.repo ? { repo: t.repo } : {}), task: t.id, kind: "worker" }),
+        OASIS_PORT: String(envPort),
+      }),
+      onTaskEnd: (task) => taskTokens.revoke(taskKey(task)),
       adapters,
       // Limits are per account: a row says which sign-in it was read on (from the last CLI probe).
       accountOf: (provider) => workerClis.find((c) => c.provider === provider && c.signed_in)?.email,
@@ -235,8 +258,14 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         if (!runtime) throw new Error(`no lead runtime for ${provider} on this Mac`);
         const vl = new VendorLead({
           store, clock, bus, tools: leadTools.tools, provider, runtime, mcp: mcpHost, ...(model ? { model } : {}),
-          rawDir: join(store.dataDir, "lead-raw"), secrets: () => [...keyCache.values()],
-          env: () => workerHomeEnv(settingsNow(), provider, opts.userHome),
+          rawDir: join(store.dataDir, "lead-raw"), secrets,
+          env: (workspace) => ({
+            ...workerHomeEnv(settingsNow(), provider, opts.userHome),
+            // The lead's own `oasis run` token, scoped to the workspace folder; revoked when its session ends.
+            OASIS_TASK_TOKEN: taskTokens.mint(leadTokenKey(workspace), { workspace, worktree: store.get<Workspace>("workspaces", workspace)?.folder ?? "", kind: "lead" }),
+            OASIS_PORT: String(envPort),
+          }),
+          onSessionEnd: (workspace) => taskTokens.revoke(leadTokenKey(workspace)),
           onLimits: (limits) => manager.noteLimits(limits),
           // The vendor lead runs on the CLI's own account: the same plan windows its workers report.
           limitResetAt: () => nextReset(manager.limits(), provider, clock.now())?.toISOString(),
@@ -397,7 +426,26 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
           },
         }),
         ...createLeadHandlers({
-          store, keys: opts.keys, lead,
+          store, keys: opts.keys, lead, env: envSvc,
+          // The worker that writes `.oasis/env.yml` after the user approves the lead's proposal.
+          startEnvManifest: (workspace, repo, manifest) => {
+            const ws = store.get<Workspace>("workspaces", workspace);
+            if (!ws) throw new Error(`unknown workspace: ${workspace}`);
+            const tasks = store.list<{ id: number; workspace: string; branch: string }>("tasks");
+            const id = tasks.reduce((m, t) => Math.max(m, t.id), 0) + 1;
+            const base = "oasis/env-manifest";
+            const branch = tasks.some((t) => t.workspace === workspace && t.branch === base) ? `${base}-${id}` : base;
+            manager.enqueue({
+              task: id, workspace, repo, title: "Add .oasis/env.yml (workspace environment manifest)", provider: ws.worker_provider, branch,
+              criteria: [".oasis/env.yml exists with exactly the manifest text in the brief", "No file holds a secret value"],
+              brief: [
+                `Create .oasis/env.yml in this repo with exactly this content. The user approved it. Change nothing else.`,
+                "```yaml", manifest.trimEnd(), "```",
+                "The file lists names only. Never write a value into it or anywhere else. Do not run any profile.",
+              ].join("\n"),
+            });
+            return id;
+          },
           setMaxWorkers: (n) => manager.setMaxWorkers(n),
           keyChanged: (provider, key) => {
             if (key) keyCache.set(provider, key);
@@ -405,6 +453,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
             void refreshCatalog().catch(() => undefined);
           },
         }),
+        ...createEnvHandlers(envSvc),
         ...createPushHandlers({ keys: opts.keys, changed: () => push.jwt.reset() }),
         createRefreshHandler(refresher),
         ...createUnimplemented(),
@@ -413,7 +462,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     );
 
     leadTools = createLeadTools({
-      workers: service, handlers: all, bus, ...(opts.browser ? { browser: opts.browser } : {}),
+      workers: service, handlers: all, bus, env: envSvc, ...(opts.browser ? { browser: opts.browser } : {}),
     });
     leadTools.tools = leadTools.tools.map((t) => withPlanRecord(t, bus));
     closers.push(() => leadTools.closeBrowser());
@@ -520,6 +569,9 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     const server = createServer({
       store, bus, clock, machine: opts.machine, port: opts.port ?? 7878,
       tailnet: opts.tailnet ?? (opts.cliRunner ? createTailnet({ runner: opts.cliRunner, port: opts.port || 7878 }) : undefined),
+      env: () => envSvc.allStates(),
+      taskAuth: (token) => taskTokens.resolve(token),
+      runHost: createRunHost({ runner: profiles, env: envSvc }),
       handlers: all, reader: createReader({ store, gh, repos, runDiff: (t, r) => manager.runDiff(t, r) }), usage, dictation, leadCatalog: () => catalog, workerClis: () => workerClis, workerCaps: () => workerCapabilities(adapters), readiness: () => readiness, keepAwake: () => awake?.state, tools: () => tools, stats: () => weekStats(store, clock),
       ...(githubLogin ? { githubLogin: githubLogin.get } : {}),
     });
@@ -542,7 +594,18 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
 
     serverRef = server;
     const { host, port } = await server.listen();
+    envPort = port;
     closers.unshift(() => server.close());
+    // Services started by `oasis run` stop with the daemon; tokens end with it.
+    closers.push(async () => {
+      profiles.stopAll();
+      taskTokens.revokeAll();
+    });
+    // A merged PR may have brought a new manifest: the app reads the environment again.
+    stops.push(bus.on("state", (f) => {
+      const t = f.entity === "task" ? (f.value as { status?: { kind?: string }; workspace?: string } | null) : null;
+      if (t?.status?.kind === "merged" && t.workspace) envSvc.push(t.workspace);
+    }));
 
     // ---- Recovery: close turns a crash left open, requeue workers, resume what a crash cut short ----
     manager.recover();
@@ -564,7 +627,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     if (!opts.gh) stops.push(startPrSync({ store, bus, gh }));
 
     return {
-      host, port, store, bus, server, manager, lead,
+      host, port, store, bus, server, manager, taskTokens, lead,
       async idle() {
         await manager.idle();
         for (const w of store.list<{ id: string }>("workspaces")) for (const l of leads.values()) await l.whenIdle(w.id);

@@ -35,12 +35,12 @@ describe("registry", () => {
     k = kit();
     const { list } = tools(fakeWorkers().svc);
     const effect = (n: string) => list.find((t) => t.name === n)?.effect;
-    for (const n of ["oasis.ask_user", "oasis.propose_plan", "oasis.request_approval", "oasis.propose_memory"]) expect(effect(n), n).toBe("needsUser");
+    for (const n of ["oasis.ask_user", "oasis.propose_plan", "oasis.request_approval", "oasis.propose_memory", "oasis.env_propose", "oasis.env_request"]) expect(effect(n), n).toBe("needsUser");
     for (const n of ["oasis.start_worker", "oasis.message_worker", "oasis.stop_worker", "oasis.handoff", "oasis.run_check", "oasis.merge_pr", "oasis.set_check", "oasis.record_decision"]) {
       expect(effect(n), n).toBe("changesState");
     }
-    for (const n of ["oasis.list_tasks", "oasis.read_task", "oasis.read_evidence", "oasis.list_prs", "oasis.read_decision", "oasis.search_history"]) expect(effect(n), n).toBe("readOnly");
-    expect(list).toHaveLength(18);
+    for (const n of ["oasis.list_tasks", "oasis.read_task", "oasis.read_evidence", "oasis.list_prs", "oasis.read_decision", "oasis.search_history", "oasis.env_status"]) expect(effect(n), n).toBe("readOnly");
+    expect(list).toHaveLength(21);
   });
 
   it("createLeadTools has unique names and every schema is an object schema", () => {

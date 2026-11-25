@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import type {
-  AckFrame, ClientFrame, CommandArgs, CommandName, KeepAwakeState, LogEvent, Machine, ReadinessCheck, Plan, PlanLimit, PullRequest, ServerFrame, Settings, Task,
+  AckFrame, ClientFrame, CommandArgs, CommandName, EnvState, KeepAwakeState, LogEvent, Machine, ReadinessCheck, Plan, PlanLimit, PullRequest, ServerFrame, Settings, Task,
   UsageSummary, Workspace,
 } from "../contract/index.ts";
 
@@ -38,10 +38,12 @@ export interface ClientState {
   deltas: Record<string, { turn: number; text: string }>;
   /** `task.transcript` replies. */
   transcripts: Record<string, unknown[]>;
+  /** The workspace environment by workspace id: names and status only. */
+  env: Record<string, EnvState>;
 }
 
 export function emptyState(): ClientState {
-  return { rev: 0, settings: {}, workspaces: [], tasks: [], prs: [], plans: {}, planLimits: [], readiness: [], events: {}, deltas: {}, transcripts: {} };
+  return { rev: 0, settings: {}, workspaces: [], tasks: [], prs: [], plans: {}, planLimits: [], readiness: [], events: {}, deltas: {}, transcripts: {}, env: {} };
 }
 
 function upsert<T>(list: T[], id: (x: T) => string, key: string, value: T | null): T[] {
@@ -63,6 +65,7 @@ export function applyFrame(s: ClientState, f: ServerFrame): boolean {
       s.settings = f.settings;
       s.readiness = f.readiness ?? [];
       s.keepAwake = f.keep_awake;
+      s.env = f.env ?? {};
       break;
     case "event": {
       const list = (s.events[f.event.session] ??= []);
@@ -95,6 +98,7 @@ export function applyFrame(s: ClientState, f: ServerFrame): boolean {
         case "setting": if (f.value !== null && typeof f.value === "object") s.settings = f.value as Partial<Settings>; break;
         case "readiness": s.readiness = (f.value as { checks: ReadinessCheck[] } | null)?.checks ?? []; break;
         case "keep_awake": s.keepAwake = (f.value as KeepAwakeState | null) ?? undefined; break;
+        case "env": if (f.value === null) delete s.env[f.id]; else s.env[f.id] = f.value as EnvState; break;
         case "transcript": s.transcripts[f.id] = (f.value as { events: unknown[] }).events; break;
         default: return false;
       }
@@ -110,12 +114,16 @@ export interface ClientOptions {
   url: string;
   token: string;
   appVersion: string;
+  /** A task token (`OASIS_TASK_TOKEN`): the daemon sends no snapshot, so `connect` resolves once the socket is open. */
+  noSnapshot?: boolean;
 }
 
 export class DaemonClient implements Commander {
   readonly state = emptyState();
   private ws: WebSocket | undefined;
   private waiting = new Map<string, (a: AckFrame) => void>();
+  /** Output of `env.run` commands in flight, by command id. */
+  private runSinks = new Map<string, (chunk: string) => void>();
   private listeners = new Set<() => void>();
   closed = false;
   private userClosed = false;
@@ -146,12 +154,20 @@ export class DaemonClient implements Commander {
       const ws = new WebSocket(this.opts.url);
       this.ws = ws;
       let ready = false;
-      ws.on("open", () => ws.send(JSON.stringify({ type: "hello", token: this.opts.token, app_version: this.opts.appVersion, cursors: {} } satisfies ClientFrame)));
+      ws.on("open", () => {
+        ws.send(JSON.stringify({ type: "hello", token: this.opts.token, app_version: this.opts.appVersion, cursors: {} } satisfies ClientFrame));
+        if (this.opts.noSnapshot) {
+          ready = true;
+          resolve();
+        }
+      });
       ws.on("message", (data) => {
         const f = JSON.parse(String(data)) as ServerFrame;
         if (f.type === "ack") return void this.waiting.get(f.id)?.(f);
+        if (f.type === "run") return void this.runSinks.get(f.id)?.(f.chunk);
         if (f.type === "error") {
           if (!ready) reject(new Error(f.code));
+          else for (const [id, w] of this.waiting) w({ type: "ack", id, ok: false, error: f.code });
           return;
         }
         if (applyFrame(this.state, f)) for (const l of this.listeners) l();
@@ -167,19 +183,21 @@ export class DaemonClient implements Commander {
         this.closed = true;
         for (const [id, w] of this.waiting) w({ type: "ack", id, ok: false, error: "disconnected from the daemon" });
         if (!ready) reject(new Error(code === 4401 ? "unpaired" : "closed"));
-        else this.reconnect();
+        else if (!this.opts.noSnapshot) this.reconnect();
         for (const l of this.listeners) l();
       });
     });
   }
 
-  command<C extends CommandName>(cmd: C, args: CommandArgs<C>): Promise<Ack> {
+  command<C extends CommandName>(cmd: C, args: CommandArgs<C>, onRun?: (chunk: string) => void): Promise<Ack> {
     const id = randomUUID();
     return new Promise((resolve) => {
       const ws = this.ws;
       if (!ws || ws.readyState !== WebSocket.OPEN) return resolve({ ok: false, error: "not connected to the daemon" });
+      if (onRun) this.runSinks.set(id, onRun);
       this.waiting.set(id, (a) => {
         this.waiting.delete(id);
+        this.runSinks.delete(id);
         resolve({ ok: a.ok, ...(a.error ? { error: a.error } : {}), ...(a.result ? { result: a.result } : {}) });
       });
       ws.send(JSON.stringify({ type: "command", id, cmd, args }));

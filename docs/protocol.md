@@ -22,6 +22,7 @@ The messages between the app and a daemon. One WebSocket per Mac, at `ws://<Magi
 | `state` | `{entity, id, value}`: an upsert of one workspace, task, PR, plan, plan limit or setting (or a read's reply: `pr_diff`, `transcript`, `evidence`, `repo_overview`, `repo_prs`, `gh_pr`), or the `lead_catalog` (id `global`, `{providers}`; sent again when a key or a worker CLI's status changes), or one `worker_cli` (id = provider; sent when its status changes), or one `tool` (id = its name; sent when its status changes), or `stats` (id `week`; sent on `refresh`), or `readiness` (id `global`, `{checks}`; sent when a check changes), or `keep_awake` (id `global`; sent when `held`, `reason` or `on_battery` changes), or `github_login` (id `global`, the login string or `null`; sent when the `gh` read lands or changes, since the first snapshot can go out before it). `value: null` removes it. Each plan version is its own entity, id `<plan id>:<version>` |
 | `ack` | `{id, ok, error, result}` for a command. `result` is command-specific: `workspace.create` returns `{workspace}` (the new id, a slug of the name) |
 | `dictation` | `{id, draft}` (the latest 10 s, about every 1.5 s), `{id, final}` (the whole recording, once, after `dictation.stop`), or `{id, error}` (a code) when transcription fails. `text` is the string itself |
+| `run` | `{id, chunk}`: output of an `env.run` command, streamed before its `ack`, with every vault value already replaced by `[NAME]`. Sent only to the connection that ran it. Not stored and not replayed |
 | `delta` | `{session, turn, text}`: `text` is one chunk of the lead's reply while it is being written; the app appends chunks in order to the turn's text. Not stored and not replayed; the `assistant_text` event that follows replaces the streamed text |
 
 State is held as entities, not rebuilt from events, because the app holds it that way. Entity fields follow the app's model types in `ios/Sources/Model.swift`; the TypeScript types in `daemon/src/contract/entities.ts` are the source both sides follow.
@@ -75,6 +76,24 @@ Every command is `{"type":"command","id":"<uuid from the phone>","cmd":"…","ar
 | `device.revoke` | No | `device` (the app's own pairing). The daemon drops that token |
 | `refresh` | No | `what` (optional: any of `limits`, `worker_clis`, `prs`, `balance`, `repos`, `stats`, `readiness` (re-reads the battery state and the readiness checks); default all; `repos` drops the 30 s cache of the three repo reads, and the app then re-sends them). The daemon re-reads those now, then acks `{ok, refreshed, skipped}`; the new values go out as normal `state` frames. A kind it read less than 20 s ago is `skipped` (still ok). The app sends it when it comes to the front and on pull to refresh. The daemon also re-reads plan limits every 10 minutes by itself |
 | `dictation.start`, `dictation.stop` | No | `id` (the app's own uuid). Between them the app sends binary frames of 16 kHz mono 16-bit little-endian PCM (any even length). The app waits for the `dictation.start` ack before the first binary frame: the daemon drops audio that arrives earlier. One dictation per socket at a time. The `final` (or `error`) frame goes out before the `dictation.stop` ack. A recording stops itself at 2:00. The app falls back to Apple's on-device recognizer when the Mac is out of reach or the app is in demo mode |
+| `env.list` | No (read) | `workspace`. Result: the workspace environment as the `env` entity below. Names and status only, never a value |
+| `env.set` | No | `workspace`, `name`, `value`, `confirm` (optional), `by` (`app` or `mac`). Stores the value in the vault. The value is never logged and never comes back: the result is `{name, set: true}`. A production-tier name or a live-looking value (`sk_live_`) is refused with `ok: false`, `error: "needs_confirm"` and `result.error: "needs_confirm"` until the app sends it again with `confirm: true`. Logs `env_value_set` (name and `by`) |
+| `env.remove` | No | `workspace`, `name`. Logs `env_value_removed` |
+| `env.approve` | No | `workspace`, `repo`, `kind` (`profile` or `setup`), `name` (a profile), `hash` (the `hash` from the `env` entity). Refused when the hash is not the current manifest's: a changed command text needs a new approval. Only the user sends it; no lead tool approves |
+| `env.check` | No (read) | `workspace`. Re-reads the manifests and returns the state, with `problems` per repo |
+| `env.run` | No | `profile`, `repo` (optional), `stop`, `setup`, `cwd`, `workspace`. Runs an approved profile (or, with `setup`, the manifest's setup commands) in the caller's worktree outside the worker sandbox, with the profile's `needs` from the vault. Output streams as `run` frames; the `ack` result is `{ok, exit, ready?, url?, message?}`. A device token names the workspace by `workspace` or by `cwd`. A task token (below) may send only this command |
+
+## The `env` entity
+
+`state` entity `env`, id = workspace id, also in the `snapshot` as `env: {<workspace id>: …}`. Value: `vars` (`name`, `kind` `secret|config`, `purpose`, `repo`, `required`, `tier` `test|dev|production`, `status` `set|missing|default`, `set_at`), `profiles` (`repo`, `name`, `run`, `needs`, `service`, `hash`, `approved`, `last` `{ok, at}`), `setup` (`repo`, `commands`, `hash`, `approved`), `problems`. Pushed when a value, an approval or a manifest changes and when a task merges. The vault values themselves are never in it.
+
+## Task tokens
+
+A worker or vendor lead reaches `oasis run` through `OASIS_TASK_TOKEN` and `OASIS_PORT` in its environment. The daemon mints the token at launch, scoped to one workspace and worktree, and revokes it when the task ends (`stopped` or `merged`) or the lead's session ends. `hello` with a task token succeeds without a snapshot; the connection gets no `state`, no `event` and no replay, may send only `env.run`, and is closed with `unpaired` once its token is revoked.
+
+## Refusals with a result
+
+A command that fails on purpose can return a result with the failed `ack`: `chat.send` and `ask.answer` answer `{error: "looks_like_secret", name_hint}` when the text holds something that looks like a secret or a stored vault value; the text is not logged and the lead never sees it. The app offers to store the value with `env.set`.
 
 ## Permission modes
 

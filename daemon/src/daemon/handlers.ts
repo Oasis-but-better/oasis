@@ -11,6 +11,9 @@ import type { Bus, CommandContext, CommandHandler } from "../core/index.ts";
 import type { GitHub } from "../github/gh.ts";
 import type { RepoReader } from "../github/overview.ts";
 import { SETTINGS_ID } from "../github/handlers.ts";
+import { CommandRefused } from "../core/refusal.ts";
+import { parseManifest } from "../env/manifest.ts";
+import type { EnvService } from "../env/service.ts";
 import type { ReadCommandName, ReadCommandReader } from "../server/index.ts";
 import type { Tx } from "../store/index.ts";
 import { pushStatus } from "../push/service.ts";
@@ -91,6 +94,10 @@ export interface LeadHandlerDeps {
   setMaxWorkers(n: number): void;
   /** A key was stored or removed: refresh what caches it. */
   keyChanged(provider: string, key: string | undefined): void;
+  /** The workspace environment: the paste guard on `chat.send`, status for an answered `oasis.env_request`. */
+  env?: EnvService;
+  /** Queue a worker task that commits `.oasis/env.yml` to the repo. Returns the task id. */
+  startEnvManifest?(workspace: string, repo: string, manifest: string): number;
 }
 
 const PROVIDER_ID = /^[a-z0-9][a-z0-9_-]{0,39}$/;
@@ -111,14 +118,18 @@ function answerText(a: CommandArgs<"ask.answer">): string {
     .join("\n");
 }
 
-/** The open `oasis.propose_memory` call whose own id is `call`: no result yet, no answer logged. */
-function openMemoryProposal(tx: Tx, workspace: string, call: string): { note: string } | undefined {
-  const evs = tx.readEvents(`agent:${workspace}`) as { type: string; tool?: string; call?: string; ask?: string; input?: { id?: string; note?: string } }[];
-  const proposal = evs.find((e) => e.type === "tool_call" && e.tool === "oasis.propose_memory" && e.input?.id === call);
+/** The open call of `tool` whose own id is `call`: no result yet, no answer logged. Returns its input. */
+function openProposal<I>(tx: Tx, workspace: string, call: string, tool: string): I | undefined {
+  const evs = tx.readEvents(`agent:${workspace}`) as { type: string; tool?: string; call?: string; ask?: string; input?: { id?: string } }[];
+  const proposal = evs.find((e) => e.type === "tool_call" && e.tool === tool && e.input?.id === call);
   if (!proposal) return undefined;
   if (evs.some((e) => (e.type === "tool_result" && e.call === proposal.call) || (e.type === "user_answer" && e.ask === call))) return undefined;
-  return { note: proposal.input?.note ?? "" };
+  return proposal.input as I;
 }
+const openMemoryProposal = (tx: Tx, workspace: string, call: string): { note: string } | undefined => {
+  const i = openProposal<{ note?: string }>(tx, workspace, call, "oasis.propose_memory");
+  return i ? { note: i.note ?? "" } : undefined;
+};
 
 export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
   const { store } = deps;
@@ -131,6 +142,9 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
       const ws = liveWorkspace((i) => tx.get("workspaces", i), args.workspace);
       const files = args.attachments ?? [];
       if (args.text.trim() === "" && files.length === 0) throw new Error("message is empty");
+      // A secret pasted into chat never reaches the lead or the log: the app offers to store it in the vault instead.
+      const hit = deps.env?.guard(args.text);
+      if (hit) throw new CommandRefused("looks_like_secret", { name_hint: hit.name_hint });
       const dir = attachmentsDir(store.dataDir);
       checkAttachments(dir, files);
       // Save the copies a worker will need next to the workspace; the lead's request builder does the same if one is missing.
@@ -149,7 +163,32 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
       const ws = liveWorkspace((i) => tx.get("workspaces", i), args.workspace);
       // A memory proposal answered with text is saved (the text is the user's edit); `skipped` discards it.
       const memory = openMemoryProposal(tx, args.workspace, args.call);
+      const envProposal = openProposal<{ repo: string; manifest: string }>(tx, args.workspace, args.call, "oasis.env_propose");
+      const envRequest = openProposal<{ names: string[] }>(tx, args.workspace, args.call, "oasis.env_request");
+      for (const a of args.answers ?? []) {
+        const hit = a.text && !envProposal ? deps.env?.guard(a.text) : null;
+        if (hit) throw new CommandRefused("looks_like_secret", { name_hint: hit.name_hint });
+      }
       let text = answerText(args);
+      let startManifest: { repo: string; manifest: string } | undefined;
+      if (envRequest) {
+        const state = deps.env?.state(args.workspace);
+        text = args.skipped
+          ? "The user dismissed the environment request. Do not ask for the values again unless the user asks."
+          : `The user closed the environment request. Status now: ${envRequest.names.map((n) => `${n} ${state?.vars.find((v) => v.name === n)?.status ?? "not in any manifest"}`).join(", ")}.`;
+      }
+      if (envProposal) {
+        if (args.skipped) text = "The user discarded the environment manifest. Nothing was written.";
+        else {
+          // Text in the answer is the user's edit of the manifest.
+          const manifest = args.answers?.[0]?.text?.trim() || envProposal.manifest;
+          const parsed = parseManifest(manifest);
+          if (!parsed.ok) throw new Error(`the manifest is not valid: ${parsed.error}`);
+          if (!deps.startEnvManifest) throw new Error("this daemon cannot start the worker that writes the manifest");
+          startManifest = { repo: envProposal.repo, manifest };
+          text = "The user approved the environment manifest.";
+        }
+      }
       if (memory) {
         if (args.skipped) text = "The user discarded the memory note. It was not saved.";
         else {
@@ -166,7 +205,20 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
         type: "user_answer", ask: args.call, source: ctx.source ?? "ios",
         ...(args.answers ? { answers: args.answers } : {}), ...(args.skipped ? { skipped: true } : {}),
       });
-      later(tx, () => deps.lead(args.workspace).resume(args.workspace, args.call, { text }));
+      if (startManifest) {
+        const m = startManifest;
+        // The task is queued after the commit, then the lead hears which one it is.
+        later(tx, async () => {
+          let note: string;
+          try {
+            const id = deps.startEnvManifest?.(args.workspace, m.repo, m.manifest);
+            note = `${text} Oasis queued task ${id} to commit .oasis/env.yml in ${m.repo}. Refer to it as task ${id}; the user reviews the PR.`;
+          } catch (e) {
+            note = `${text} Oasis could not queue the task: ${e instanceof Error ? e.message : String(e)}. Start a worker yourself to write .oasis/env.yml.`;
+          }
+          await deps.lead(args.workspace).resume(args.workspace, args.call, { text: note });
+        });
+      } else later(tx, () => deps.lead(args.workspace).resume(args.workspace, args.call, { text }));
       return { ok: true };
     },
   };

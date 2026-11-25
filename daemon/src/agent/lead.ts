@@ -96,12 +96,15 @@ export const wireName = (logName: string): string => logName.replace(/\./g, "_")
 const WAKE_ACTIONS = new Set(["merge_pr", "close_pr"]);
 
 /** Pausing tools the app draws from `workspace.pending_ask`. */
-const CARD_TOOLS = new Set(["oasis.ask_user", "oasis.request_approval", "oasis.propose_memory"]);
+const CARD_TOOLS = new Set(["oasis.ask_user", "oasis.request_approval", "oasis.propose_memory", "oasis.env_propose", "oasis.env_request"]);
 
 const PENDING_BY_TOOL: Record<string, keyof ContextEvent["pending"]> = {
   "oasis.ask_user": "asks",
   "oasis.request_approval": "approvals",
   "oasis.propose_memory": "memory",
+  // Environment cards are open asks for the app's pending list.
+  "oasis.env_propose": "asks",
+  "oasis.env_request": "asks",
 };
 
 const PREVIEW_CHARS = 300;

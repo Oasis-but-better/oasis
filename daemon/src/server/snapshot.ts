@@ -1,7 +1,7 @@
 // Builds the `snapshot` frame from the store's state tables.
 
 import type {
-  TailnetPeerInfo, KeepAwakeState, ReadinessCheck, LeadCatalogProvider, ToolStatus, Plan, WorkerCliStatus, PlanLimit, PullRequest, Repo, Settings, SnapshotFrame, Task, UsageSummary, WeekStats, Workspace,
+  EnvState, TailnetPeerInfo, KeepAwakeState, ReadinessCheck, LeadCatalogProvider, ToolStatus, Plan, WorkerCliStatus, PlanLimit, PullRequest, Repo, Settings, SnapshotFrame, Task, UsageSummary, WeekStats, Workspace,
 } from "../contract/index.ts";
 import type { Store } from "../store/index.ts";
 import { workerCapabilities } from "../workers/capabilities.ts";
@@ -45,7 +45,7 @@ export const EMPTY_USAGE: UsageSummary = {
   cache_hit_ratio: 0,
 };
 
-export function buildSnapshot(store: Store, machine: MachineInfo, usage?: () => UsageSummary, leadCatalog?: () => LeadCatalogProvider[], workerClis?: () => WorkerCliStatus[], peers: TailnetPeerInfo[] = [], githubLogin?: string, tools?: () => ToolStatus[], stats?: () => WeekStats, workerCaps?: () => SnapshotFrame["worker_capabilities"], readiness?: () => ReadinessCheck[], keepAwake?: () => KeepAwakeState | undefined): SnapshotFrame {
+export function buildSnapshot(store: Store, machine: MachineInfo, usage?: () => UsageSummary, leadCatalog?: () => LeadCatalogProvider[], workerClis?: () => WorkerCliStatus[], peers: TailnetPeerInfo[] = [], githubLogin?: string, tools?: () => ToolStatus[], stats?: () => WeekStats, workerCaps?: () => SnapshotFrame["worker_capabilities"], readiness?: () => ReadinessCheck[], keepAwake?: () => KeepAwakeState | undefined, env?: () => Record<string, EnvState>): SnapshotFrame {
   const workspaces = store.list<Workspace>("workspaces").map((w) => {
     const repos = store.list<Repo>("repos", w.id);
     return { ...w, repos: repos.length > 0 ? repos : (w.repos ?? []) };
@@ -69,5 +69,6 @@ export function buildSnapshot(store: Store, machine: MachineInfo, usage?: () => 
     ...(keepAwake?.() ? { keep_awake: keepAwake() } : {}),
     ...(githubLogin ? { github_login: githubLogin } : {}),
     peers,
+    ...(env ? { env: env() } : {}),
   };
 }

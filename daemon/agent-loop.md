@@ -72,6 +72,7 @@ The rule from the contract holds: read-only calls collapse into the turn's tools
 | Change state | `oasis.start_worker` (only from a started plan; `task` is the plan's task number, Oasis returns the global task id), `oasis.message_worker`, `oasis.stop_worker`, `oasis.handoff`, `oasis.run_check`, `oasis.merge_pr` | Each gets an action row. `merge_pr` works only when the user turned on `lead_can_merge` (off by default, since a merge to main may deploy); otherwise the lead tells the user the PR is ready |
 | Web | `web_search` (SearXNG on the Mac, no per-call cost), `web_fetch` (page to Markdown with Mozilla Readability), `browser_*` (navigate, snapshot, click, type, screenshot) | Read-only; collapse into the tools row |
 | History and decisions | `oasis.search_history` (read-only), `oasis.read_decision` (read-only), `oasis.record_decision` | `record_decision` gets a quiet "Decision recorded: <title>" row |
+| Environment | `oasis.env_status` (read-only: variable status, profile approval and last result, never a value), `oasis.env_propose` (the repo's `.oasis/env.yml` as YAML text; the user approves or edits it, then a worker task commits it), `oasis.env_request` (names the values the user must fill; an "Environment needed" card) | The two `env_*` calls pause the turn. The lead never asks for a value in chat |
 | Workspace | `oasis.set_check` (proposes a repo's check command through `ask_user` when it is "Not set"), `oasis.propose_memory` (memory card, below) | Pauses the turn; then a "Saved to memory" row |
 
 ## Web and browser
@@ -189,3 +190,12 @@ The app's UI was built before these decisions. Each item is a small change in `i
 - A scripted fake provider replays recorded responses, so loop tests cost nothing.
 - Golden tests: a recorded session log must rebuild the exact same request.
 - Vendor lead: a fake `AgentRuntime` starts the real MCP bridge and calls the tools over it (`start_worker`, `ask_user` pause and resume after a restart, the read-only policy). No vendor CLI runs.
+
+## Environment
+
+Values (API keys, tokens, test accounts) live only in the vault; the manifest `.oasis/env.yml` in each repo lists names. See [environment.md](environment.md).
+
+- `oasis.env_propose` pauses the turn and shows a manifest card. `ask.answer` with text edits the manifest; Oasis validates it, queues a worker task on branch `oasis/env-manifest` that writes the file, and resumes the lead with the task id. `skipped` discards it.
+- `oasis.env_request` logs an `env_requested` event, shows the card, and pauses. When the user closes it, the lead hears each name's status, never a value.
+- A message that holds a key shape or a stored vault value is refused by `chat.send` (and by `ask.answer` text) with `looks_like_secret`; the log never holds it.
+- Tell workers to run anything that needs values with `oasis run <profile>`; the system prompt says so. A vendor lead gets its own task token and port in its environment.
