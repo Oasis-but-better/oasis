@@ -126,12 +126,13 @@ struct SecretPaste: Identifiable {
 // MARK: - Store
 
 extension AppStore {
-    /// Sends one value to the Mac, which keeps it in its Keychain. Never queued, never kept here.
-    func envSet(_ ws: String, name: String, value: String) {
+    /// Sends one value to the Mac, which keeps it in its encrypted vault. Never queued, never kept here.
+    func envSet(_ ws: String, name: String, value: String, confirm: Bool = false) {
         let m = machine(of: ws)
         guard reachable("Saving a value", on: m) else { return }
         if mode == .live {
-            live?.command("env.set", .obj(["workspace": .string(ws), "name": .string(name), "value": .string(value)]), machine: m, label: "Saving a value")
+            // `confirm`: the user confirmed a production-looking value; the daemon refuses one without it.
+            live?.command("env.set", .obj(["workspace": .string(ws), "name": .string(name), "value": .string(value), "confirm": confirm ? .bool(true) : nil]), machine: m, label: "Saving a value")
             return
         }
         updateEnv(ws) { e in
@@ -255,7 +256,7 @@ struct EnvironmentView: View {
                         .id(v.id)
                 }
             }
-            Text("A value goes once to the Mac and stays in its Keychain. This iPhone keeps none and cannot show it back.")
+            Text("A value goes once to the Mac and stays in its encrypted vault. This iPhone keeps none and cannot show it back.")
                 .font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4).padding(.top, -14)
         }
         if !env.profiles.isEmpty {
@@ -416,8 +417,8 @@ struct VarSheet: View {
                     .privacySensitive()
                     .font(.mono(15)).padding(16)
             }
-            Text(variable.isProduction ? "This is a production value. It goes once to the Mac and stays in its Keychain."
-                 : "Sent once to the Mac and kept in its Keychain. This iPhone keeps nothing.")
+            Text(variable.isProduction ? "This is a production value. It goes once to the Mac and stays in its encrypted vault."
+                 : "Sent once to the Mac and kept in its encrypted vault. This iPhone keeps nothing.")
                 .font(.sans(13)).foregroundStyle(variable.isProduction ? T.danger : T.ink2).padding(.horizontal, 4)
             Button(isSet ? "Replace value" : "Save value") {
                 if risky { confirmSave = true } else { send() }
@@ -440,13 +441,13 @@ struct VarSheet: View {
         .confirmSheet("Save a live value?", isPresented: $confirmSave,
                       message: "\(variable.name) is a production or live value. Save it only if you mean it.", confirm: "Save") { send() }
         .confirmSheet("Remove a production value?", isPresented: $confirmRemove,
-                      message: "\(variable.name) goes from the Mac's Keychain.", confirm: "Remove") { remove() }
+                      message: "\(variable.name) goes from the Mac's vault.", confirm: "Remove") { remove() }
     }
 
     private func send() {
         let v = trimmed
         value = ""
-        store.envSet(workspace, name: variable.name, value: v)
+        store.envSet(workspace, name: variable.name, value: v, confirm: risky)
         dismiss()
     }
 
