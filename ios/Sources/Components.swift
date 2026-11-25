@@ -455,14 +455,15 @@ struct CodeBlock: View {
 struct Meter: View {
     let value: Double
     var color: Color = T.accent
+    var height: CGFloat = 6
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
                 Capsule().fill(T.well)
-                Capsule().fill(color).frame(width: max(6, g.size.width * value))
+                Capsule().fill(color).frame(width: max(height, g.size.width * value))
             }
         }
-        .frame(height: 6)
+        .frame(height: height)
     }
 }
 

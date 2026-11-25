@@ -7,6 +7,7 @@ struct ProfileView: View {
     @Environment(\.push) private var push
     @State private var editing = false
     @State private var confirmSignOut = false
+    @State private var week = false
 
     var body: some View {
         Page {
@@ -23,15 +24,25 @@ struct ProfileView: View {
 
             // Capacity first: it decides whether new work can start.
             SectionLabel(text: "Plan limits")
-            PlanLimitsCard()
+            PlanLimitsSummary()
 
             SectionLabel(text: "This week")
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                StatTile(value: "\(store.mergedThisWeek)", label: "PRs merged")
-                StatTile(value: "\(store.tasks.count + 9)", label: "Tasks run")
-                StatTile(value: "11.5 h", label: "Worker time")
-                StatTile(value: "78%", label: "Checks passed first try")
+            Button { week = true } label: {
+                Card {
+                    HStack(spacing: 8) {
+                        ViewThatFits(in: .horizontal) {
+                            Text(store.weekStats.map(\.short).joined(separator: " · ")).lineLimit(1)
+                            Text(store.weekStats.prefix(2).map(\.short).joined(separator: " · ")).lineLimit(1)
+                        }
+                        .font(.sans(15, relativeTo: .body)).foregroundStyle(T.ink)
+                        Spacer(minLength: 8)
+                        Chevron()
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 14)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
 
             // Everything Oasis signs in to, in one place; each row opens the page that manages it.
             SectionLabel(text: "Connections")
@@ -66,10 +77,64 @@ struct ProfileView: View {
         }
         .confirmSheet("Sign out of Oasis?", isPresented: $confirmSignOut, message: "This iPhone forgets every Mac. Workers keep running on the Macs.", confirm: "Sign out") { store.signOut() }
         .sheet(isPresented: $editing) { EditProfileSheet() }
+        .sheet(isPresented: $week) { WeekSheet() }
     }
 
     private func link<Label: View>(_ page: SettingsPage, @ViewBuilder _ label: () -> Label) -> some View {
         Button { push(.settings(page)) } label: { label().contentShape(Rectangle()) }.buttonStyle(.plain)
+    }
+}
+
+/// One week figure: a short form for the Profile row, a label and value for the week view.
+struct WeekStat: Identifiable {
+    let id: String
+    let value: String
+    let label: String
+    let short: String
+}
+
+extension AppStore {
+    var weekStats: [WeekStat] {
+        let prs = mergedThisWeek, tasks = self.tasks.count + 9
+        return [
+            WeekStat(id: "prs", value: "\(prs)", label: "PRs merged", short: "\(prs) \(prs == 1 ? "PR" : "PRs")"),
+            WeekStat(id: "tasks", value: "\(tasks)", label: "Tasks run", short: "\(tasks) tasks"),
+            WeekStat(id: "time", value: "11.5 h", label: "Worker time", short: "11.5 h"),
+            WeekStat(id: "first", value: "78%", label: "Checks passed first try", short: "78% first try"),
+        ]
+    }
+}
+
+/// The week in full: the same figures as Profile's row, one per line.
+struct WeekSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Page {
+                Card {
+                    ForEach(Array(store.weekStats.enumerated()), id: \.element.id) { i, s in
+                        if i > 0 { Hairline() }
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(s.label).font(.sans(16, relativeTo: .body)).foregroundStyle(T.ink).lineLimit(1).truncationMode(.middle)
+                            Spacer(minLength: 8)
+                            Text(s.value).font(.mono(17, .medium)).foregroundStyle(T.ink).lineLimit(1).fixedSize()
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, 14)
+                    }
+                }
+            }
+            .floatingHeader(inSheet: true) {
+                CircleButton(icon: "xmark", label: "Close") { dismiss() }
+            } center: {
+                HeaderTitle(title: "This week")
+            } trailing: {
+                HeaderSpacer()
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationBackground(T.canvas)
     }
 }
 
@@ -296,7 +361,7 @@ struct SettingsPageView: View {
 
         case .github:
             Card {
-                Row(icon: "github", title: "@\(store.github)", detail: "Signed in with gh on \(store.primaryMachineName)") { Tag(text: "Connected", color: T.success) }
+                Row(icon: "github", title: "@\(store.github)", detail: "Signed in with gh on \(store.primaryMachineName)") { StatusDot(color: T.success) }
                 Hairline()
                 Row(icon: "open-new-window", title: "Open links in") { ValueChevron(value: "Oasis") }
             }
@@ -406,7 +471,7 @@ struct MacSettings: View {
             ForEach(Array(Provider.allCases.enumerated()), id: \.element) { i, p in
                 if i > 0 { Hairline() }
                 Row(icon: p.icon, title: p.title, detail: store.isConnected(p) ? "\(p.version) · \(p.plan)" : (p == .claude ? "Run claude login on the Mac" : "\(p.version) · not signed in")) {
-                    Tag(text: store.isConnected(p) ? "Active" : (p == .claude ? "Signed out" : "Off"), color: store.isConnected(p) ? T.success : (p == .claude ? T.danger : T.ink2))
+                    if store.isConnected(p) { StatusDot(color: T.success) } else { Tag(text: p == .claude ? "Signed out" : "Off", color: p == .claude ? T.danger : T.ink2) }
                 }
             }
         }

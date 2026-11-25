@@ -16,6 +16,7 @@ struct HomeView: View {
             .padding(.top, 8)
 
             OutageBanner()
+            LimitNotice()
 
             if !store.inbox.isEmpty {
                 SectionLabel(text: "Needs you", actionTitle: "See all") { nav.show(.inbox) }
@@ -33,13 +34,6 @@ struct HomeView: View {
                     Button { nav.show(.workspace(ws.id)) } label: { WorkspaceCard(ws: ws) }
                         .buttonStyle(.plain)
                 }
-            }
-
-            SectionLabel(text: "This week")
-            HStack(spacing: 10) {
-                StatTile(value: "\(store.mergedThisWeek)", label: "PRs merged")
-                StatTile(value: "\(store.busyWorkers)", label: "Working now")
-                StatTile(value: "\(Int(store.weeklyUsage * 100))%", label: "Plan used", warn: store.nearLimit)
             }
         }
         .floatingHeader {
@@ -175,39 +169,47 @@ struct WorkspaceCard: View {
     let ws: Workspace
 
     var body: some View {
-        let status = store.status(of: ws)
+        let chip = chip
         Card(padding: 16) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(ws.name).font(.sans(17, .semibold)).foregroundStyle(T.ink)
-                Spacer()
-                Tag(text: status.0, color: status.1)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(ws.name).font(.sans(17, .semibold)).foregroundStyle(T.ink).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                if let chip { Tag(text: chip.0, color: chip.1).fixedSize() }
             }
-            Text(store.line(of: ws)).font(.sans(14)).foregroundStyle(T.ink2).lineLimit(2).padding(.top, 4)
-            HStack(spacing: 6) {
-                Icon("git-branch", size: 14, color: T.ink3)
-                Text("\(ws.repo) · main").font(.mono(12)).foregroundStyle(T.ink3)
-                Spacer()
-                let running = store.tasks(in: ws.id).filter { if case .running = $0.status { return true }; if case .retrying = $0.status { return true }; return false }
-                ForEach(running.prefix(3)) { t in PhaseBar(status: t.status).frame(width: 36) }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(store.line(of: ws)).font(.sans(14)).foregroundStyle(T.ink2).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                if let at = lastActive { Text(at.shortAgo).font(.mono(11)).foregroundStyle(T.ink3).lineLimit(1).fixedSize() }
             }
-            .padding(.top, 10)
+            .padding(.top, 4)
+            if let place {
+                HStack(spacing: 6) {
+                    Icon("git-branch", size: 14, color: T.ink3)
+                    Text(place).font(.mono(12)).foregroundStyle(T.ink3).lineLimit(1).truncationMode(.middle)
+                }
+                .padding(.top, 8)
+            }
         }
     }
-}
 
-struct StatTile: View {
-    let value: String
-    let label: String
-    var warn = false
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(value).font(.mono(22, .medium)).foregroundStyle(warn ? T.warning : T.ink)
-            Text(label).font(.sans(12)).foregroundStyle(T.ink2)
+    /// Only states that need a look: no chip for Idle, Agent ready or a plain PR.
+    private var chip: (String, Color)? {
+        if store.waitingForLimit(ws) { return ("Waiting for limit", T.warning) }
+        switch store.status(of: ws).0 {
+        case "Asks you", "Stuck", "PR ready": return ("Needs you", T.warning)
+        case let s where s.hasSuffix("running"): return ("Working", T.accent)
+        default: return nil
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(T.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
+    }
+
+    private var lastActive: Date? { store.tasks(in: ws.id).compactMap(\.lastActive).max() }
+
+    /// The repo and branch, only when the branch is not the default or the repo is local.
+    private var place: String? {
+        let repo = ws.allRepos[0]
+        if repo == "local" { return "local" }
+        guard let o = store.repoOverview(ws.id, repo), o.status.branch != o.defaultBranch else { return nil }
+        return "\(repo.repoName) · \(o.status.branch)"
     }
 }
 
