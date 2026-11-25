@@ -71,7 +71,7 @@ export function keptTailStart(events: AgentLogEvent[], keep = 2): number {
   return coverOpenCalls(events, users[users.length - keep]!);
 }
 
-/** Rough size of an event in tokens, from the log fields alone (for choosing the half point). */
+/** Rough size of an event in tokens, from the log fields alone (for sizing the verbatim tail). */
 function eventSize(e: AgentLogEvent): number {
   switch (e.type) {
     case "user_message": case "assistant_text": return Math.ceil(e.text.length / 4);
@@ -83,24 +83,27 @@ function eventSize(e: AgentLogEvent): number {
 }
 
 /**
- * Tier 2 cut: where the verbatim part starts. The summary covers roughly the older half by size, but the last
- * `keep` user turns always stay. 0 means nothing can be summarized.
+ * Tier 2 cut: where the verbatim tail starts. The tail is the latest user turns, at most `keepTurns` of them and at
+ * most `keepTokens` tokens (by `eventSize`), but never less than the last user turn. Everything before it is
+ * summarized. 0 means nothing can be summarized.
  */
-export function summaryCut(events: AgentLogEvent[], keep: number): number {
-  const kept = keptTailStart(events, keep);
-  if (kept === 0) return 0;
-  const sizes = events.map(eventSize);
-  const total = sizes.reduce((a, b) => a + b, 0);
-  let run = 0;
-  let mid = 0;
-  for (; mid < events.length; mid++) {
-    run += sizes[mid]!;
-    if (run >= total / 2) break;
+export function summaryCut(events: AgentLogEvent[], keepTurns: number, keepTokens: number): number {
+  const users: number[] = [];
+  events.forEach((e, i) => {
+    if (e.type === "user_message") users.push(i);
+  });
+  if (users.length === 0) return 0;
+  let start = users[users.length - 1]!;
+  let size = 0;
+  for (let i = start; i < events.length; i++) size += eventSize(events[i]!);
+  for (let k = 2; k <= keepTurns && k <= users.length; k++) {
+    const from = users[users.length - k]!;
+    for (let i = from; i < start; i++) size += eventSize(events[i]!);
+    if (size > keepTokens) break;
+    start = from;
   }
-  let half = mid;
-  while (half < events.length && events[half]!.type !== "user_message") half++;
-  if (half >= events.length) half = kept; // no user turn after the middle: keep only what the floor demands
-  return coverOpenCalls(events, Math.min(kept, half));
+  if (start === 0) return 0;
+  return coverOpenCalls(events, start);
 }
 
 /** The latest tier-2 compaction in `all`, or -1. */

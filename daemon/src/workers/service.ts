@@ -68,6 +68,8 @@ export function createWorkerService(deps: { manager: WorkerManager; store: Store
           task: id, workspace, repo: a.repo, title: a.title, brief, criteria, provider: a.provider, branch: a.branch,
           // The lead's model wins; then the user's pick at plan.start (for the workspace's default CLI); then the workspace default.
           ...(model ? { model } : {}),
+          // The user's permission mode at plan.start (docs/protocol.md, "Permission modes"); absent = auto.
+          ...(plan.worker_permission ? { permission: plan.worker_permission } : {}),
           ...(planned?.check ? { check: planned.check } : {}),
         });
         return done(`Task ${id} (plan task ${a.task}) queued on branch ${a.branch} with ${a.provider}${model ? ` (model ${model})` : ""}. Refer to it as task ${id} from now on.`);

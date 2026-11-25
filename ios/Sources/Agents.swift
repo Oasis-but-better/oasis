@@ -190,10 +190,10 @@ struct UsageSummary {
     var balance: Balance?
     var costToday: Double
     var cost7dAvg: Double
-    var tokensToday: Int
-    var cacheHit: Double
-    /// Input tokens per output token.
-    var ioRatio: Double?
+    /// Today's tokens: input served from the cache, input not served from it (fresh input and cache writes), and output.
+    var cachedIn: Int
+    var uncachedIn: Int
+    var out: Int
     /// Plan windows of a subscription lead.
     var windows: [LimitWindow] = []
 
@@ -203,38 +203,45 @@ struct UsageSummary {
         case .api:
             return UsageSummary(billing: .api,
                                 balance: m.info.hasBalance ? Balance(amount: 14.62, currency: "USD", readAt: now.addingTimeInterval(-4 * 60)) : nil,
-                                costToday: 0.37, cost7dAvg: 0.52, tokensToday: 1_820_000, cacheHit: 0.94, ioRatio: 38)
+                                costToday: 0.37, cost7dAvg: 0.52, cachedIn: 1_680_000, uncachedIn: 96_000, out: 44_000)
         case .subscription:
-            return UsageSummary(billing: .subscription, balance: nil, costToday: 0, cost7dAvg: 0, tokensToday: 640_000, cacheHit: 0.81, ioRatio: 24, windows: [
+            return UsageSummary(billing: .subscription, balance: nil, costToday: 0, cost7dAvg: 0, cachedIn: 508_000, uncachedIn: 112_000, out: 20_000, windows: [
                 LimitWindow(label: "5-hour", used: 0.18, resets: now.addingTimeInterval(3 * 3600 + 25 * 60)),
                 LimitWindow(label: "Weekly", used: 0.34, resets: AppStore.next(weekday: 5, hour: 14, minute: 20, after: now)),
             ])
         }
     }
 
-    init(billing: Billing, balance: Balance?, costToday: Double, cost7dAvg: Double, tokensToday: Int, cacheHit: Double, ioRatio: Double?, windows: [LimitWindow] = []) {
+    init(billing: Billing, balance: Balance?, costToday: Double, cost7dAvg: Double, cachedIn: Int, uncachedIn: Int, out: Int, windows: [LimitWindow] = []) {
         self.billing = billing; self.balance = balance; self.costToday = costToday; self.cost7dAvg = cost7dAvg
-        self.tokensToday = tokensToday; self.cacheHit = cacheHit; self.ioRatio = ioRatio; self.windows = windows
+        self.cachedIn = cachedIn; self.uncachedIn = uncachedIn; self.out = out; self.windows = windows
     }
 
-    /// From the snapshot's `usage`. The input to output ratio comes from `tokens_in_today` and `tokens_out_today`.
+    /// From the snapshot's `usage`: cached = cache reads, uncached = fresh input plus cache writes, as the daemon counts them.
     init?(wire j: JSON?) {
         guard let j, let b = Billing(rawValue: j["billing"]?.string ?? "") else { return nil }
         var balance: Balance?
         if let x = j["balance"], let amount = x["amount"]?.double {
             balance = Balance(amount: amount, currency: x["currency"]?.string ?? "USD", readAt: x["read_at"]?.string.flatMap(Wire.date) ?? .now)
         }
+        let input = j["tokens_in_today"]?.int ?? 0
+        let cached = min(input, j["tokens_cache_read_today"]?.int ?? 0)
         self.init(billing: b, balance: balance, costToday: j["cost_today"]?.double ?? 0, cost7dAvg: j["cost_7d_avg"]?.double ?? 0,
-                  tokensToday: j["tokens_today"]?.int ?? 0, cacheHit: j["cache_hit_ratio"]?.double ?? 0,
-                  ioRatio: (j["tokens_out_today"]?.double).flatMap { $0 > 0 ? (j["tokens_in_today"]?.double ?? 0) / $0 : nil })
+                  cachedIn: cached, uncachedIn: input - cached, out: j["tokens_out_today"]?.int ?? 0)
     }
 }
 
 extension AppStore {
     /// The daemon's summary in live mode; the scripted one for the current lead in demo.
     func usageSummary(for ws: Workspace?) -> UsageSummary {
-        mode == .live ? (liveUsage ?? UsageSummary(billing: (ws?.agentModel ?? leadModel).billing, balance: nil, costToday: 0, cost7dAvg: 0, tokensToday: 0, cacheHit: 0, ioRatio: nil))
-                      : UsageSummary.demo(for: ws?.agentModel ?? leadModel)
+        let lead = ws?.agentModel ?? leadModel
+        guard mode == .live else { return UsageSummary.demo(for: lead) }
+        var u = liveUsage ?? UsageSummary(billing: lead.billing, balance: nil, costToday: 0, cost7dAvg: 0, cachedIn: 0, uncachedIn: 0, out: 0)
+        // A subscription lead's plan windows are its vendor's plan limits (the daemon reads them from the lead's own replies).
+        if u.billing == .subscription, u.windows.isEmpty, lead.provider == "anthropic" {
+            u.windows = planLimits.first { $0.provider == .claude }?.windows ?? []
+        }
+        return u
     }
 }
 
@@ -256,7 +263,7 @@ struct LeadLine: View {
 }
 
 /// Spend and tokens for the lead's billing. API: balance with its read time, today's cost, the 7-day average.
-/// Subscription: each plan window's share used and reset time. Both: tokens, cache hits, input to output.
+/// Subscription: each plan window's share used and reset time. Both: today's tokens as cached input, uncached input and output.
 struct UsageCard: View {
     @Environment(AppStore.self) private var store
     let usage: UsageSummary
@@ -264,7 +271,9 @@ struct UsageCard: View {
     var body: some View {
         Card(padding: 18) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(usage.billing == .api ? "Spend" : "Plan windows").font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                if usage.billing == .api || !usage.windows.isEmpty {
+                    Text(usage.billing == .api ? "Spend" : "Plan windows").font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                }
                 switch usage.billing {
                 case .api:
                     if let b = usage.balance {
@@ -292,10 +301,11 @@ struct UsageCard: View {
                         }
                     }
                 }
-                Hairline(inset: 0).padding(.vertical, 2)
-                row("Tokens today", Tokens.short(usage.tokensToday))
-                row("Cache hits", "\(Int((usage.cacheHit * 100).rounded()))%")
-                if let r = usage.ioRatio { row("Input to output", "\(Int(r.rounded())) to 1") }
+                if usage.billing == .api || !usage.windows.isEmpty { Hairline(inset: 0).padding(.vertical, 2) }
+                Text("Tokens today").font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                row("Cached input", Tokens.short(usage.cachedIn))
+                row("Uncached input", Tokens.short(usage.uncachedIn))
+                row("Output", Tokens.short(usage.out))
             }
         }
     }
@@ -327,6 +337,14 @@ enum ErrorText {
             s += " Resets \(day.isEmpty ? "at" : "on") **\(day)\(time)**."
         }
         return s
+    }
+
+    /// A lead turn parked on a usage limit: "Waiting for the limit · resumes 3:00 PM", or with a fallback model
+    /// "Limit reached · using deepseek/deepseek-chat until 3:00 PM".
+    static func limit(resume: Date, fallback: String?) -> String {
+        let time = resume.formatted(date: Calendar.current.isDateInToday(resume) ? .omitted : .abbreviated, time: .shortened)
+        if let fallback, !fallback.isEmpty { return "Limit reached · using `\(fallback)` until **\(time)**" }
+        return "Waiting for the limit · resumes **\(time)**"
     }
 }
 

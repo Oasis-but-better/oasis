@@ -28,11 +28,11 @@ How the session log on the Mac becomes what the app shows. These rules were writ
 | `oasis.propose_memory` | Memory card above the composer: the note as editable text, a one-line reason, Discard and Save to memory. Then a "Saved to memory" row that opens to the saved note, or a quiet "Memory not saved" row | Changes what the agent reads every session, so you decide and can edit the wording. Answered with `ask.answer` on the proposal's `input.id`: `answers: [{text}]` saves, `skipped: true` discards (see [protocol.md](protocol.md)) |
 | `user_action` (from the app) | Centred status: "You merged PR #62", "You merged PR #62 with squash" for a non-default method, "You closed PR #62", "You added you/pebble-api", "You removed …" | Done by you, not the agent |
 | `worker_report` | A centred "Update from task N" row where the next turn starts | Says why the agent woke. The card shows the result |
-| `compacted` | "Compacted after 1 h idle" (or "Compacted at 80% of context") row; opens to the summary as Markdown, capped at 240 pt | Runs when the context passes 80% of its limit, or after 1 hour idle while the cache is still warm, so the summary reuses the cached prefix. Rules in [../daemon/agent-loop.md](../daemon/agent-loop.md). The next message starts on the summary |
+| `compacted` | "Compacted after 50 min idle" (or "Compacted at 80% of context") row; opens to the summary as Markdown, capped at 240 pt | Runs when the context passes 80% of its limit, or after 50 minutes idle when the context is over `compact_idle_min_tokens` (default 60K): while the cache is still warm, so the summary reuses the cached prefix, or with `compact_idle_mode: on_return` just before the next message's request. Rules in [../daemon/agent-loop.md](../daemon/agent-loop.md). The next message starts on the summary |
 | `compacted` with `reason: "prune"` | Quiet centred row "Pruned old output of N tool results (A to B tokens)"; no summary card | Tier 1: no model call. The old results are stubs from then on |
 | `decision` | Quiet centred row "Decision recorded: <title>"; the Decisions page lists it. The `oasis.record_decision` call itself leaves no row | The agent logs something you settled. Fields below |
 | `decision_updated` | Nothing in the chat; the Decisions page shows the new status | Your retire or restore, with its note |
-| `error` | Error row in the chat with the code and, for a limit, when it resets | The lead's model call failed after its retries; the turn stopped |
+| `error` | Error row in the chat with the code and, for a limit, when it resets. With `resume_at`: "Waiting for the limit · resumes 3:00 PM"; with `fallback_model` too: "Limit reached · using <model> until 3:00 PM" | The lead's model call failed after its retries; the turn stopped. A limit with a known reset runs the turn again at `resume_at` (or at once on `lead_fallback_model`); see [../daemon/agent-loop.md](../daemon/agent-loop.md), "Failures" |
 | Day boundary (derived) | Divider from the first message's time: today `2:02 PM`, yesterday `Yesterday 8:47 AM`, within 6 days `Thursday 8:47 AM`, older `3 Nov` | The time matters less as the day ages |
 
 **Fields of two agent events the chat does not show directly:**
@@ -42,7 +42,7 @@ compacted   reason: idle | size | manual | prune, idle_minutes, tokens_before, t
 decision    id (d1, d2…), workspace, title, decision, why, rejected (strings), source_seq (the user message it came from; the app quotes that message as the source)
 decision_updated   id, status (active | retired), note, source (ios | tui)
 context     tasks, prs, plan (id, version), plan_limits, pending (asks, approvals, memory proposals), pushback (gentle | balanced | firm; the level the request's system prompt used)
-error       code, resets_at, message
+error       code, resets_at, message, resume_at (the turn runs again then), fallback_model (provider/model used until then)
 ```
 
 `context` is appended before each model request; the chat never shows it. `oasis.ask_user` carries `questions` (1 to 3, each with `question`, `options`, optional `multi`); the example log's older single `question` form is read as one question.
@@ -74,7 +74,9 @@ thinking   visibility: full | summary | hidden | none
 
 ## Worker approvals
 
-Workers run in auto mode. Auto mode lets most commands through and blocks risky ones, such as installs outside the worktree. A blocked worker first tries other ways. When every way stays blocked, it reports `approval_needed` with the command and what it tried. The agent turns that into `oasis.request_approval`. Your answer goes back as `user_answer`: "Allow once" runs that one command; a deny note goes to the worker as its next instruction. Nothing becomes a standing rule.
+Workers run in auto mode unless the task has another permission mode (see [protocol.md](protocol.md), "Permission modes"). Auto mode lets most commands through and blocks risky ones, such as installs outside the worktree. A blocked worker first tries other ways. When every way stays blocked, it reports `approval_needed` with the command and what it tried. The agent turns that into `oasis.request_approval`. Your answer goes back as `user_answer`: "Allow once" runs that one command; a deny note goes to the worker as its next instruction. Nothing becomes a standing rule.
+
+In `approval-required` and `auto-edits` modes a live runtime asks before it acts: the worker logs `approval_request` and the task's `request` holds it. The task page and the inbox show an approval card with Allow once, Allow for this session or Always where `scopes` offers them, and Deny with a note. The answer goes as `task.approve` or `task.deny` and is logged as `approval_answer`. In `full` and for edits in `auto-edits`, the daemon allows by itself and logs `approval_answer` with `source: "policy"`.
 
 ## Worker events
 
@@ -88,7 +90,13 @@ Worker events update the worker card in the chat and fill the task transcript. T
 | `evidence` | Nothing | Evidence in the PR review |
 | `pr_opened`, `pr_updated` | "Task N is ready" card | A step |
 | `provider_error` | Error row in the chat | A step; the branch is kept |
+| `checkpoint` | Nothing | Nothing in the stream; the task page lists each run with its diff and a Revert action |
+| `reverted` | Nothing | A centred row "Reverted to run N" |
 | `approval_needed` | "Waiting for you" tag; the task page has "Allow once" and "Answer in chat" | A step with the blocked command |
+| `approval_request` | "Waiting for you" tag | A step with what the worker asks (`kind`, `title`, `reason`); the approval card while the task's `request` holds it |
+| `approval_answer` | Nothing | A centred row: "Allowed once", "Allowed for the session", "Always allowed" or "Denied", with "(auto)" when `source` is `policy` |
+| `interrupted` | Nothing | A centred row "Stopped by you" |
+| `message` with `steer: true` | Nothing | A "Note to the worker" bubble marked "sent while running" |
 
 ## Worker transcript rows
 
@@ -102,7 +110,7 @@ The transcript shows only what the log holds. It invents no narration and no ses
 - **`message role=assistant`:** the worker's words, as Markdown prose.
 - **Grouping, as the vendor CLIs do:** back-to-back `bash` calls fold into one "Ran N commands" step. Back-to-back `read` and `search` calls fold into "Explored N files". The step opens to each command with its first output lines, and shows "· N failed" when any failed. A lone call keeps its own title ("Ran git status").
 - **Work groups:** three or more back-to-back thoughts and steps fold into one row, as the Claude app does: "Ran 14 commands · explored 9 files · 6 thoughts", with "· N failed" when any failed. Closed, it names the last step. The live tail stays open. Prose, notes, checks, PR steps, errors and run markers never fold. The task page uses the same groups and shows the last ten items with "Show N earlier".
-- **Worker status:** the task page and transcript show one status card from the task's status and the `ts` of its newest log line of any type (thinking and usage count): "Working" with dots; "No activity for N min" after 3 minutes with no line while running (a long command or a stall); "Queued"; "Waiting for you"; "Not running" with the reason; "Finished". It names the last step and its age.
+- **Worker status:** the task page and transcript show one status card from the task's status and the `ts` of its newest log line of any type (thinking and usage count): "Working" with dots; "No activity for N min" after 3 minutes with no line while running (a long command or a stall); "Queued"; "Waiting for you"; "Waiting for the usage limit · resumes 3:00 PM" (`waitingLimit`); "Not running" with the reason; "Finished". It names the last step and its age.
 - **Paths:** shown relative to the worktree.
 - **Antigravity output:** the "Created At", "Completed At", "Command exited with code 0" and "Command output:" lines are dropped.
 
@@ -118,7 +126,12 @@ tool_result  ok, summary, output (truncated, full copy in spill)
 check        command, ok, summary, output
 phase        plan | build | check | pr
 usage        tokens_in, tokens_out, limit_state
+checkpoint   run, ref (refs/oasis/<machine>/<workspace>/task-N/run-M), commit, parent, session? (the vendor session id; logged by the daemon after each run)
+reverted     run, ref, saved, source (logged by the daemon on task.revert)
 error        code, resets_at
+approval_request   request, kind: command | edit | permission | tool, title, reason, scopes (a live runtime asks the user)
+approval_answer    request, decision: approve | deny, scope, note, source (user | policy)
+interrupted        source (task.interrupt ended the turn)
 ```
 
 - **The same view for every vendor.** An `edit` from Claude Code and an `edit` from Codex show as the same row, with the file and +/− counts. Only the provider icon on the step differs.

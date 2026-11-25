@@ -4,6 +4,7 @@
 import { AGENT_EVENT_TYPES, WORKER_EVENT_TYPES } from "./events.ts";
 import type { AgentLogEvent, LogEvent, WorkerLogEvent } from "./events.ts";
 import { COMMAND_NAMES, REFRESH_KINDS } from "./commands.ts";
+import { PERMISSION_MODES, WORKER_PROVIDERS } from "./common.ts";
 import type { Command } from "./commands.ts";
 import type { ClientFrame, ServerFrame, TypedCommandFrame } from "./frames.ts";
 
@@ -34,7 +35,8 @@ const thinkingShape = {
   chars: opt(num),
 };
 const answerItem = shape({ question: opt(str), pick: opt(num), text: opt(str) });
-const provider = oneOf("claude-code", "codex", "antigravity");
+const provider = oneOf(...WORKER_PROVIDERS);
+const permission = oneOf(...PERMISSION_MODES);
 
 // Envelope fields (seq, ts, session, type) are checked separately.
 const askQuestion = shape({ question: str, options: arr(str), multi: opt(bool) });
@@ -73,16 +75,16 @@ const agentBodies: Record<(typeof AGENT_EVENT_TYPES)[number], V> = {
     tasks: arr(shape({ id: num, title: str, status: str })),
     prs: arr(shape({ id: num, task: num, state: str })),
     plan: opt(nullable(shape({ id: str, version: num }))),
-    plan_limits: arr(shape({ provider, used: opt(num), resets_at: opt(str) })),
+    plan_limits: arr(shape({ provider, used: opt(num), resets_at: opt(str), plan: opt(str), account: opt(str) })),
     pending: shape({ asks: arr(str), approvals: arr(str), memory: arr(str) }),
     pushback: opt(oneOf("gentle", "balanced", "firm")),
   }),
   worker_report: shape({ tasks: arr(num) }),
-  error: shape({ code: str, resets_at: opt(str), message: opt(str) }),
+  error: shape({ code: str, resets_at: opt(str), message: opt(str), resume_at: opt(str), fallback_model: opt(str) }),
 };
 
 const workerBodies: Record<(typeof WORKER_EVENT_TYPES)[number], V> = {
-  message: shape({ role: oneOf("assistant", "user"), text: str }),
+  message: shape({ role: oneOf("assistant", "user"), text: str, steer: opt(bool) }),
   thinking: shape(thinkingShape),
   tool_call: shape({
     kind: oneOf("read", "edit", "bash", "search", "web", "other"), target: str, vendor_tool: str, call: opt(str),
@@ -97,6 +99,16 @@ const workerBodies: Record<(typeof WORKER_EVENT_TYPES)[number], V> = {
   pr_updated: shape({ pr: num, summary: str }),
   provider_error: shape({ provider, code: str, resets_at: opt(str), branch_saved: bool }),
   retry: shape({ attempt: num }),
+  checkpoint: shape({ run: num, ref: str, commit: str, parent: str, session: opt(str) }),
+  reverted: shape({ run: num, ref: str, saved: str, source: opt(str) }),
+  approval_request: shape({
+    request: str, kind: oneOf("command", "edit", "permission", "tool"), title: str, reason: opt(str),
+    scopes: arr(oneOf("once", "session", "always")),
+  }),
+  approval_answer: shape({
+    request: str, decision: oneOf("approve", "deny"), scope: opt(oneOf("once", "session", "always")), note: opt(str), source: opt(str),
+  }),
+  interrupted: shape({ source: opt(str) }),
   evidence: shape({
     kind: oneOf("screenshot", "recording", "log"), caption: str, seconds: opt(num), file: opt(str),
   }),
@@ -152,12 +164,16 @@ const commandArgs: Record<Command["cmd"], V> = {
   "approval.allow": shape({ task: num, call: str }),
   "approval.deny": shape({ task: num, call: str, note: opt(str) }),
   "task.note": shape({ task: num, text: str }),
+  "task.approve": shape({ task: num, request: str, scope: opt(oneOf("once", "session", "always")) }),
+  "task.deny": shape({ task: num, request: str, note: opt(str) }),
+  "task.steer": shape({ task: num, text: str }),
+  "task.interrupt": shape({ task: num }),
   "pr.request_changes": shape({
     pr: num, note: str, provider: opt(provider),
     line_comments: opt(arr(shape({ path: str, line: num, code: opt(str), text: str }))),
   }),
-  "plan.start": shape({ plan: str, version: num, model: opt(str) }),
-  "task.retry": shape({ task: num, note: opt(str), model: opt(str) }),
+  "plan.start": shape({ plan: str, version: num, model: opt(str), permission: opt(permission) }),
+  "task.retry": shape({ task: num, note: opt(str), model: opt(str), permission: opt(permission) }),
   "task.stop": shape({ task: num }),
   "pr.merge": shape({ pr: num, method: opt(oneOf("squash", "merge", "rebase")) }),
   "pr.close": shape({ pr: num }),
@@ -182,12 +198,18 @@ const commandArgs: Record<Command["cmd"], V> = {
   "repo.add": shape({ workspace: str, repo: str }),
   "repo.remove": shape({ workspace: str, repo: str }),
   "settings.update": shape({
+    user_name: opt(str), merge_method: opt(oneOf("merge", "squash", "rebase")),
     pushback: opt(oneOf("gentle", "balanced", "firm")), agent_provider: opt(str), agent_model: opt(str),
     worker_provider: opt(provider), auto_rebase: opt(bool), max_workers: opt(num), lead_can_merge: opt(bool), push_enabled: opt(bool),
     context_limit: opt((v) => v === null || num(v)),
     worker_models: opt(recOf(provider, (v) => v === null || str(v))),
-    compact_prune_ratio: opt(num), compact_summary_ratio: opt(num), compact_keep_turns: opt(num),
+    compact_prune_ratio: opt(num), compact_summary_ratio: opt(num), compact_keep_turns: opt(num), compact_keep_tokens: opt(num),
     compact_model: opt((v) => v === null || str(v)), decisions_export: opt(bool),
+    compact_idle_min_tokens: opt(num), compact_idle_mode: opt(oneOf("before_cache_expiry", "on_return", "never")),
+    lead_fallback_model: opt((v) => v === null || str(v)),
+    worker_homes: opt(recOf(provider, (v) => v === null || str(v))),
+    worker_efforts: opt(recOf(provider, (v) => v === null || str(v))),
+    claude_runtime: opt(oneOf("sdk", "print")),
   }),
   "provider.connect": shape({ provider: str }),
   "provider.disconnect": shape({ provider: str }),
@@ -200,6 +222,8 @@ const commandArgs: Record<Command["cmd"], V> = {
   "repo.prs": shape({ workspace: str, repo: str, state: oneOf("open", "merged", "closed"), cursor: opt(str), fresh: opt(bool) }),
   "pr.view": shape({ workspace: str, repo: str, number: num, fresh: opt(bool) }),
   "task.transcript": shape({ task: num }),
+  "task.run_diff": shape({ task: num, run: num }),
+  "task.revert": shape({ task: num, run: num }),
   "evidence.get": shape({ pr: num, item: opt(str) }),
   "attachment.upload": shape({ id: str, name: str, type: str }),
   "device.revoke": shape({ device: str }),
@@ -250,7 +274,7 @@ export function parseClientFrame(input: unknown): Result<ClientFrame> {
   }
 }
 
-const isEntity = oneOf("workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "repo_overview", "repo_prs", "gh_pr");
+const isEntity = oneOf("workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "lead_account", "tool", "stats", "repo_overview", "repo_prs", "gh_pr");
 
 /** Parse a frame the daemon sent. Snapshot bodies are checked for their top-level keys only. */
 export function parseServerFrame(input: unknown): Result<ServerFrame> {

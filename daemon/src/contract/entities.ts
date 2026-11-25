@@ -1,7 +1,7 @@
 // State entities carried by `snapshot` and `state` frames (docs/protocol.md).
 // Shapes are provisional where the docs only name the entity; they follow ios/Sources/Model.swift.
 
-import type { Billing, MergeMethod, Pushback, TaskStatus, WorkerProvider } from "./common.ts";
+import type { ApprovalScope, Billing, MergeMethod, PermissionMode, Pushback, TaskStatus, WorkerProvider } from "./common.ts";
 
 export interface Machine {
   id: string;
@@ -11,6 +11,10 @@ export interface Machine {
   /** Hardware model, e.g. "Mac mini". */
   model?: string;
   version: string;
+  /** When this daemon started (ISO time), for "up 3 days". */
+  started_at?: string;
+  /** The tailnet's domain, such as `tail1234.ts.net`, when Tailscale is running on this Mac. */
+  tailnet?: string;
 }
 
 export interface Repo {
@@ -63,6 +67,23 @@ export interface Task {
   provider: WorkerProvider;
   /** The model the worker ran with (`--model`). Absent = the CLI's default. */
   model?: string;
+  /** What the worker may do without asking. Absent = `auto`. */
+  permission?: PermissionMode;
+  /** A live runtime request waiting on the user (status `waiting`); answered with `task.approve` / `task.deny`. */
+  request?: TaskRequest;
+}
+
+/** A vendor permission request the worker is paused on (the `approval_request` event, as state). */
+export interface TaskRequest {
+  id: string;
+  /** `command` (a shell command), `edit` (file changes), `permission` (wider access), `tool` (another tool call). */
+  kind: "command" | "edit" | "permission" | "tool";
+  /** One line for the card: the command, the files, or the tool. */
+  title: string;
+  reason?: string;
+  /** The scopes this vendor can grant; `once` is always there. */
+  scopes: ApprovalScope[];
+  asked_at: string;
 }
 
 export interface FileChange {
@@ -219,6 +240,8 @@ export interface Plan {
   started_at?: string;
   /** The user's model choice at `plan.start`. Applies to tasks run by the workspace's default worker CLI. */
   worker_model?: string;
+  /** The permission mode the user picked at `plan.start` for this plan's tasks. Absent = `auto`. */
+  worker_permission?: PermissionMode;
 }
 
 export interface PlanLimitWindow {
@@ -233,6 +256,12 @@ export interface PlanLimit {
   provider: WorkerProvider;
   /** e.g. "Gemini Models" for Antigravity groups. */
   group?: string;
+  /** The vendor plan's display name: "Max 20x", "Max 5x", "Pro", "AI Pro", "AI Ultra", "Plus", "Free". Absent = unknown. */
+  plan?: string;
+  /** The account's email, when known. */
+  account?: string;
+  /** `lead` when read from the lead's own provider replies (the `claude-code` row of a Claude subscription lead). Such a row is not replaced by the worker CLI's own account. Absent = read from the worker CLI. */
+  source?: "lead";
   windows: PlanLimitWindow[];
   /** When the daemon read it. */
   read_at: string;
@@ -247,6 +276,10 @@ export interface UsageSummary {
   /** Input and output tokens since local midnight; the app derives the in:out ratio. */
   tokens_in_today: number;
   tokens_out_today: number;
+  /** Input tokens served from the provider's cache since local midnight. `tokens_in_today` minus this and the writes is the fresh input. */
+  tokens_cache_read_today: number;
+  /** Input tokens written to the provider's cache since local midnight. */
+  tokens_cache_write_today: number;
   cache_hit_ratio: number;
 }
 
@@ -264,7 +297,12 @@ export interface PushStatus {
   sandbox: boolean;
 }
 
+/** `before_cache_expiry`: after 50 minutes idle, while the cache is warm. `on_return`: when the user next sends, before that request. `never`: off. */
+export type CompactIdleMode = "before_cache_expiry" | "on_return" | "never";
+
 export interface Settings {
+  /** What the user wants to be called. The lead's prompt uses it. Absent = not set. */
+  user_name?: string;
   pushback: Pushback;
   agent_provider: string;
   /** The lead's model id within `agent_provider`. Absent = the provider's default. */
@@ -288,12 +326,26 @@ export interface Settings {
   compact_prune_ratio?: number;
   /** Tier 2 (rolling summary) share. Absent = 0.8. */
   compact_summary_ratio?: number;
-  /** User turns kept verbatim. Absent = 10. */
+  /** User turns kept verbatim, at most. Absent = 4. */
   compact_keep_turns?: number;
+  /** Token budget of the verbatim tail (2,000 to 200,000). Absent = 12,000. */
+  compact_keep_tokens?: number;
   /** `provider/model` that writes summaries. Absent = the lead's own model. */
   compact_model?: string;
   /** Workers keep `docs/decisions.md` in their PRs. Absent = off. */
   decisions_export?: boolean;
+  /** Idle compaction runs only when the context is above this many tokens. Absent = 60,000. */
+  compact_idle_min_tokens?: number;
+  /** When idle compaction runs. Absent = `before_cache_expiry`. */
+  compact_idle_mode?: CompactIdleMode;
+  /** `provider/model` the lead uses at a usage limit until it resets, instead of waiting. Absent = wait. */
+  lead_fallback_model?: string;
+  /** Config folder per worker CLI: `CLAUDE_CONFIG_DIR` for Claude Code, `CODEX_HOME` for Codex. Absent = the CLI's own. */
+  worker_homes?: Partial<Record<WorkerProvider, string>>;
+  /** Reasoning effort per worker CLI. Absent = the CLI's default. */
+  worker_efforts?: Partial<Record<WorkerProvider, string>>;
+  /** Runtime for Claude Code workers: `sdk` (default) or `print` (`claude -p`, the fallback). */
+  claude_runtime?: "sdk" | "print";
   /** Written by the daemon (`push.configure`, `settings.update`); status only. */
   push?: PushStatus;
 }
@@ -334,6 +386,10 @@ export interface WorkerCliStatus {
   account?: string;
   /** The plan the vendor reports ("Pro", "Free"). Absent when the CLI does not say. */
   plan?: string;
+  /** The signed-in account's email, as the CLI reports it (`claude auth status`, the Codex id token). Absent when unknown. */
+  email?: string;
+  /** The config folder this CLI runs with, from `worker_homes` (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`). Absent = the CLI's default. */
+  config_dir?: string;
   /** What to do on the Mac when it is missing or signed out. */
   hint?: string;
   /** Models the CLI can run on, from the CLI itself where it can list them. "Default" (no flag) is always the app's own first option. */
@@ -341,6 +397,79 @@ export interface WorkerCliStatus {
   /** The model the CLI uses when given no flag, when it says so. */
   current_model?: string;
   checked_at: string;
+}
+
+/**
+ * What Oasis can do with one worker CLI (daemon/workers.md, "Capabilities"). The app shows a worker control only
+ * when its flag is true, and never decides by provider name.
+ */
+export interface WorkerCapabilities {
+  /** A stopped run continues the same vendor session with a new message (notes, answers, limit resets). */
+  resume: boolean;
+  /** Runs inside a sandbox that limits writes to the worktree. */
+  sandbox: boolean;
+  /** Oasis can set a reasoning effort for the run. */
+  reasoning_effort: boolean;
+  /** Oasis can pick the model (`worker_models`, `task.retry` `model`). */
+  model_choice: boolean;
+  /** Oasis passes the context limit setting to the CLI. */
+  context_limit: boolean;
+  /** Runs with its own config folder (`worker_homes`): another signed-in account. */
+  config_dir: boolean;
+  /** The vendor asks before a risky command and Oasis answers in its protocol (`task.approve`, `task.deny`). False: blocked commands come back as `approval_needed`. */
+  approvals: boolean;
+  /** A running worker takes a message mid-turn (`task.steer`). */
+  steer: boolean;
+  /** The current turn can be ended without closing the vendor session (`task.interrupt`). */
+  interrupt: boolean;
+  /** MCP servers can be handed to a session. */
+  mcp: boolean;
+  /** The runtime that drives this CLI on this Mac: `sdk`, `print`, `app-server`, `exec` or `acp`. */
+  runtime: string;
+}
+
+/** What one worker run changed. `from` is the previous checkpoint's commit, or the merge base for the first run. */
+export interface RunDiff {
+  task: number;
+  run: number;
+  ref: string;
+  commit: string;
+  from: string;
+  files: FileChange[];
+}
+
+/** The account the lead itself signs in with (a Claude plan's OAuth profile). Absent for an API key. */
+export interface LeadAccount {
+  /** pi-ai provider id, e.g. `anthropic`. */
+  provider: string;
+  plan?: string;
+  email?: string;
+}
+
+/** A dev tool on this Mac, read from the tool itself (daemon/src/daemon/toolStatus.ts). */
+export interface ToolStatus {
+  name: "git" | "gh" | "xcodebuild" | "tailscale";
+  installed: boolean;
+  /** "2.47.1", or Xcode's "16.2". Absent when not installed. */
+  version?: string;
+  /** xcodebuild only: how many simulators `xcrun simctl list devices available` shows. */
+  simulators?: number;
+  checked_at: string;
+}
+
+/** The last 7 days, counted from the session log. */
+export interface WeekStats {
+  /** Start of the window (ISO time). */
+  since: string;
+  /** PRs merged from the app, the terminal or the lead. */
+  prs_merged: number;
+  /** Tasks whose worker wrote to its log. */
+  tasks_run: number;
+  /** Active worker time: the gaps between a task's log lines, gaps over 10 minutes (waiting on you) left out. */
+  worker_seconds: number;
+  /** Tasks whose first check ran in the window, and how many of those passed. */
+  checks_total: number;
+  checks_first_try: number;
 }
 
 /** Entities a `state` frame can upsert. */
@@ -355,10 +484,18 @@ export interface EntityMap {
   pr_diff: { pr: number; files: FileChange[] };
   transcript: { task: number; events: unknown[] };
   evidence: { pr: number; items: unknown[] };
+  /** Reply to `task.run_diff`, id `<task>:<run>`: the run's checkpoint against the one before (or the branch base). */
+  run_diff: RunDiff;
   /** The lead's provider and model choices, id `global`. Sent again when a key or sign-in changes. */
   lead_catalog: { providers: LeadCatalogProvider[] };
   /** One worker CLI's status, id = its provider. */
   worker_cli: WorkerCliStatus;
+  /** The lead's own sign-in, id `global`; `value: null` when there is none. */
+  lead_account: LeadAccount;
+  /** One dev tool's status, id = its name. */
+  tool: ToolStatus;
+  /** The last 7 days, id `week`. Sent again on `refresh`. */
+  stats: WeekStats;
   /** Replies to `repo.overview` (id `<workspace>|<repo>`), `repo.prs` (id `<workspace>|<repo>|<state>|<cursor or 0>`) and `pr.view` (id `<workspace>|<repo>|<number>`). */
   repo_overview: RepoOverview;
   repo_prs: RepoPrPage;
@@ -368,5 +505,5 @@ export interface EntityMap {
 export type EntityName = keyof EntityMap;
 
 export const ENTITY_NAMES = [
-  "workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "lead_catalog", "worker_cli", "repo_overview", "repo_prs", "gh_pr",
+  "workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "lead_account", "tool", "stats", "repo_overview", "repo_prs", "gh_pr",
 ] as const satisfies readonly EntityName[];

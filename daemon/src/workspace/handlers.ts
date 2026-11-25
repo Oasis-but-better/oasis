@@ -15,6 +15,8 @@ type Ctx = Omit<CommandContext, "tx">;
 export interface WorkerControl {
   stop(workspace: string): Promise<void>;
   finish(workspace: string): Promise<void>;
+  /** The workspace was deleted: drop what the workers kept for it outside the workspace folder (checkpoint refs in the repos). */
+  forget?(workspace: Workspace): Promise<void>;
 }
 
 export const noWorkers: WorkerControl = { async stop() {}, async finish() {} };
@@ -159,6 +161,7 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager; worke
       tx.remove("workspaces", ws.id);
       // Disk goes only after commit, and only for folders Oasis made. A folder source is never deleted.
       if (ws.managed === true) tx.afterCommit(() => manager.removeDir(ws.folder));
+      tx.afterCommit(() => void workers.forget?.(ws).catch(() => undefined));
       tx.afterCommit(() => ctx.bus.emit("state", { entity: "workspace", id: ws.id, value: null }));
       return { deleted: true };
     },

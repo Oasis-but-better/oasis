@@ -3,7 +3,7 @@
 // instead and has its own class.
 
 import { join } from "node:path";
-import type { PlanLimit, WorkerEvent, WorkerProvider } from "../contract/index.ts";
+import type { PlanLimit, WorkerCapabilities, WorkerEvent, WorkerProvider } from "../contract/index.ts";
 import type { WorkerStartSpec } from "../core/index.ts";
 import { Channel } from "./channel.ts";
 import type { Proc } from "./process.ts";
@@ -40,6 +40,7 @@ export abstract class StreamAdapter implements WorkerRunAdapter {
   protected abstract buildArgs(i: LaunchInput): string[];
   protected abstract createMapper(): LineMapper;
   abstract readLimits(): Promise<PlanLimit[]>;
+  abstract capabilities(): WorkerCapabilities;
 
   private readonly tasks = new Map<number, TaskState>();
   /** Latest plan windows any run reported. */
@@ -51,6 +52,11 @@ export abstract class StreamAdapter implements WorkerRunAdapter {
     const st: TaskState = { spec, runs: 0, stopped: false };
     this.tasks.set(spec.task, st);
     this.launch(st, spec.brief);
+  }
+
+  restore(spec: WorkerStartSpec, session: string): void {
+    // `runs` starts high so the raw log of the next run does not overwrite an earlier one.
+    this.tasks.set(spec.task, { spec, runs: 1000 + Date.now() % 100_000, session, stopped: false });
   }
 
   setModel(task: number, model: string | undefined): void {

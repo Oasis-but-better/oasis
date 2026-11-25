@@ -159,7 +159,8 @@ export class GitHub {
 
   /** Push, then refresh title or body when given. With `content`, gh runs in its directory and uploads the attachments. */
   async updatePr(i: { cwd: string; repo: string; number: number; branch: string; title?: string; body?: string; content?: PrBodyFile }): Promise<void> {
-    await git(i.cwd, "push", "origin", i.branch);
+    // With lease: a worker's own rebase or a checkpoint revert rewrites the branch; a push nobody here saw still stops it.
+    await git(i.cwd, "push", "--force-with-lease", "origin", i.branch);
     const args = ["pr", "edit", String(i.number), "--repo", i.repo];
     if (i.title !== undefined) args.push("--title", i.title);
     args.push(...bodyArgs(i.body, i.content));

@@ -17,6 +17,7 @@ export function usageSummary(store: Store, clock: Clock): UsageSummary {
   let tokensIn = 0;
   let tokensOut = 0;
   let hit = 0;
+  let cacheWrite = 0;
   let context = 0;
   let billing: UsageSummary["billing"] = "api";
   for (const row of store.listUsage(weekAgo)) {
@@ -29,6 +30,7 @@ export function usageSummary(store: Store, clock: Clock): UsageSummary {
     tokensIn += u.context_tokens ?? 0;
     tokensOut += u.output ?? 0;
     hit += u.cache_hit ?? 0;
+    cacheWrite += u.cache_write ?? 0;
     context += u.context_tokens ?? 0;
   }
   const bal = store.get<{ amount: number; currency: string; read_at: string }>("settings", "balance:deepseek");
@@ -40,6 +42,8 @@ export function usageSummary(store: Store, clock: Clock): UsageSummary {
     tokens_today: tokens,
     tokens_in_today: tokensIn,
     tokens_out_today: tokensOut,
+    tokens_cache_read_today: hit,
+    tokens_cache_write_today: cacheWrite,
     cache_hit_ratio: context > 0 ? hit / context : 0,
   };
 }

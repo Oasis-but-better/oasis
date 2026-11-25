@@ -11,7 +11,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { PlanLimit, ToolKind, WorkerEvent } from "../contract/index.ts";
+import type { PlanLimit, ToolKind, WorkerCapabilities, WorkerEvent } from "../contract/index.ts";
+import { CODEX_EXEC_CAPS } from "./capabilities.ts";
 import { modelArgs } from "./model.ts";
 import { StreamAdapter, type LaunchInput } from "./streamAdapter.ts";
 import type { AdapterDeps, Blocked, LineMapper, RunOutcome } from "./types.ts";
@@ -212,11 +213,15 @@ function windowLabel(minutes: number): string {
 /** Last `rate_limits` of one rollout file's text, as a PlanLimit; null when there is none. */
 export function parseRolloutLimits(text: string, readAt: Date): PlanLimit | null {
   let found: Json | null = null;
+  let plan = "";
   for (const line of text.split("\n")) {
     if (!line.includes("rate_limits")) continue;
     try {
       const rl = obj(obj(obj(JSON.parse(line)).payload).rate_limits);
-      if (rl.primary || rl.secondary) found = rl;
+      if (rl.primary || rl.secondary) {
+        found = rl;
+        plan = str(rl.plan_type);
+      }
     } catch {
       /* partial line at the end of a live file */
     }
@@ -232,7 +237,8 @@ export function parseRolloutLimits(text: string, readAt: Date): PlanLimit | null
       resets_at: new Date(num(w.resets_at) * 1000).toISOString(),
     });
   }
-  return windows.length > 0 ? { provider: "codex", windows, read_at: readAt.toISOString() } : null;
+  const planName = plan ? plan.split(/[_\s-]+/).filter(Boolean).map((w) => w[0]!.toUpperCase() + w.slice(1)).join(" ") : "";
+  return windows.length > 0 ? { provider: "codex", ...(planName ? { plan: planName } : {}), windows, read_at: readAt.toISOString() } : null;
 }
 
 function newestRollout(root: string): string | null {
@@ -252,11 +258,13 @@ function newestRollout(root: string): string | null {
 }
 
 /** Reads Codex plan windows from the newest rollout file. `sessionsDir` is injectable. */
-export function createCodexLimitReader(opts: { sessionsDir?: string; now?: () => Date } = {}) {
-  const root = opts.sessionsDir ?? join(homedir(), ".codex", "sessions");
+export function createCodexLimitReader(opts: { sessionsDir?: string | (() => string); now?: () => Date } = {}) {
+  const dir = opts.sessionsDir;
   return {
     provider: "codex" as const,
     async read(): Promise<PlanLimit[]> {
+      // A function: `worker_homes` (CODEX_HOME) can change while the daemon runs.
+      const root = typeof dir === "function" ? dir() : dir ?? join(homedir(), ".codex", "sessions");
       if (!existsSync(root)) return [];
       const file = newestRollout(root);
       if (!file) return [];
@@ -271,9 +279,13 @@ export function createCodexLimitReader(opts: { sessionsDir?: string; now?: () =>
 export class CodexAdapter extends StreamAdapter {
   readonly provider = "codex" as const;
   protected defaultBin = "codex";
+
+  capabilities(): WorkerCapabilities {
+    return CODEX_EXEC_CAPS;
+  }
   private readonly limitReader: ReturnType<typeof createCodexLimitReader>;
 
-  constructor(deps: AdapterDeps & { sessionsDir?: string }) {
+  constructor(deps: AdapterDeps & { sessionsDir?: string | (() => string) }) {
     super(deps);
     this.limitReader = createCodexLimitReader({ sessionsDir: deps.sessionsDir, now: () => (deps.clock ?? { now: () => new Date() }).now() });
   }

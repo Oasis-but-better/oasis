@@ -180,7 +180,7 @@ struct PlanSheet: View {
             ForEach(v.tasks) { t in
                 taskCard(t, prior: prior?.tasks.first { $0.id == t.id }, editable: editable, number: number)
             }
-            if editable, let ws = store.workspace(plan.workspace) {
+            if editable, let ws = store.workspace(plan.workspace), store.caps(ws.workerProvider).modelChoice {
                 let p = ws.workerProvider
                 Card {
                     Row(icon: "cpu", title: "Worker model", detail: "For \(p.title) tasks") {

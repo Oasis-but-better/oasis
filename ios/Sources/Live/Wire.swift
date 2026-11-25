@@ -157,7 +157,7 @@ struct OutCommand: Codable, Identifiable {
 enum Wire {
     /// docs/protocol.md "Queues while away" = Yes (`QUEUEABLE_COMMANDS` in daemon/src/contract/commands.ts).
     static let queueable: Set<String> = ["chat.send", "ask.answer", "approval.allow", "approval.deny", "task.note",
-                                         "pr.request_changes", "attachment.upload"]
+                                         "task.approve", "task.deny", "task.steer", "pr.request_changes", "attachment.upload"]
 
     private static func formatter(_ options: ISO8601DateFormatter.Options) -> ISO8601DateFormatter {
         let f = ISO8601DateFormatter(); f.formatOptions = options; return f

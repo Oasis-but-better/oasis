@@ -3,7 +3,7 @@
 // Agent sessions and worker sessions both use `tool_call`, `tool_result` and `thinking`
 // with different fields: pick the union by the session prefix (see guards.ts).
 
-import type { Billing, DecisionStatus, Phase, Pushback, SessionId, Source, ThinkingVisibility, ToolKind, WorkerProvider } from "./common.ts";
+import type { ApprovalScope, Billing, DecisionStatus, Phase, Pushback, SessionId, Source, ThinkingVisibility, ToolKind, WorkerProvider } from "./common.ts";
 
 /** Fields the store adds to every line. */
 export interface Envelope {
@@ -265,6 +265,8 @@ export interface WorkerMessageEvent {
   type: "message";
   role: "assistant" | "user";
   text: string;
+  /** A user message sent into the running turn (`task.steer`), not as a new turn. */
+  steer?: boolean;
 }
 
 export interface WorkerToolCallEvent {
@@ -312,6 +314,10 @@ export interface ErrorEvent {
   code: string;
   resets_at?: string;
   message?: string;
+  /** Lead only: the stopped turn runs again by itself at this time (a usage limit with a known reset). */
+  resume_at?: string;
+  /** Lead only: `provider/model` the lead switched to instead of waiting (setting `lead_fallback_model`). */
+  fallback_model?: string;
 }
 
 export interface ApprovalNeededEvent {
@@ -364,6 +370,53 @@ export interface EvidenceEvent {
   batch?: string;
 }
 
+/** The vendor asked permission mid-turn and the worker is paused on it (permission mode `approval-required` or `auto-edits`). */
+export interface ApprovalRequestEvent {
+  type: "approval_request";
+  request: string;
+  kind: "command" | "edit" | "permission" | "tool";
+  title: string;
+  reason?: string;
+  scopes: ApprovalScope[];
+}
+
+/** How a runtime request was answered. `source: "policy"` = the task's permission mode answered it, not the user. */
+export interface ApprovalAnswerEvent {
+  type: "approval_answer";
+  request: string;
+  decision: "approve" | "deny";
+  scope?: ApprovalScope;
+  note?: string;
+  source?: string;
+}
+
+/** The user ended the worker's turn (`task.interrupt`). The vendor session stays open. */
+export interface InterruptedEvent {
+  type: "interrupted";
+  source?: string;
+}
+
+/** After each worker run: the worktree's state kept as a hidden commit (`refs/oasis/task-<N>/run-<M>`). */
+export interface CheckpointEvent {
+  type: "checkpoint";
+  run: number;
+  ref: string;
+  commit: string;
+  /** Branch HEAD when it was taken. */
+  parent: string;
+  /** The vendor's session id after the run, when known. A restart resumes it after a usage limit. */
+  session?: string;
+}
+
+/** The user put the worktree back to a checkpoint (`task.revert`). `saved` holds the state from before. */
+export interface RevertedEvent {
+  type: "reverted";
+  run: number;
+  ref: string;
+  saved: string;
+  source?: string;
+}
+
 export type WorkerEvent =
   | WorkerMessageEvent
   | ThinkingEvent
@@ -378,7 +431,12 @@ export type WorkerEvent =
   | PrUpdatedEvent
   | ProviderErrorEvent
   | RetryEvent
-  | EvidenceEvent;
+  | EvidenceEvent
+  | CheckpointEvent
+  | RevertedEvent
+  | ApprovalRequestEvent
+  | ApprovalAnswerEvent
+  | InterruptedEvent;
 
 // ---- Log lines ----
 
@@ -398,5 +456,6 @@ export const AGENT_EVENT_TYPES = [
 
 export const WORKER_EVENT_TYPES = [
   "message", "thinking", "tool_call", "tool_result", "check", "phase", "usage", "error",
-  "approval_needed", "pr_opened", "pr_updated", "provider_error", "retry", "evidence",
+  "approval_needed", "pr_opened", "pr_updated", "provider_error", "retry", "evidence", "checkpoint", "reverted",
+  "approval_request", "approval_answer", "interrupted",
 ] as const satisfies readonly WorkerEvent["type"][];

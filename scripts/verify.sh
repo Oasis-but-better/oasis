@@ -2,6 +2,10 @@
 # Repo gate. --fast: typecheck + unit tests. --full: typecheck + all tests (adds golden/integration).
 # Prints a final single line: VERIFY PASS or VERIFY FAIL.
 set -u
+# Keep the Mac awake for the run: a sleep mid-suite shows up as 10+ minute test timeouts.
+if [ -z "${VERIFY_AWAKE:-}" ] && command -v caffeinate >/dev/null; then
+  VERIFY_AWAKE=1 exec caffeinate -i "$0" "$@"
+fi
 mode="${1:---fast}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root/daemon" || { echo "VERIFY FAIL"; exit 1; }

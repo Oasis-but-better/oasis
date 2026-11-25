@@ -9,7 +9,8 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import type { PlanLimit, ToolKind, WorkerEvent } from "../contract/index.ts";
+import type { PlanLimit, ToolKind, WorkerCapabilities, WorkerEvent } from "../contract/index.ts";
+import { CLAUDE_PRINT_CAPS } from "./capabilities.ts";
 import { modelArgs } from "./model.ts";
 import { StreamAdapter, type LaunchInput } from "./streamAdapter.ts";
 import type { AdapterDeps, Blocked, LineMapper, RunOutcome } from "./types.ts";
@@ -312,6 +313,10 @@ export function sandboxSettings(worktree: string): object {
 export class ClaudeAdapter extends StreamAdapter {
   readonly provider = "claude-code" as const;
   protected defaultBin = "claude";
+
+  capabilities(): WorkerCapabilities {
+    return CLAUDE_PRINT_CAPS;
+  }
 
   constructor(deps: AdapterDeps) {
     super(deps);

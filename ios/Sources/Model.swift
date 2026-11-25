@@ -37,24 +37,29 @@ enum Appearance: String, CaseIterable { case system = "System", light = "Light",
 
 /// Agent CLIs the daemon can drive on the Mac. Only Claude Code runs in the stub; the others are stubs.
 enum Provider: String, CaseIterable, Identifiable {
-    case claude, codex, antigravity
+    case claude, codex, antigravity, kimi, gemini
     var id: Self { self }
     /// Short name for account-level views (plan limits), where the CLI name adds nothing.
     var shortName: String {
-        switch self { case .claude: "Claude"; case .codex: "Codex"; case .antigravity: "Antigravity" }
+        switch self { case .claude: "Claude"; case .codex: "Codex"; case .antigravity: "Antigravity"; case .kimi: "Kimi"; case .gemini: "Gemini" }
     }
     var title: String {
-        switch self { case .claude: "Claude Code"; case .codex: "Codex"; case .antigravity: "Antigravity" }
+        switch self { case .claude: "Claude Code"; case .codex: "Codex"; case .antigravity: "Antigravity"; case .kimi: "Kimi"; case .gemini: "Gemini CLI" }
     }
-    var icon: String { rawValue }
+    /// Iconoir image name. Kimi and Gemini CLI have no logo in the catalog, so they show the generic terminal glyph.
+    var icon: String { switch self { case .kimi, .gemini: "terminal"; default: rawValue } }
     var vendor: String {
-        switch self { case .claude: "Anthropic"; case .codex: "OpenAI"; case .antigravity: "Google" }
+        switch self { case .claude: "Anthropic"; case .codex: "OpenAI"; case .antigravity: "Google"; case .kimi: "Moonshot AI"; case .gemini: "Google" }
+    }
+    /// The vendor name in plan-limit titles.
+    var limitVendor: String {
+        switch self { case .claude: "Claude"; case .codex: "ChatGPT"; case .antigravity: "Google"; case .kimi: "Kimi"; case .gemini: "Gemini" }
     }
     var plan: String {
-        switch self { case .claude: "Max plan"; case .codex: "ChatGPT Pro"; case .antigravity: "Google AI Pro" }
+        switch self { case .claude: "Max plan"; case .codex: "ChatGPT Pro"; case .antigravity: "Google AI Pro"; case .kimi: "Kimi Allegretto"; case .gemini: "Google AI Pro" }
     }
     var version: String {
-        switch self { case .claude: "2.4.1"; case .codex: "0.61.0"; case .antigravity: "1.2.0" }
+        switch self { case .claude: "2.4.1"; case .codex: "0.61.0"; case .antigravity: "1.2.0"; case .kimi: "1.4.0"; case .gemini: "0.20.0" }
     }
     /// Models offered in demo mode: ones each CLI really lists. Live mode reads them from `worker_clis`.
     var demoModels: [WorkerModelInfo] {
@@ -63,6 +68,7 @@ enum Provider: String, CaseIterable, Identifiable {
         case .codex: [WorkerModelInfo(id: "gpt-5.6-terra", name: "GPT-5.6-Terra"), WorkerModelInfo(id: "gpt-5.6-luna", name: "GPT-5.6-Luna")]
         case .antigravity: [WorkerModelInfo(id: "gemini-3.8-flash-high", name: "Gemini 3.8 Flash (High)"),
                             WorkerModelInfo(id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6 (Thinking)")]
+        case .kimi, .gemini: []
         }
     }
 }
@@ -72,6 +78,49 @@ struct WorkerModelInfo: Equatable, Identifiable {
     var name: String
 }
 /// One worker CLI as its own status commands report it. Never holds a token.
+/// The last 7 days from the Mac's session log (`stats`).
+struct WeekStats: Equatable {
+    var prsMerged = 0
+    var tasksRun = 0
+    var workerSeconds = 0
+    /// Tasks whose first check ran this week, and how many passed it.
+    var checksTotal = 0
+    var checksFirstTry = 0
+
+    /// "11.5 h", "42 min"; "0 min" when none.
+    var workerTime: String {
+        workerSeconds >= 3600 ? String(format: "%.1f h", Double(workerSeconds) / 3600) : "\((workerSeconds + 30) / 60) min"
+    }
+    /// "78%", or "—" before any check has run.
+    var firstTry: String { checksTotal == 0 ? "—" : "\(Int((Double(checksFirstTry) / Double(checksTotal) * 100).rounded()))%" }
+
+    init(prsMerged: Int = 0, tasksRun: Int = 0, workerSeconds: Int = 0, checksTotal: Int = 0, checksFirstTry: Int = 0) {
+        self.prsMerged = prsMerged; self.tasksRun = tasksRun; self.workerSeconds = workerSeconds
+        self.checksTotal = checksTotal; self.checksFirstTry = checksFirstTry
+    }
+    init(wire j: JSON) {
+        self.init(prsMerged: j["prs_merged"]?.int ?? 0, tasksRun: j["tasks_run"]?.int ?? 0, workerSeconds: j["worker_seconds"]?.int ?? 0,
+                  checksTotal: j["checks_total"]?.int ?? 0, checksFirstTry: j["checks_first_try"]?.int ?? 0)
+    }
+}
+
+/// A dev tool on the Mac as it reports itself (`tools`): git, gh, xcodebuild, tailscale.
+struct MacTool: Equatable, Identifiable {
+    var id: String { name }
+    var name: String
+    var installed: Bool
+    var version: String?
+    var simulators: Int?
+
+    init(name: String, installed: Bool, version: String? = nil, simulators: Int? = nil) {
+        self.name = name; self.installed = installed; self.version = version; self.simulators = simulators
+    }
+    init?(wire j: JSON) {
+        guard let n = j["name"]?.string else { return nil }
+        self.init(name: n, installed: j["installed"]?.bool ?? false, version: j["version"]?.string, simulators: j["simulators"]?.int)
+    }
+}
+
 struct WorkerCli: Equatable {
     var installed: Bool
     var version: String?
@@ -82,6 +131,47 @@ struct WorkerCli: Equatable {
     /// What the CLI can run on. "Default" (no flag) is always offered besides these.
     var models: [WorkerModelInfo] = []
     var currentModel: String?
+    /// The signed-in account's email, and the config folder the Mac runs this CLI with (`worker_homes`).
+    var email: String?
+    var configDir: String?
+}
+
+/// What a worker provider supports (`worker_capabilities`). The app shows a control only when its flag is true.
+struct WorkerCaps: Equatable {
+    var resume = true, sandbox = true, reasoningEffort = false, modelChoice = true, contextLimit = true, configDir = true, approvals = false
+    /// Live runtime controls: `task.steer`, `task.interrupt`, MCP servers; `runtime` names the runtime ("sdk", "acp", …).
+    var steer = false, interrupt = false, mcp = false
+    var runtime = ""
+    init() {}
+    init(wire j: JSON) {
+        resume = j["resume"]?.bool ?? false; sandbox = j["sandbox"]?.bool ?? false
+        reasoningEffort = j["reasoning_effort"]?.bool ?? false; modelChoice = j["model_choice"]?.bool ?? false
+        contextLimit = j["context_limit"]?.bool ?? false; configDir = j["config_dir"]?.bool ?? false
+        approvals = j["approvals"]?.bool ?? false
+        steer = j["steer"]?.bool ?? false; interrupt = j["interrupt"]?.bool ?? false; mcp = j["mcp"]?.bool ?? false
+        runtime = j["runtime"]?.string ?? ""
+    }
+}
+
+/// The account the lead agent bills to (`lead_account`).
+struct LeadAccount: Equatable {
+    var provider: String
+    var plan: String?
+    var email: String?
+}
+
+enum CompactIdleMode: String, CaseIterable {
+    case beforeCacheExpiry = "before_cache_expiry", onReturn = "on_return", never
+    var title: String {
+        switch self { case .beforeCacheExpiry: "Before the cache expires"; case .onReturn: "When you come back"; case .never: "Never" }
+    }
+    var note: String {
+        switch self {
+        case .beforeCacheExpiry: "Summarizes an idle chat just before its prompt cache runs out."
+        case .onReturn: "Summarizes an idle chat when your next message arrives."
+        case .never: "Idle chats are summarized only when they fill up."
+        }
+    }
 }
 enum Pushback: String, CaseIterable { case gentle = "Gentle", balanced = "Balanced", firm = "Firm" }
 enum MergeMethod: String, CaseIterable {
@@ -103,6 +193,8 @@ enum TaskStatus: Equatable {
     case stuck(String)
     /// Auto mode blocked the same action several times; the worker waits for you to allow or deny it.
     case waiting(String)
+    /// A usage limit stopped the run; the Mac restarts it at this time (the provider's reset).
+    case waitingLimit(Date?)
     case prReady(Int)
     case changesRequested(Int)
     case merged(Int)
@@ -114,7 +206,7 @@ enum TaskStatus: Equatable {
         case .running(let p): return p
         case .retrying: return .build
         case .stuck: return .check
-        case .waiting: return .build
+        case .waiting, .waitingLimit: return .build
         case .prReady, .changesRequested, .merged: return .pr
         case .stopped: return .build
         }
@@ -140,6 +232,44 @@ struct Activity: Identifiable {
     var divider = false
     /// When the log line was written on the Mac.
     var at: Date? = nil
+    /// A note sent while the worker ran (`message` with `steer: true`): the transcript marks it "sent while running".
+    var steered = false
+    /// An outcome the transcript shows as a centred row ("Allowed once", "Stopped by you"), not a step.
+    var notice = false
+}
+
+/// What a live runtime waits on (`request` on a task): an approval for one command, edit, permission or tool.
+struct TaskRequest: Equatable {
+    enum Kind: String { case command, edit, permission, tool }
+    var id: String
+    var kind: Kind
+    var title: String
+    var reason: String?
+    /// The answers the runtime takes: `once`, and maybe `session` and `always`.
+    var scopes: [String]
+    var askedAt: String?
+
+    var icon: String {
+        switch kind { case .command: "terminal"; case .edit: "edit-pencil"; case .permission: "lock"; case .tool: "tools" }
+    }
+    init(id: String, kind: Kind, title: String, reason: String? = nil, scopes: [String] = ["once"], askedAt: String? = nil) {
+        self.id = id; self.kind = kind; self.title = title; self.reason = reason; self.scopes = scopes; self.askedAt = askedAt
+    }
+    init?(wire j: JSON?) {
+        guard let j, let id = j["id"]?.string, let title = j["title"]?.string else { return nil }
+        self.init(id: id, kind: Kind(rawValue: j["kind"]?.string ?? "") ?? .tool, title: title, reason: j["reason"]?.string,
+                  scopes: (j["scopes"]?.array ?? []).compactMap(\.string), askedAt: j["asked_at"]?.string)
+    }
+
+    /// The button for one scope.
+    static func scopeTitle(_ scope: String) -> String {
+        switch scope { case "session": "Allow for this session"; case "always": "Always allow"; default: "Allow once" }
+    }
+    /// The transcript row for an answer.
+    static func answerTitle(approved: Bool, scope: String?) -> String {
+        guard approved else { return "Denied" }
+        switch scope { case "session": return "Allowed for the session"; case "always": return "Always allowed"; default: return "Allowed once" }
+    }
 }
 
 struct WorkerTask: Identifiable {
@@ -166,6 +296,19 @@ struct WorkerTask: Identifiable {
     var sessions = 0
     /// When the current run started.
     var sessionStart: Date? = nil
+    /// Checkpoints the Mac recorded after each run (`checkpoint` log lines), oldest first.
+    var runs: [RunCheckpoint] = []
+    /// The task's permission mode (`auto`, `approval-required`, …); nil = `auto`.
+    var permission: String? = nil
+    /// The approval a live runtime waits on; set while the status is waiting.
+    var request: TaskRequest? = nil
+}
+
+/// One run's checkpoint: `refs/oasis/task-<N>/run-<M>` on the Mac.
+struct RunCheckpoint: Identifiable, Equatable {
+    var run: Int
+    var at: Date?
+    var id: Int { run }
 }
 
 struct FileChange: Identifiable {
@@ -467,8 +610,24 @@ final class AppStore {
     var applyingRemote = false
 
     // Profile.
-    var name = "Hiten"
-    var github = "you"
+    /// What the user is called: the Mac's `user_name` when live (empty until set), a demo name otherwise.
+    var name: String {
+        get { mode == .live ? userName : demoName }
+        set { if mode == .live { userName = newValue.trimmingCharacters(in: .whitespacesAndNewlines) } else { demoName = newValue } }
+    }
+    var demoName = "Hiten"
+    var userName = "" {
+        didSet { if mode == .live, !applyingRemote, oldValue != userName { sendSetting(["user_name": .string(userName)]) } }
+    }
+    /// Demo handle; live mode uses `githubLogin`.
+    var github = "hiten-k"
+    /// The `gh` login the daemon reports; nil until it does.
+    var githubLogin: String?
+    /// The handle to show, without "@"; nil hides the row.
+    var githubHandle: String? {
+        let h = mode == .live ? githubLogin : github
+        return h?.isEmpty == false ? h : nil
+    }
 
     // Settings.
     var appearance: Appearance = .system
@@ -476,7 +635,6 @@ final class AppStore {
     var pushback: Pushback = .balanced {
         didSet { if mode == .live, !applyingRemote, oldValue != pushback { sendSetting(["pushback": .string(pushback.wire)]) } }
     }
-    var askFirst = true
     /// Compaction. Percent of the context limit at which old tool output is pruned, then at which the older
     /// half is summarized; the last `compactKeep` user turns stay verbatim. `compactModel` is "provider/model", "" = the agent's own.
     var compactPrune = 50 {
@@ -488,6 +646,17 @@ final class AppStore {
     var compactKeep = 10 {
         didSet { if mode == .live, !applyingRemote, oldValue != compactKeep { sendSetting(["compact_keep_turns": .number(Double(compactKeep))]) } }
     }
+    /// Idle compaction: skip chats under this many context tokens; `compactIdleMode` picks when it runs.
+    var compactIdleMin = 60_000 {
+        didSet { if mode == .live, !applyingRemote, oldValue != compactIdleMin { sendSetting(["compact_idle_min_tokens": .number(Double(compactIdleMin))]) } }
+    }
+    var compactIdleMode: CompactIdleMode = .beforeCacheExpiry {
+        didSet { if mode == .live, !applyingRemote, oldValue != compactIdleMode { sendSetting(["compact_idle_mode": .string(compactIdleMode.rawValue)]) } }
+    }
+    /// "provider/model" the lead uses while its own model is at a usage limit; "" = wait for the reset.
+    var leadFallbackModel = "" {
+        didSet { if mode == .live, !applyingRemote, oldValue != leadFallbackModel { sendSetting(["lead_fallback_model": leadFallbackModel.isEmpty ? .null : .string(leadFallbackModel)]) } }
+    }
     var compactModel = "" {
         didSet { if mode == .live, !applyingRemote, oldValue != compactModel { sendSetting(["compact_model": compactModel.isEmpty ? .null : .string(compactModel)]) } }
     }
@@ -495,10 +664,9 @@ final class AppStore {
     var decisionsExport = false {
         didSet { if mode == .live, !applyingRemote, oldValue != decisionsExport { sendSetting(["decisions_export": .bool(decisionsExport)]) } }
     }
-    var retryLimit = 3
-    var checkTimeout = 10
-    var autoOpenPR = true
-    var mergeMethod: MergeMethod = .squash
+    var mergeMethod: MergeMethod = .squash {
+        didSet { if mode == .live, !applyingRemote, oldValue != mergeMethod { sendSetting(["merge_method": .string(mergeMethod.wire)]) } }
+    }
     var deleteBranch = true {
         didSet { if mode == .live, !applyingRemote, oldValue != deleteBranch { sendSetting(["delete_branch": .bool(deleteBranch)]) } }
     }
@@ -506,11 +674,6 @@ final class AppStore {
     var autoRebase = true {
         didSet { if mode == .live, !applyingRemote, oldValue != autoRebase { sendSetting(["auto_rebase": .bool(autoRebase)]) } }
     }
-    var requireActions = true
-    var notifyQuestions = true
-    var notifyStuck = true
-    var notifyMerged = false
-    var quietHours = true
     var workspaces: [Workspace] = []
     var tasks: [WorkerTask] = []
     var prs: [PullRequest] = []
@@ -560,9 +723,24 @@ final class AppStore {
     }
     /// The folder on the Mac that holds every workspace folder.
     var oasisRoot = "~/Oasis"
-    var workerProvider: Provider = .claude
-    var githubConnected = true
-    var tailscaleConnected = true
+    var workerProvider: Provider = .claude {
+        didSet { if mode == .live, !applyingRemote, oldValue != workerProvider { sendSetting(["worker_provider": .string(workerProvider.wire)]) } }
+    }
+    /// Demo switches; live mode reads the Mac (`githubLogin`, the tailnet it reports).
+    var demoGithubConnected = true
+    var demoTailscaleConnected = true
+    var githubConnected: Bool { mode == .live ? githubLogin != nil : demoGithubConnected }
+    var tailscaleConnected: Bool { mode == .live ? macTailnet != nil : demoTailscaleConnected }
+    /// From the first Mac's snapshot (live): when its daemon started, its tailnet domain and Oasis version.
+    var macStartedAt: Date?
+    var macTailnet: String?
+    var macVersion: String?
+    /// The last 7 days (`stats`); nil until the Mac sends them.
+    var weekStats: WeekStats?
+    /// git, gh, xcodebuild and Tailscale on the first Mac (`tools`). Demo seeds realistic ones.
+    var macTools: [MacTool] = []
+    /// Distinct repos across every workspace.
+    var repoCount: Int { Set(workspaces.flatMap { $0.repos.isEmpty ? ($0.repo == "local" ? [] : [$0.repo]) : $0.repos }).count }
     var connectedProviders: Set<Provider> = [.claude, .codex, .antigravity]
 
     func isConnected(_ c: Connection) -> Bool {
@@ -576,8 +754,8 @@ final class AppStore {
     func setConnected(_ c: Connection, _ on: Bool) {
         switch c {
         case .agent(let p): if on { connectedProviders.insert(p) } else { connectedProviders.remove(p) }
-        case .github: githubConnected = on
-        case .tailscale: tailscaleConnected = on
+        case .github: demoGithubConnected = on
+        case .tailscale: demoTailscaleConnected = on
         }
     }
 
@@ -587,11 +765,31 @@ final class AppStore {
     }
     /// Each worker CLI as the Mac reads it (`worker_clis`). Empty in demo.
     var workerClis: [Provider: WorkerCli] = [:]
+    /// Per-provider flags from the Mac. Demo: every control shown.
+    var workerCaps: [Provider: WorkerCaps] = [:]
+    func caps(_ p: Provider) -> WorkerCaps {
+        if let c = workerCaps[p] { return c }
+        // Demo: Claude runs on the SDK runtime, which has approvals, steering and interrupt.
+        var c = WorkerCaps()
+        if mode == .demo && p == .claude { c.approvals = true; c.steer = true; c.interrupt = true; c.runtime = "sdk" }
+        return c
+    }
+    /// The worker CLIs a picker lists. Kimi and Gemini CLI show only when the Mac has them installed; demo never lists them.
+    var listedProviders: [Provider] {
+        Provider.allCases.filter { ![.kimi, .gemini].contains($0) || (mode == .live && workerClis[$0]?.installed == true) }
+    }
+    var leadAccount: LeadAccount?
+    /// Sets (or with "" clears) the config folder a worker CLI runs with.
+    func setWorkerHome(_ p: Provider, _ dir: String) {
+        guard mode == .live else { return }
+        sendSetting(["worker_homes": .object([p.wire: dir.isEmpty ? .null : .string(dir)])])
+    }
     /// The account and plan line for a worker CLI: the CLI's own report when live, the demo plan otherwise.
     func planLabel(_ p: Provider) -> String? {
         guard mode == .live else { return isConnected(p) ? p.plan : nil }
         guard let w = workerClis[p], w.signedIn else { return nil }
-        let line = [w.account, w.plan].compactMap { $0 }.joined(separator: " · ")
+        // The signed-in email says which login a worker uses; "Claude account" alone does not.
+        let line = [w.email ?? w.account, w.plan].compactMap { $0 }.joined(separator: " · ")
         return line.isEmpty ? nil : line
     }
     /// Why a worker CLI cannot run yet.
@@ -612,7 +810,6 @@ final class AppStore {
     var maxWorkers = 3 {
         didSet { if mode == .live, !applyingRemote, oldValue != maxWorkers { sendSetting(["max_workers": .number(Double(maxWorkers))]) } }
     }
-    var notifyOnPR = true
     /// Push from the Mac (daemon `settings.push`): an APNs key is set up, the toggle is on, and the Mac uses sandbox APNs.
     var pushConfigured = false
     var pushEnabled = false
@@ -706,7 +903,9 @@ final class AppStore {
         live?.stop()
         waitingActions = []; dismissedInbox = []
         workspaces = []; tasks = []; prs = []; plans = [:]; startedPlans = []; picks = [:]; machines = []; otherLinks = [:]; apiKeys = [:]; liveUsage = nil; leadCatalog = []
-        liveLinks = [:]; liveSynced = [:]; livePlanLimits = []; workerClis = [:]
+        liveLinks = [:]; liveSynced = [:]; livePlanLimits = []; workerClis = [:]; workerCaps = [:]; leadAccount = nil; githubLogin = nil; LiveActivities.shared.endAll()
+        weekStats = nil; macTools = []; macStartedAt = nil; macTailnet = nil; macVersion = nil
+        applyingRemote = true; userName = ""; applyingRemote = false
         link = .live
     }
 
@@ -715,7 +914,8 @@ final class AppStore {
         live?.stop()
         mode = .demo
         UserDefaults.standard.set("demo", forKey: Self.modeKey)
-        liveLinks = [:]; liveSynced = [:]; livePlanLimits = []; workerClis = [:]
+        liveLinks = [:]; liveSynced = [:]; livePlanLimits = []; workerClis = [:]; workerCaps = [:]; leadAccount = nil; githubLogin = nil; LiveActivities.shared.endAll()
+        weekStats = nil; macTools = []; macStartedAt = nil; macTailnet = nil; macVersion = nil
         link = .live
         reset()
     }
@@ -767,11 +967,14 @@ final class AppStore {
                                   Activity(phase: .build, icon: "shield-xmark", title: "Auto mode blocked mint install SwiftGen/SwiftGen", isError: true),
                                   Activity(phase: .build, icon: "shield-question", title: "Asked you to allow brew install swiftgen")]),
             WorkerTask(id: 8, workspace: "btw", title: "Invoice PDF prints the stored total", branch: "task/8-pdf-total",
-                       checkCommand: "npm test -- invoice", status: .running(.build), turn: 6,
+                       checkCommand: "npm test -- invoice", status: .waiting("npm test -- invoice"), turn: 6,
                        criteria: [Criterion(text: "PDF total equals the invoice's stored total", done: false)],
                        activity: [Activity(phase: .plan, icon: "search", title: "Read invoice-pdf.html and 2 more"),
-                                  Activity(phase: .build, icon: "edit-pencil", title: "Editing components/invoice-total.js")],
-                       repo: "you/btw-design-system"),
+                                  Activity(phase: .build, icon: "edit-pencil", title: "Editing components/invoice-total.js"),
+                                  Activity(phase: .build, icon: "shield-question", title: "Asked: npm test -- invoice")],
+                       repo: "you/btw-design-system", permission: "approval-required",
+                       request: TaskRequest(id: "req-8-1", kind: .command, title: "npm test -- invoice",
+                                            reason: "Runs the invoice tests in btw-design-system.", scopes: ["once", "session", "always"], askedAt: "2026-11-25T09:41:00Z")),
             WorkerTask(id: 7, workspace: "btw", title: "GST rounding on invoices", branch: "task/7-gst-rounding",
                        checkCommand: "pytest tests/test_invoice_totals.py", status: .stuck("The check failed 3 times. test_invoice_totals expects 1180.00 and gets 1179.99."), turn: 22,
                        criteria: [Criterion(text: "Totals match Tally to the paisa", done: false)],
@@ -833,6 +1036,11 @@ final class AppStore {
         machines = [Machine(id: Self.home, model: "Mac mini", icon: "sf.macmini", address: "100.84.12.7", paired: "Connected Nov 21", version: "0.1.0"),
                     Machine(id: "macbook-pro", model: "MacBook Pro", icon: "sf.laptopcomputer", address: "100.77.30.5", paired: "Connected Nov 21", version: "0.1.0")]
         otherLinks = ["macbook-pro": .unavailable]
+        macTools = [MacTool(name: "git", installed: true, version: "2.47.1"), MacTool(name: "gh", installed: true, version: "2.63.0"),
+                    MacTool(name: "xcodebuild", installed: true, version: "27.0", simulators: 3), MacTool(name: "tailscale", installed: true, version: "1.80.2")]
+        macStartedAt = Date.now.addingTimeInterval(-6 * 86_400 - 3 * 3600)
+        macVersion = "0.1.0"
+        macTailnet = "tail4f2a.ts.net"
         var handbook = Workspace(id: "handbook", name: "Handbook", repo: "you/handbook", chat: [
             ChatItem(kind: .user("Add a search box to the sidebar that filters pages by title.")),
             ChatItem(kind: .lead("Done in PR #9, merged this morning. The filter matches titles and headings.")),
@@ -894,6 +1102,7 @@ final class AppStore {
         case .retrying(let a): return "Fixing a failed check · attempt \(a)"
         case .stuck: return "Stopped · needs you"
         case .waiting: return "Waiting for you"
+        case .waitingLimit(let at): return TaskStatus.limitText(at)
         case .prReady(let n): return "PR \(prLabel(n)) ready"
         case .changesRequested: return "Applying your changes"
         case .merged(let n): return "Merged \(prLabel(n))"
@@ -921,13 +1130,17 @@ final class AppStore {
                                    detail: "\(pr.title) · checks green", icon: "git-pull-request", tint: T.success, route: .pr(pr.id)))
         }
         for t in tasks where workspace(t.workspace)?.archived == false {
+            if let r = t.request, caps(t.provider).approvals {
+                items.append(InboxItem(id: "req-\(t.id)-\(r.id)", kind: .question, age: "now", workspace: "\(workspace(t.workspace)?.name ?? "") · Task \(t.id)",
+                                       title: "Needs your approval", detail: r.title, icon: "shield-question", tint: T.warning, route: .task(t.id)))
+            }
             if case .stuck = t.status {
                 items.append(InboxItem(id: "stuck-\(t.id)", kind: .stuck, age: t.id == 7 ? "2 h" : "now", workspace: "\(workspace(t.workspace)?.name ?? "") · Worker", title: "Stuck after 3 failed checks",
                                        detail: t.title, icon: "warning-triangle", tint: T.danger, route: .task(t.id)))
             }
         }
         if link == .unavailable {
-            items.append(InboxItem(id: "offline", kind: .system, age: "now", workspace: primaryMachineName, title: "\(primaryMachineName) is not answering",
+            items.append(InboxItem(id: "offline", kind: .system, age: "now", workspace: primaryMachineName, title: "\(primaryMachineLabel) is not answering",
                                    detail: "Asleep or off Tailscale · synced \(lastSynced.formatted(date: .omitted, time: .shortened))", icon: "wifi-off", tint: T.danger, route: .settings(.mac)))
         }
         if claudeSignedOut {
@@ -1121,7 +1334,7 @@ final class AppStore {
                                             CriterionProof(criterion: "Buzz when the timer ends", proof: "No evidence yet", met: false)]))
             updateTask(14) { $0.status = .prReady(n); $0.activity.append(Activity(phase: .pr, icon: "git-pull-request", title: "Opened PR #\(n)")) }
             appendChat("fulcrum", .taskReady(task: 14, pr: n))
-            if notifyOnPR { flash("PR #\(n) is ready to review") }
+            flash("PR #\(n) is ready to review")
             updateTask(15) { if $0.status != .queued { $0.status = .running(.check)
                 $0.activity.append(Activity(phase: .check, icon: "xmark-circle", title: "Check: 1 failing (2 of 3)", output: "FAILED test_active_set.py::test_timer_starts", isError: true)) } }
 
@@ -1203,6 +1416,24 @@ final class AppStore {
         }
     }
 
+    /// Files a run changed, by "task:run" (`task.run_diff`); absent until the Mac answers.
+    var runDiffs: [String: [FileChange]] = [:]
+    /// "task:run" keys whose `task.run_diff` the Mac refused (the checkpoint or worktree is gone).
+    var runDiffFailed: Set<String> = []
+    func loadRunDiff(_ task: Int, _ run: Int) {
+        guard mode == .live, let t = self.task(task) else { return }
+        let key = "\(task):\(run)"
+        runDiffFailed.remove(key)
+        live?.read("task.run_diff", .obj(["task": .num(task), "run": .num(run)]), machine: machine(of: t.workspace)) { [weak self] _ in
+            self?.runDiffFailed.insert(key)
+        }
+    }
+    /// Puts the task's worktree back to the end of `run`. The Mac refuses while the worker runs.
+    func revert(_ task: Int, to run: Int) {
+        guard mode == .live, let t = self.task(task) else { return }
+        live?.command("task.revert", .obj(["task": .num(task), "run": .num(run)]), machine: machine(of: t.workspace), label: "Revert")
+    }
+
     func stop(_ id: Int) {
         if mode == .live {
             live?.command("task.stop", .obj(["task": .num(id)]), machine: machine(of: task(id)?.workspace ?? ""), label: "Stop")
@@ -1210,6 +1441,72 @@ final class AppStore {
         }
         updateTask(id) { $0.status = .stopped }
         flash("Worker stopped · branch kept")
+    }
+
+    // MARK: Live runtime controls
+
+    /// Answers a runtime's approval request with `scope` (`once`, `session`, `always`). Queues while the Mac is away.
+    func approve(task id: Int, request: String, scope: String = "once") {
+        guard let t = task(id) else { return }
+        if mode == .live {
+            live?.command("task.approve", .obj(["task": .num(id), "request": .string(request), "scope": .string(scope)]),
+                          machine: machine(of: t.workspace), label: "Your approval")
+            return
+        }
+        let m = machine(of: t.workspace)
+        let run = { (s: AppStore) in s.finishRequest(id, approved: true, scope: scope, note: nil) }
+        guard link(of: m) == .live else { waitForMac("Your approval for task \(id)", on: m, run); return }
+        run(self)
+    }
+
+    /// Denies the request; the optional note goes to the worker as its next instruction. Queues while the Mac is away.
+    func deny(task id: Int, request: String, note: String? = nil) {
+        guard let t = task(id) else { return }
+        let text = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = (text?.isEmpty ?? true) ? nil : text
+        if mode == .live {
+            live?.command("task.deny", .obj(["task": .num(id), "request": .string(request), "note": .str(trimmed)]),
+                          machine: machine(of: t.workspace), label: "Your note")
+            return
+        }
+        let m = machine(of: t.workspace)
+        let run = { (s: AppStore) in s.finishRequest(id, approved: false, scope: nil, note: trimmed) }
+        guard link(of: m) == .live else { waitForMac("Your note to task \(id)", on: m, run); return }
+        run(self)
+    }
+
+    private func finishRequest(_ id: Int, approved: Bool, scope: String?, note: String?) {
+        updateTask(id) { t in
+            t.request = nil
+            t.status = .running(.build)
+            t.activity.append(Activity(phase: .build, icon: approved ? "shield-check" : "shield-xmark",
+                                       title: TaskRequest.answerTitle(approved: approved, scope: scope), notice: true))
+            if let note { t.activity.append(Activity(phase: .build, icon: "message-text", title: "Your note: \(note)")) }
+        }
+        flash(approved ? "Task \(id) is running again" : "Task \(id) has your note")
+    }
+
+    /// Text into the running turn. Queues while the Mac is away; the Mac makes it a plain note when no turn runs.
+    func steer(task id: Int, text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let t = task(id), !trimmed.isEmpty else { return }
+        if mode == .live {
+            live?.command("task.steer", .obj(["task": .num(id), "text": .string(trimmed)]), machine: machine(of: t.workspace), label: "Your message")
+            return
+        }
+        updateTask(id) { $0.activity.append(Activity(phase: $0.status.phase, icon: "message-text", title: "Your note: \(trimmed)", steered: true)) }
+        flash("Sent to task \(id)")
+    }
+
+    /// Ends the running turn. The task stops and its session stays, so a note continues it. Needs the Mac.
+    func interrupt(task id: Int) {
+        guard let t = task(id) else { return }
+        if mode == .live {
+            live?.command("task.interrupt", .obj(["task": .num(id)]), machine: machine(of: t.workspace), label: "Pause")
+            return
+        }
+        updateTask(id) { $0.status = .stopped; $0.activity.append(Activity(phase: $0.status.phase, icon: "pause", title: "Paused by you", notice: true)) }
+        flash("Worker paused · a message resumes it")
     }
 
     /// Merges with `method`, or the GitHub setting's method when nil.
@@ -1305,8 +1602,20 @@ final class AppStore {
         return items
     }
 
-    var mergedThisWeek: Int { prs.filter { $0.state == .merged }.count + (mode == .demo ? 4 : 0) }
-    var weeklyUsage: Double { nearLimit ? 0.92 : 0.46 }
+    /// The Profile and Home figures: the Mac's own count when live, a scripted week in the demo.
+    var profileStats: WeekStats {
+        mode == .live ? (weekStats ?? WeekStats())
+                      : WeekStats(prsMerged: prs.filter { $0.state == .merged }.count + 4, tasksRun: tasks.count + 9, workerSeconds: 41_400, checksTotal: 9, checksFirstTry: 7)
+    }
+    var mergedThisWeek: Int { profileStats.prsMerged }
+    /// The weekly share used on the lead's plan (live), else the highest weekly window any plan reports.
+    var weeklyUsage: Double {
+        guard mode == .live else { return nearLimit ? 0.92 : 0.46 }
+        let weekly = { (l: PlanLimits) in l.windows.filter { $0.label.lowercased().contains("week") }.map(\.used).max() }
+        let leadVendor: Provider? = leadModel.provider == "anthropic" ? .claude : leadModel.provider == "openai" ? .codex : nil
+        if let p = leadVendor, let l = planLimits.first(where: { $0.provider == p }), let u = weekly(l) { return u }
+        return planLimits.compactMap(weekly).max() ?? 0
+    }
 
     func signOut() {
         withAnimation(.snappy) { onboarded = false }
@@ -1352,4 +1661,17 @@ final class AppStore {
         updateWorkspace(id) { $0.machine = machine }
         return id
     }
+}
+
+
+extension TaskStatus {
+    /// "Waiting for the usage limit · resumes 3:00 PM" (a date when it is not today).
+    static func limitText(_ at: Date?) -> String {
+        guard let at else { return "Waiting for the usage limit" }
+        let f = DateFormatter()
+        f.dateStyle = Calendar.current.isDateInToday(at) ? .none : .medium
+        f.timeStyle = .short
+        return "Waiting for the usage limit · resumes \(f.string(from: at))"
+    }
+
 }

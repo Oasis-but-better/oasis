@@ -70,6 +70,9 @@ describe("frame guards", () => {
     expect(parseServerFrame({ type: "state", entity: "task", id: "44", value: null }).ok).toBe(true);
     expect(parseServerFrame({ type: "dictation", id: "d1", draft: "hel" }).ok).toBe(true);
     expect(parseServerFrame({ type: "event", event: lines[0] }).ok).toBe(true);
+    for (const entity of ["lead_account", "tool", "stats", "lead_catalog", "worker_cli"]) {
+      expect(parseServerFrame({ type: "state", entity, id: "x", value: null }).ok).toBe(true);
+    }
     expect(parseServerFrame({ type: "state", entity: "bogus", id: "1", value: 1 }).ok).toBe(false);
   });
 
@@ -82,7 +85,7 @@ describe("frame guards", () => {
 
   it("queues exactly the commands protocol.md marks Yes", () => {
     expect([...QUEUEABLE_COMMANDS].sort()).toEqual(
-      ["approval.allow", "approval.deny", "ask.answer", "attachment.upload", "chat.send", "pr.request_changes", "task.note"],
+      ["approval.allow", "approval.deny", "ask.answer", "attachment.upload", "chat.send", "pr.request_changes", "task.approve", "task.deny", "task.note", "task.steer"],
     );
     for (const c of QUEUEABLE_COMMANDS) expect(COMMAND_NAMES).toContain(c);
   });
@@ -97,5 +100,37 @@ describe("agent_model and context_limit args", () => {
     expect(frame("settings.update", { agent_model: "deepseek-flash" }).ok).toBe(true);
     expect(frame("settings.update", { agent_model: 3 }).ok).toBe(false);
     expect(frame("workspace.create", { name: "n", source: { kind: "new", repo: "a/b" }, agent_provider: "deepseek", agent_model: "deepseek-flash", worker_provider: "codex" }).ok).toBe(true);
+  });
+});
+
+describe("live runtime commands", () => {
+  const frame = (cmd: string, args: unknown) => parseClientFrame({ type: "command", id: "1", cmd, args });
+  it("task.approve, task.deny, task.steer, task.interrupt", () => {
+    expect(frame("task.approve", { task: 1, request: "r1" }).ok).toBe(true);
+    expect(frame("task.approve", { task: 1, request: "r1", scope: "session" }).ok).toBe(true);
+    expect(frame("task.approve", { task: 1, request: "r1", scope: "forever" }).ok).toBe(false);
+    expect(frame("task.approve", { task: 1 }).ok).toBe(false);
+    expect(frame("task.deny", { task: 1, request: "r1", note: "no" }).ok).toBe(true);
+    expect(frame("task.steer", { task: 1, text: "use pnpm" }).ok).toBe(true);
+    expect(frame("task.steer", { task: 1 }).ok).toBe(false);
+    expect(frame("task.interrupt", { task: 1 }).ok).toBe(true);
+    expect(frame("task.interrupt", { task: "1" }).ok).toBe(false);
+  });
+  it("permission modes, efforts and the Claude runtime setting", () => {
+    expect(frame("plan.start", { plan: "p", version: 1, permission: "approval-required" }).ok).toBe(true);
+    expect(frame("plan.start", { plan: "p", version: 1, permission: "yolo" }).ok).toBe(false);
+    expect(frame("task.retry", { task: 1, permission: "full" }).ok).toBe(true);
+    expect(frame("settings.update", { worker_efforts: { codex: "high", "claude-code": null } }).ok).toBe(true);
+    expect(frame("settings.update", { claude_runtime: "print" }).ok).toBe(true);
+    expect(frame("settings.update", { claude_runtime: "other" }).ok).toBe(false);
+  });
+  it("worker events from live runtimes", () => {
+    const ev = (body: unknown) => parseServerFrame({ type: "event", event: { session: "worker:1", seq: 1, ts: "2026-11-25T00:00:00Z", ...(body as object) } });
+    expect(ev({ type: "approval_request", request: "r1", kind: "command", title: "npm publish", scopes: ["once"] }).ok).toBe(true);
+    expect(ev({ type: "approval_answer", request: "r1", decision: "approve", scope: "once", source: "policy" }).ok).toBe(true);
+    expect(ev({ type: "interrupted", source: "ios" }).ok).toBe(true);
+    expect(ev({ type: "approval_request", request: "r1", kind: "command", scopes: ["once"] }).ok).toBe(false);
+    expect(ev({ type: "approval_answer", request: "r1", decision: "maybe" }).ok).toBe(false);
+    expect(ev({ type: "message", role: "user", text: "x", steer: true }).ok).toBe(true);
   });
 });

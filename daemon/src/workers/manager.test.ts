@@ -13,7 +13,9 @@ import { createLeadTools } from "../tools/index.ts";
 import { createWorkerService } from "./service.ts";
 import { Channel } from "./channel.ts";
 import { createWorkerHandlers } from "./handlers.ts";
-import { WorkerManager, WORKER_RULES } from "./manager.ts";
+import { DEFAULT_LIMIT_WAIT_MS, LIMIT_RESUME_NOTE, WorkerManager, WORKER_RULES } from "./manager.ts";
+import { CLAUDE_PRINT_CAPS, CLAUDE_SDK_CAPS } from "./capabilities.ts";
+import { RuntimeAdapter, type AgentRuntime, type RuntimeSession, type RuntimeSink, type SessionAnswer, type SessionSpec } from "./runtime.ts";
 import type { RunOutcome, WorkerRunAdapter } from "./types.ts";
 
 interface Script {
@@ -38,6 +40,10 @@ class Scripted implements WorkerRunAdapter {
 
   constructor(readonly provider: WorkerProvider) {}
 
+  capabilities() {
+    return CLAUDE_PRINT_CAPS;
+  }
+
   setModel(_task: number, model: string | undefined) {
     this.models.push(model);
   }
@@ -46,6 +52,13 @@ class Scripted implements WorkerRunAdapter {
     this.models.push(spec.model);
     this.cwd = spec.cwd;
     this.begin("start", spec.brief);
+  }
+
+  /** Sessions the manager gave back after a restart. */
+  restores: string[] = [];
+
+  restore(_spec: WorkerStartSpec, session: string) {
+    this.restores.push(session);
   }
 
   async send(_task: number, message: string) {
@@ -267,7 +280,7 @@ describe("task lifecycle", () => {
     expect(sh(tree, "log", "-1", "--format=%s")).toBe("Task 1: Add a file");
     expect(sh(repoPath, "branch", "--list", "task/1-add-a-file")).toContain("task/1-add-a-file");
 
-    expect(logTypes()).toEqual(["message", "phase", "tool_call", "phase", "message", "phase", "check", "phase", "pr_opened"]);
+    expect(logTypes()).toEqual(["message", "phase", "tool_call", "phase", "message", "checkpoint", "phase", "check", "phase", "pr_opened"]);
     expect(log().find((e) => e.type === "check")).toMatchObject({ command: "test -f a.txt", ok: true });
     const pr = h.store.get<PullRequest>("prs", "1") as PullRequest;
     expect(pr).toMatchObject({ task: 1, number: 100, state: "open", oasis_check: "Passed: test -f a.txt", branch: "task/1-add-a-file" });
@@ -454,18 +467,82 @@ describe("slots and plan limits", () => {
     expect(task().status.kind).toBe("prReady");
   });
 
-  it("a rate-limit failure sends the task back to the queue with its branch kept", async () => {
+  it("a rate-limit failure parks the task until the vendor's reset, then resumes the same session", async () => {
     setWorkspace(null);
+    const timers: { fn: () => void; ms: number }[] = [];
+    const clock = fixedClock("2026-11-21T00:00:00.000Z");
+    m = new WorkerManager({
+      store: h.store, bus: h.bus, adapters: { "claude-code": claude, codex, antigravity: new Scripted("antigravity") }, gh: new GitHub(gh.run),
+      setTimer: (fn, ms) => void timers.push({ fn, ms }), clock,
+    });
     claude.scripts.push({
-      events: [{ type: "provider_error", provider: "claude-code", code: "rate_limit", resets_at: "2999-01-01T00:00:00.000Z", branch_saved: true }],
+      events: [{ type: "provider_error", provider: "claude-code", code: "rate_limit", resets_at: "2026-11-21T01:00:00.000Z", branch_saved: true }],
       outcome: { finished: false, failed: true, failure: "rate_limit" },
     });
     m.enqueue({ task: 1, title: "T", ...brief });
     await m.idle();
-    // Back in line (no plan limit reads as full here), then the vendor session is resumed.
-    expect(kinds()).toEqual(["queued", "running", "queued", "running", "prReady"]);
-    expect(claude.calls.map((c) => c.kind)).toEqual(["start", "send"]);
+    expect(task().status).toEqual({ kind: "waitingLimit", resume_at: "2026-11-21T01:00:00.000Z" });
     expect(existsSync(join(folder, ".worktrees", "task-1"))).toBe(true);
+    // A note while parked waits for the run after the reset.
+    m.resume(1, "also check b");
+    expect(claude.calls).toHaveLength(1);
+    expect(timers).toHaveLength(1);
+    expect(timers[0]!.ms).toBe(3_601_000);
+    // Fired early (a long wait is split into timers of at most ~24.8 days): it arms again.
+    timers[0]!.fn();
+    expect(timers).toHaveLength(2);
+    expect(task().status.kind).toBe("waitingLimit");
+    clock.advance(3_600_000);
+    timers[1]!.fn();
+    await new Promise((r) => setTimeout(r, 20));
+    await m.idle();
+    expect(kinds()).toEqual(["queued", "running", "waitingLimit", "queued", "running", "prReady"]);
+    expect(claude.calls.map((c) => c.kind)).toEqual(["start", "send"]);
+    expect(claude.calls[1]!.text).toContain(LIMIT_RESUME_NOTE);
+    expect(claude.calls[1]!.text).toContain("also check b");
+  });
+
+  it("with no reset named, a limit stop waits for a full window of the worker CLI's rows, else 15 minutes", async () => {
+    setWorkspace(null);
+    const row = (used: number, source?: "lead"): PlanLimit => ({
+      provider: "claude-code", ...(source ? { source } : {}), windows: [{ window: "5h", used, resets_at: "2999-02-01T00:00:00.000Z" }], read_at: "2026-11-21T00:00:00Z",
+    });
+    // The window fills while the run goes on; the lead's own row (another account) is full too, with a later reset.
+    claude.scripts.push({
+      effect: () => {
+        h.store.upsert("limits", "claude-code", row(1));
+        h.store.upsert("limits", "lead:claude-code", { ...row(1, "lead"), windows: [{ window: "5h", used: 1, resets_at: "2999-03-01T00:00:00.000Z" }] });
+      },
+      outcome: { finished: false, failed: true, failure: "rate_limit" },
+    });
+    m.enqueue({ task: 1, title: "T", ...brief, provider: "claude-code" });
+    await m.idle();
+    expect(task().status).toEqual({ kind: "waitingLimit", resume_at: "2999-02-01T00:00:00.000Z" });
+    // A window that is not full says nothing about when the limit lifts: the 15 minute default.
+    h.store.upsert("limits", "claude-code", row(0.3));
+    h.store.remove("limits", "lead:claude-code");
+    claude.scripts.push({ outcome: { finished: false, failed: true, failure: "rate_limit" } });
+    m.retry(1);
+    await m.idle();
+    const st = task().status as { kind: string; resume_at: string };
+    expect(st.kind).toBe("waitingLimit");
+    expect(Date.parse(st.resume_at) - Date.now()).toBeGreaterThan(DEFAULT_LIMIT_WAIT_MS - 60_000);
+    expect(Date.parse(st.resume_at) - Date.now()).toBeLessThan(DEFAULT_LIMIT_WAIT_MS + 60_000);
+  });
+
+  it("a stopped task stays stopped when its limit timer fires; restart re-arms a parked task", async () => {
+    setWorkspace(null);
+    h.store.upsert("tasks", "1", { id: 1, workspace: "pebble", title: "T", branch: "", check_command: "", status: { kind: "waitingLimit", resume_at: "2000-01-01T00:00:00.000Z" }, turn: 1, criteria: [], provider: "claude-code" }, "pebble");
+    const timers: (() => void)[] = [];
+    m = new WorkerManager({
+      store: h.store, bus: h.bus, adapters: { "claude-code": claude, codex, antigravity: new Scripted("antigravity") }, gh: new GitHub(gh.run),
+      setTimer: (fn) => void timers.push(fn),
+    });
+    m.recover();
+    expect(timers).toHaveLength(1);
+    await m.stopTask(1);
+    timers[0]!();
+    expect(task().status).toEqual({ kind: "stopped" });
   });
 
   it("an expired login makes the task stuck and wakes the lead", async () => {
@@ -474,6 +551,95 @@ describe("slots and plan limits", () => {
     await m.idle();
     expect(task().status).toEqual({ kind: "stuck", reason: "Claude Code needs you to sign in again" });
     expect(h.store.readEvents("agent:pebble").map((e) => e.type)).toEqual(["worker_report"]);
+  });
+});
+
+describe("checkpoints", () => {
+  it("logs one checkpoint per run, diffs a run, and reverts only when the task is not running", async () => {
+    setWorkspace(null);
+    claude.scripts.push({ effect: edit("a.txt", "one\n") });
+    m.enqueue({ task: 1, title: "T", ...brief });
+    await m.idle();
+    const cps = log().filter((e) => e.type === "checkpoint") as unknown as { run: number; ref: string }[];
+    expect(cps.map((c) => [c.run, c.ref])).toEqual([[1, "refs/oasis/local/pebble/task-1/run-1"]]);
+    expect((await m.runDiff(1, 1)).files.map((f) => f.path)).toEqual(["a.txt"]);
+    // A second run edits again; revert goes back to run 1.
+    claude.scripts.push({ effect: edit("a.txt", "two\n") });
+    m.resume(1, "change it");
+    await m.idle();
+    const tree = join(folder, ".worktrees", "task-1");
+    expect(readFileSync(join(tree, "a.txt"), "utf8")).toBe("two\n");
+    await m.revert(1, 1, "ios");
+    expect(readFileSync(join(tree, "a.txt"), "utf8")).toBe("one\n");
+    expect(log().at(-1)).toMatchObject({ type: "reverted", run: 1, source: "ios", saved: expect.stringMatching(/^refs\/oasis\/local\/pebble\/task-1\/before-revert-1-\d+$/) });
+    m.setStatus(1, { kind: "running", phase: "build" });
+    await expect(m.revert(1, 1)).rejects.toThrow(/running/);
+  });
+});
+
+describe("revert, restart and checkpoint refs", () => {
+  const finish = async (): Promise<void> => {
+    setWorkspace(null);
+    claude.scripts.push({ effect: edit("a.txt", "one\n") });
+    m.enqueue({ task: 1, title: "T", ...brief });
+    await m.idle();
+  };
+  const fresh = (clock = fixedClock("2026-11-21T00:00:00.000Z")) =>
+    new WorkerManager({
+      store: h.store, bus: h.bus, adapters: { "claude-code": claude, codex, antigravity: new Scripted("antigravity") }, gh: new GitHub(gh.run),
+      setTimer: () => undefined, clock,
+    });
+
+  it("refuses a revert while the task is queued", async () => {
+    await finish();
+    m.setStatus(1, { kind: "queued" });
+    await expect(m.revert(1, 1)).rejects.toThrow(/about to run/);
+  });
+
+  it("starts no run during a revert: a message waits and goes out after it, with the note", async () => {
+    await finish();
+    claude.scripts.push({ effect: edit("a.txt", "two\n") });
+    const reverting = m.revert(1, 1);
+    m.resume(1, "go on");
+    expect(claude.calls).toHaveLength(1);
+    await reverting;
+    await m.idle();
+    expect(claude.calls).toHaveLength(2);
+    expect(claude.calls[1]!.text).toContain("go on");
+    expect(claude.calls[1]!.text).toContain("put this worktree back");
+  });
+
+  it("the revert note survives a daemon restart until a run has seen it", async () => {
+    await finish();
+    await m.revert(1, 1);
+    const m2 = fresh();
+    claude.scripts.push({});
+    m2.resume(1, "continue");
+    await m2.idle();
+    expect(claude.calls.at(-1)!.text).toContain("put this worktree back");
+  });
+
+  it("a task parked on a limit resumes its vendor session after a restart", async () => {
+    setWorkspace(null);
+    claude.scripts.push({ effect: edit("a.txt", "one\n"), outcome: { finished: false, failed: true, failure: "rate_limit" } });
+    m.enqueue({ task: 1, title: "T", ...brief });
+    await m.idle();
+    expect(task().status.kind).toBe("waitingLimit");
+    expect(log().find((e) => e.type === "checkpoint")).toMatchObject({ session: "vendor-session" });
+    const m2 = fresh(fixedClock("2999-01-01T00:00:00.000Z"));
+    m2.recover();
+    m2.resumeFromLimit(1);
+    await new Promise((r) => setTimeout(r, 50));
+    await m2.idle();
+    expect(claude.restores).toEqual(["vendor-session"]);
+    expect(claude.calls.map((c) => c.kind)).toEqual(["start", "send"]);
+  });
+
+  it("a merged task's checkpoint refs are pruned", async () => {
+    await finish();
+    expect(sh(repoPath, "for-each-ref", "refs/oasis/")).toContain("refs/oasis/local/pebble/task-1/run-1");
+    h.bus.emit("state", { entity: "task", id: "1", value: { ...task(), status: { kind: "merged", pr: 1 } } });
+    await until(() => sh(repoPath, "for-each-ref", "refs/oasis/").trim() === "");
   });
 });
 
@@ -785,5 +951,143 @@ describe("rebase conflict", () => {
     expect(claude.calls.at(-1)?.text).toContain("git rebase origin/main");
     expect(log().some((e) => e.type === "message" && (e as { text: string }).text.includes("CONFLICT"))).toBe(true);
     expect(task().status.kind).toBe("prReady");
+  });
+});
+
+describe("live runtimes: task.approve, task.deny, task.steer, task.interrupt", () => {
+  type Step = "ask" | "hang" | "done";
+  /** An in-memory runtime: each turn follows the next step; records what the manager sent. */
+  class LiveRuntime implements AgentRuntime {
+    readonly provider = "claude-code" as const;
+    steps: Step[] = [];
+    opens: SessionSpec[] = [];
+    turns: string[] = [];
+    steers: string[] = [];
+    answers: SessionAnswer[] = [];
+    interrupts = 0;
+    capabilities() {
+      return CLAUDE_SDK_CAPS;
+    }
+    async readLimits() {
+      return [];
+    }
+    open(spec: SessionSpec, sink: RuntimeSink): RuntimeSession {
+      this.opens.push(spec);
+      const rt = this;
+      let pending: ((a: SessionAnswer) => void) | null = null;
+      let hang: ((how: "steer" | "interrupt") => void) | null = null;
+      const finish = (text: string, finished = true) => {
+        writeFileSync(join(spec.cwd, "a.txt"), text);
+        sink({ kind: "event", event: { type: "message", role: "assistant", text } });
+        sink({ kind: "turn_end", outcome: { finished, summary: text, blocked: [], failed: false } });
+      };
+      return {
+        async startTurn(text) {
+          rt.turns.push(text);
+          sink({ kind: "session", id: "live-session" });
+          const step = rt.steps.shift() ?? "done";
+          if (step === "ask") {
+            void new Promise<SessionAnswer>((r) => (pending = r)).then((a) => finish(`answer=${a.decision}`));
+            sink({ kind: "request", request: { id: "r1", kind: "command", title: "npm publish", reason: "needs network", scopes: ["once", "session"] } });
+          } else if (step === "hang") {
+            sink({ kind: "event", event: { type: "tool_call", kind: "edit", target: "a.txt", vendor_tool: "Edit" } });
+            void new Promise<"steer" | "interrupt">((r) => (hang = r)).then((how) => (how === "steer" ? finish("steered") : finish("", false)));
+          } else finish("done");
+        },
+        async steer(text) {
+          rt.steers.push(text);
+          hang?.("steer");
+        },
+        async interrupt() {
+          rt.interrupts += 1;
+          hang?.("interrupt");
+        },
+        async respond(_id, a) {
+          rt.answers.push(a);
+          pending?.(a);
+        },
+        async close() {},
+        sessionId: () => "live-session",
+        alive: () => true,
+      };
+    }
+  }
+
+  let live: LiveRuntime;
+  beforeEach(() => {
+    live = new LiveRuntime();
+    m = new WorkerManager({
+      store: h.store, bus: h.bus, adapters: { "claude-code": new RuntimeAdapter(live, { rawDir: join(base, "raw") }), codex }, gh: new GitHub(gh.run),
+      setTimer: () => undefined,
+    });
+    setWorkspace(null);
+  });
+
+  it("approval-required: the request waits on the task; task.approve answers the runtime and the turn goes on", async () => {
+    live.steps.push("ask");
+    m.enqueue({ task: 1, title: "T", ...brief, permission: "approval-required" });
+    expect(task().permission).toBe("approval-required");
+    await until(() => task().request !== undefined);
+    expect(task().status).toEqual({ kind: "waiting", command: "npm publish" });
+    expect(task().request).toMatchObject({ id: "r1", kind: "command", title: "npm publish", scopes: ["once", "session"] });
+    expect(live.opens[0]?.permission).toBe("approval-required");
+    await expect(cmd("task.approve", { task: 1, request: "r1", scope: "always" })).rejects.toThrow(/cannot be allowed for scope "always"/);
+    await expect(cmd("task.approve", { task: 1, request: "nope" })).rejects.toThrow(/not waiting on request nope/);
+    await cmd("task.approve", { task: 1, request: "r1", scope: "session" });
+    await m.idle();
+    expect(live.answers).toEqual([{ decision: "approve", scope: "session" }]);
+    expect(log().find((e) => e.type === "approval_answer")).toMatchObject({ request: "r1", decision: "approve", scope: "session", source: "user" });
+    expect(task().request).toBeUndefined();
+    expect(task().status.kind).toBe("prReady");
+  });
+
+  it("task.deny sends the note to the runtime", async () => {
+    live.steps.push("ask");
+    m.enqueue({ task: 1, title: "T", ...brief, permission: "approval-required" });
+    await until(() => task().request !== undefined);
+    await cmd("task.deny", { task: 1, request: "r1", note: "Not on a Friday." });
+    await m.idle();
+    expect(live.answers).toEqual([{ decision: "deny", note: "Not on a Friday." }]);
+    expect(log().find((e) => e.type === "approval_answer")).toMatchObject({ decision: "deny", note: "Not on a Friday." });
+  });
+
+  it("task.steer goes into the running turn; with no turn running it is a note", async () => {
+    live.steps.push("hang");
+    m.enqueue({ task: 1, title: "T", ...brief });
+    await until(() => logTypes().includes("tool_call"));
+    await cmd("task.steer", { task: 1, text: "Use pnpm." });
+    await m.idle();
+    expect(live.steers).toEqual(["Use pnpm."]);
+    expect(log().find((e) => e.type === "message" && (e as { steer?: boolean }).steer)).toMatchObject({ role: "user", text: "Use pnpm." });
+    await cmd("task.steer", { task: 1, text: "Also a README." });
+    await m.idle();
+    expect(live.turns.at(-1)).toBe("Also a README.");
+    expect(live.opens).toHaveLength(1);
+  });
+
+  it("task.interrupt stops the turn; the session stays and a note continues it", async () => {
+    live.steps.push("hang");
+    h.store.upsert("settings", SETTINGS_ID, { worker_efforts: { "claude-code": "high" } });
+    m.enqueue({ task: 1, title: "T", ...brief });
+    await until(() => logTypes().includes("tool_call"));
+    await cmd("task.interrupt", { task: 1 });
+    await m.idle();
+    expect(live.interrupts).toBe(1);
+    expect(task().status.kind).toBe("stopped");
+    expect(logTypes()).toContain("interrupted");
+    await cmd("task.note", { task: 1, text: "Carry on." });
+    await m.idle();
+    expect(live.turns.at(-1)).toBe("Carry on.");
+    expect(live.opens).toHaveLength(1);
+    expect(live.opens[0]?.effort).toBe("high");
+    expect(task().status.kind).toBe("prReady");
+  });
+
+  it("a runtime without the feature refuses the command", async () => {
+    codex.scripts.push({ effect: edit("a.txt"), gate: new Promise(() => undefined) });
+    m.enqueue({ task: 1, title: "T", ...brief, provider: "codex" });
+    await until(() => task().status.kind === "running");
+    await expect(cmd("task.interrupt", { task: 1 })).rejects.toThrow(/cannot interrupt/);
+    await m.stopTask(1);
   });
 });

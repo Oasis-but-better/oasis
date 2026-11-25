@@ -45,6 +45,14 @@ enum LinkState: String, CaseIterable {
 }
 
 extension AppStore {
+    /// The app's marketing version, "0.1".
+    var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1" }
+    /// "0.1 (1)": version and build.
+    var appVersionLong: String {
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        return build.map { "\(appVersion) (\($0))" } ?? appVersion
+    }
+
     /// "Synced 2:41 PM", for screens that show the cached snapshot.
     var syncedLabel: String { syncedLabel(of: primaryMachineName) }
 
@@ -58,10 +66,19 @@ extension AppStore {
         return "Synced \(d.formatted(date: .omitted, time: .shortened))"
     }
 
+    /// "6 days", "3 hours", "12 min": how long the first Mac's daemon has run, from `machine.started_at`.
+    var macUptime: String? {
+        guard let t = macStartedAt else { return nil }
+        let s = max(0, Int(Date.now.timeIntervalSince(t)))
+        if s >= 86_400 { let d = s / 86_400; return "\(d) \(d == 1 ? "day" : "days")" }
+        if s >= 3600 { let h = s / 3600; return "\(h) \(h == 1 ? "hour" : "hours")" }
+        return "\(max(1, s / 60)) min"
+    }
+
     /// The detail line under the first Mac in Profile and Mac settings.
     var macDetail: String {
         switch link {
-        case .live: "Online · up 6 days"
+        case .live: macUptime.map { "Online · up \($0)" } ?? "Online"
         case .reconnecting: "Reconnecting · synced \(lastSynced.formatted(date: .omitted, time: .shortened))"
         case .unavailable: "Not answering · last seen \(lastSynced.formatted(date: .omitted, time: .shortened))"
         case .offline: "This iPhone is offline"
@@ -131,20 +148,31 @@ struct LimitWindow: Identifiable {
 struct PlanLimits: Identifiable {
     var id: Provider { provider }
     let provider: Provider
-    let plan: String
+    /// The vendor plan as the limit reports it ("Max 20x", "AI Pro"); nil when the daemon sent none.
+    var plan: String? = nil
     let windows: [LimitWindow]
     /// When the daemon last read the numbers.
     let updated: Date
+    /// Read from the lead's own provider replies (`source: "lead"`), not from the worker CLI: its plan is the lead's, not the CLI's.
+    var fromLead = false
 }
 
 extension AppStore {
+    /// "Claude · Max 20x". A row the lead's replies made has its own plan only; a worker CLI row falls back to the
+    /// CLI's plan.
+    func limitTitle(_ l: PlanLimits) -> String {
+        let plan = l.plan ?? (l.fromLead || mode != .live ? nil : workerClis[l.provider]?.plan)
+        guard let plan, !plan.isEmpty else { return l.provider.limitVendor }
+        return "\(l.provider.limitVendor) · \(plan)"
+    }
+
     /// Plans of signed-in providers that report quotas. Antigravity reports none we can read yet.
     var planLimits: [PlanLimits] {
         if mode == .live { return livePlanLimits }
         let now = Date.now
         var out: [PlanLimits] = []
         if isConnected(.claude) {
-            out.append(PlanLimits(provider: .claude, plan: "Max", windows: [
+            out.append(PlanLimits(provider: .claude, plan: "Max 20x", windows: [
                 LimitWindow(label: "Current session", used: nearLimit ? 0.64 : 0.31, resets: now.addingTimeInterval(2 * 3600 + 10 * 60)),
                 LimitWindow(label: "Current week", used: weeklyUsage, resets: Self.next(weekday: 2, hour: 9, minute: 0, after: now)),
             ], updated: now.addingTimeInterval(-120)))
@@ -156,12 +184,10 @@ extension AppStore {
             ], updated: now.addingTimeInterval(-25 * 60)))
         }
         if isConnected(.antigravity) {
-            // Two model groups, each with its own 5-hour and weekly window.
+            // Antigravity reports only the Gemini Models group.
             out.append(PlanLimits(provider: .antigravity, plan: "AI Pro", windows: [
-                LimitWindow(label: "5-hour", group: "Gemini models", used: 0.22, resets: now.addingTimeInterval(1 * 3600 + 50 * 60)),
-                LimitWindow(label: "Weekly", group: "Gemini models", used: 0.41, resets: Self.next(weekday: 6, hour: 8, minute: 0, after: now)),
-                LimitWindow(label: "5-hour", group: "Claude and GPT-OSS models", used: 0.63, resets: now.addingTimeInterval(3 * 3600 + 10 * 60)),
-                LimitWindow(label: "Weekly", group: "Claude and GPT-OSS models", used: 0.58, resets: Self.next(weekday: 6, hour: 8, minute: 0, after: now)),
+                LimitWindow(label: "5-hour", group: "Gemini Models", used: 0.22, resets: now.addingTimeInterval(1 * 3600 + 50 * 60)),
+                LimitWindow(label: "Weekly", group: "Gemini Models", used: 0.41, resets: Self.next(weekday: 6, hour: 8, minute: 0, after: now)),
             ], updated: now.addingTimeInterval(-9 * 60)))
         }
         return out
@@ -212,19 +238,21 @@ struct PlanLimitsBlock: View {
     let limits: PlanLimits
 
     var body: some View {
+        let windows = limits.windows
+        let groupCount = Set(windows.compactMap(\.group)).count
         VStack(alignment: .leading, spacing: 14) {
             AdaptiveStack {
                 HStack(spacing: 10) {
                     Icon(limits.provider.icon, size: 22)
-                    Text(limits.provider.shortName).font(.sans(16, .semibold)).foregroundStyle(T.ink)
+                    Text(store.limitTitle(limits)).font(.sans(16, .semibold)).foregroundStyle(T.ink)
                         .lineLimit(1).layoutPriority(1)
                 }
                 Spacer(minLength: 0)
                 Text(store.link == .live ? "Updated \(LimitText.ago(limits.updated))" : store.syncedLabel)
                     .font(.sans(13)).foregroundStyle(T.ink3).multilineTextAlignment(.trailing)
             }
-            ForEach(Array(limits.windows.enumerated()), id: \.element.id) { i, w in
-                if let g = w.group, i == 0 || limits.windows[i - 1].group != g {
+            ForEach(Array(windows.enumerated()), id: \.element.id) { i, w in
+                if groupCount > 1, let g = w.group, i == 0 || windows[i - 1].group != g {
                     Text(g).font(.sans(13, .semibold)).foregroundStyle(T.ink2).padding(.top, i == 0 ? 0 : 4)
                 }
                 VStack(alignment: .leading, spacing: 6) {

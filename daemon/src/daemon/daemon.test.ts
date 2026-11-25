@@ -250,15 +250,29 @@ describe("contract gaps", () => {
     expect(await client.cmd("decision.update", { workspace: ws, id: "d1", status: "gone" })).toMatchObject({ ok: false });
   });
 
+  it("settings.update worker_homes: only for a CLI whose capability config_dir is true", async () => {
+    expect(await client.cmd("settings.update", { worker_homes: { codex: "~/.codex-work" } })).toMatchObject({ ok: true });
+    expect(await client.cmd("settings.update", { worker_homes: { antigravity: "~/.agy" } })).toMatchObject({ ok: false, error: expect.stringContaining("no config folder") });
+  });
+
   it("settings.update compaction: ratios, keep turns, summary model, export", async () => {
-    expect(await client.cmd("settings.update", { compact_prune_ratio: 0.4, compact_summary_ratio: 0.7, compact_keep_turns: 6, compact_model: "deepseek/deepseek-flash", decisions_export: true })).toMatchObject({ ok: true });
-    expect(client.states("setting").at(-1)!.value).toMatchObject({ compact_prune_ratio: 0.4, compact_summary_ratio: 0.7, compact_keep_turns: 6, compact_model: "deepseek/deepseek-flash", decisions_export: true });
+    expect(await client.cmd("settings.update", { compact_prune_ratio: 0.4, compact_summary_ratio: 0.7, compact_keep_turns: 6, compact_keep_tokens: 20000, compact_model: "deepseek/deepseek-flash", decisions_export: true })).toMatchObject({ ok: true });
+    expect(client.states("setting").at(-1)!.value).toMatchObject({ compact_prune_ratio: 0.4, compact_summary_ratio: 0.7, compact_keep_turns: 6, compact_keep_tokens: 20000, compact_model: "deepseek/deepseek-flash", decisions_export: true });
     expect(await client.cmd("settings.update", { compact_prune_ratio: 0.8 })).toMatchObject({ ok: false }); // not below the summary point
     expect(await client.cmd("settings.update", { compact_summary_ratio: 1.5 })).toMatchObject({ ok: false });
     expect(await client.cmd("settings.update", { compact_keep_turns: 1 })).toMatchObject({ ok: false });
+    expect(await client.cmd("settings.update", { compact_keep_tokens: 1000 })).toMatchObject({ ok: false });
     expect(await client.cmd("settings.update", { compact_model: "nonsense" })).toMatchObject({ ok: false });
     expect(await client.cmd("settings.update", { compact_model: null })).toMatchObject({ ok: true });
     expect(client.states("setting").at(-1)!.value).not.toHaveProperty("compact_model");
+  });
+
+  it("settings.update user_name and merge_method", async () => {
+    expect(await client.cmd("settings.update", { user_name: "  Ada   Lovelace ", merge_method: "rebase", worker_provider: "codex" })).toMatchObject({ ok: true });
+    expect(client.states("setting").at(-1)!.value).toMatchObject({ user_name: "Ada Lovelace", merge_method: "rebase", worker_provider: "codex" });
+    expect(await client.cmd("settings.update", { merge_method: "fast-forward" })).toMatchObject({ ok: false });
+    expect(await client.cmd("settings.update", { user_name: "" })).toMatchObject({ ok: true });
+    expect(client.states("setting").at(-1)!.value).not.toHaveProperty("user_name");
   });
 
   it("agent_model and context_limit: workspace.update and settings.update store them", async () => {

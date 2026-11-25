@@ -12,7 +12,7 @@ struct Machine: Identifiable, Hashable {
     let icon: String
     let address: String
     let paired: String
-    let version: String
+    var version: String
     /// The Mac's display name from its snapshot ("MacBook Pro"). Empty until one arrives.
     var name: String = ""
     var label: String { name.isEmpty ? id : name }
@@ -32,9 +32,17 @@ extension AppStore {
     var primaryMachineName: String { machines.first?.id ?? "your Mac" }
 
     /// The machine a workspace lives on, for status lines and banners.
-    func machineName(for workspaceID: String) -> String { workspace(workspaceID)?.machine ?? primaryMachineName }
+    /// The primary Mac's display name ("MacBook Pro"), for text. Keys and commands use `primaryMachineName`.
+    var primaryMachineLabel: String { machines.first?.label ?? "your Mac" }
 
-    func machine(of ws: String) -> String { machineName(for: ws) }
+    /// The display name of the Mac a workspace lives on, for text.
+    func machineName(for workspaceID: String) -> String {
+        let id = machine(of: workspaceID)
+        return machines.first { $0.id == id }?.label ?? id
+    }
+
+    /// The id of the Mac a workspace lives on: the key for links and commands.
+    func machine(of ws: String) -> String { workspace(ws)?.machine ?? primaryMachineName }
 
     /// A machine's detail line in Profile.
     func detail(of m: Machine) -> String {
@@ -46,7 +54,7 @@ extension AppStore {
             case .offline: return "This iPhone is offline"
             }
         }
-        if m.id == Self.home { return link == .live ? "Oasis \(m.version) · up 6 days" : macDetail }
+        if m.id == Self.home { return link == .live ? "Oasis \(m.version)" + (macUptime.map { " · up \($0)" } ?? "") : macDetail }
         switch link(of: m.id) {
         case .live: return "Oasis \(m.version) · \(m.address)"
         case .unavailable: return "Not answering · lid closed since 8:40 AM"

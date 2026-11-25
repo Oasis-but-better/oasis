@@ -47,7 +47,7 @@ struct TranscriptView: View {
     // MARK: Entries
 
     private struct Entry: Identifiable {
-        enum Kind { case brief(String, [String]), note(String), handoff(Activity), divider(String), text(String), thought(Activity), tool(Activity), work([Activity]) }
+        enum Kind { case brief(String, [String]), note(String, steered: Bool), notice(String), handoff(Activity), divider(String), text(String), thought(Activity), tool(Activity), work([Activity]) }
         let id = UUID()
         var kind: Kind
     }
@@ -56,7 +56,8 @@ struct TranscriptView: View {
         var out = [Entry(kind: .brief(t.title, t.criteria.map(\.text) + (t.checkCommand.isEmpty ? [] : ["Check: \(t.checkCommand)"])))]
         for a in t.activity {
             if a.title.hasPrefix("Handoff: ") { out.append(Entry(kind: .handoff(a))); continue }
-            if a.title.hasPrefix("Your note: ") { out.append(Entry(kind: .note(String(a.title.dropFirst("Your note: ".count))))); continue }
+            if a.notice { out.append(Entry(kind: .notice(a.title))); continue }
+            if a.title.hasPrefix("Your note: ") { out.append(Entry(kind: .note(String(a.title.dropFirst("Your note: ".count)), steered: a.steered))); continue }
             if a.prose { out.append(Entry(kind: .text(a.output ?? a.title))); continue }
             if a.divider {
                 // Back-to-back phase rows (a summary line, then the phase) keep only the last.
@@ -106,9 +107,12 @@ struct TranscriptView: View {
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(T.well, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        case .note(let text):
+        case .notice(let title):
+            Text(title).font(.sans(12, .semibold)).foregroundStyle(T.ink3).textCase(.uppercase)
+                .frame(maxWidth: .infinity).padding(.vertical, 2)
+        case .note(let text, let steered):
             VStack(alignment: .leading, spacing: 4) {
-                Text("Note to the worker").font(.sans(12, .semibold)).foregroundStyle(T.ink3)
+                Text(steered ? "Note to the worker · sent while running" : "Note to the worker").font(.sans(12, .semibold)).foregroundStyle(T.ink3)
                 Text(text).font(.sans(15)).foregroundStyle(T.ink)
             }
             .padding(.horizontal, 15).padding(.vertical, 11)

@@ -229,7 +229,7 @@ describe("hello", () => {
     await c.waitType("event", 3);
     expect(c.frames[0]!.type).toBe("snapshot");
     const snap = c.frames[0] as { machine: unknown; workspaces: { repos: unknown[] }[]; tasks: unknown[]; settings: unknown; usage: unknown };
-    expect(snap.machine).toEqual({ id: "mac-mini", name: "mac-mini", version: "0.1.0" });
+    expect(snap.machine).toEqual({ id: "mac-mini", name: "mac-mini", version: "0.1.0", started_at: clock.now().toISOString() });
     expect(snap.workspaces[0]!.repos).toHaveLength(1);
     expect(snap.tasks).toHaveLength(1);
     expect(snap.settings).toMatchObject({ pushback: "balanced" });

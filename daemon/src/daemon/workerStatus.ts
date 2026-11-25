@@ -4,20 +4,29 @@
 // claim only.
 
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WorkerCliStatus, WorkerModel, WorkerProvider } from "../contract/index.ts";
 import type { Runner } from "../cli/runner.ts";
 import { agyUsageOk } from "../cli/checks.ts";
+import { HOME_ENV } from "../workers/homes.ts";
+import { ACP_AGENTS, type AcpAgent, acpModels } from "../workers/acp.ts";
+
+/** Where one probe runs: the user's home, the CLI's config folder (`worker_homes`) when set, and the env that points at it. */
+interface ProbeEnv {
+  home: string;
+  dir?: string;
+  env?: NodeJS.ProcessEnv;
+}
 
 interface Probe {
   provider: WorkerProvider;
   bin: string;
   hint: string;
   /** Reads sign-in and plan; runs only when the CLI is installed. */
-  signIn(run: Runner, home: string): Promise<Pick<WorkerCliStatus, "signed_in" | "account" | "plan">>;
+  signIn(run: Runner, at: ProbeEnv): Promise<Pick<WorkerCliStatus, "signed_in" | "account" | "plan" | "email">>;
   /** The models the CLI can run on. Read from the CLI or its own files; never invented. */
-  models(run: Runner, home: string): Promise<Pick<WorkerCliStatus, "models" | "current_model">>;
+  models(run: Runner, at: ProbeEnv): Promise<Pick<WorkerCliStatus, "models" | "current_model">>;
 }
 
 /** "pro" → "Pro", "max_20x" → "Max 20x". */
@@ -76,13 +85,14 @@ export function codexCachedModels(json: string): WorkerModel[] {
 export const PROBES: readonly Probe[] = [
   {
     provider: "claude-code", bin: "claude", hint: "Run claude auth login on the Mac",
-    async signIn(run) {
-      const r = await run.run("claude", ["auth", "status"], { timeoutMs: 20_000 });
+    async signIn(run, at) {
+      const r = await run.run("claude", ["auth", "status"], { timeoutMs: 20_000, ...(at.env ? { env: at.env } : {}) });
       try {
-        const j = JSON.parse(r.stdout) as { loggedIn?: boolean; authMethod?: string; subscriptionType?: string };
+        const j = JSON.parse(r.stdout) as { loggedIn?: boolean; authMethod?: string; subscriptionType?: string; email?: string };
         if (!j.loggedIn) return { signed_in: false };
         const plan = j.subscriptionType ? title(j.subscriptionType) : undefined;
-        return { signed_in: true, account: j.authMethod === "claude.ai" ? "Claude account" : "API key", ...(plan ? { plan } : {}) };
+        const email = typeof j.email === "string" && j.email.includes("@") ? j.email : undefined;
+        return { signed_in: true, account: j.authMethod === "claude.ai" ? "Claude account" : "API key", ...(plan ? { plan } : {}), ...(email ? { email } : {}) };
       } catch {
         return { signed_in: r.code === 0 };
       }
@@ -93,25 +103,27 @@ export const PROBES: readonly Probe[] = [
   },
   {
     provider: "codex", bin: "codex", hint: "Run codex login on the Mac",
-    async signIn(run, home) {
-      const r = await run.run("codex", ["login", "status"], { timeoutMs: 20_000 });
+    async signIn(run, at) {
+      const r = await run.run("codex", ["login", "status"], { timeoutMs: 20_000, ...(at.env ? { env: at.env } : {}) });
       const text = `${r.stdout}\n${r.stderr}`;
       if (r.code !== 0 || !/logged in/i.test(text)) return { signed_in: false };
       if (!/chatgpt/i.test(text)) return { signed_in: true, account: "API key" };
       // The ChatGPT plan is a claim in the stored id token.
       let plan: string | undefined;
+      let email: string | undefined;
       try {
-        const auth = JSON.parse(await readFile(join(home, ".codex", "auth.json"), "utf8")) as { tokens?: { id_token?: string } };
+        const auth = JSON.parse(await readFile(join(at.dir ?? join(at.home, ".codex"), "auth.json"), "utf8")) as { tokens?: { id_token?: string } };
         const claims = auth.tokens?.id_token ? jwtClaims(auth.tokens.id_token) : undefined;
         const p = (claims?.["https://api.openai.com/auth"] as { chatgpt_plan_type?: string } | undefined)?.chatgpt_plan_type;
         if (p) plan = title(p);
+        if (typeof claims?.email === "string" && claims.email.includes("@")) email = claims.email;
       } catch {
         // no readable auth file: signed in, plan unknown
       }
-      return { signed_in: true, account: "ChatGPT account", ...(plan ? { plan } : {}) };
+      return { signed_in: true, account: "ChatGPT account", ...(plan ? { plan } : {}), ...(email ? { email } : {}) };
     },
-    async models(_run, home) {
-      const read = (f: string) => readFile(join(home, ".codex", f), "utf8").catch(() => "");
+    async models(_run, at) {
+      const read = (f: string) => readFile(join(at.dir ?? join(at.home, ".codex"), f), "utf8").catch(() => "");
       const current = codexConfigModel(await read("config.toml"));
       const models = codexCachedModels(await read("models_cache.json"));
       if (current && !models.some((m) => m.id === current)) models.unshift({ id: current, name: current });
@@ -130,18 +142,73 @@ export const PROBES: readonly Probe[] = [
       return { models: r.code === 0 ? parseAgyModels(r.stdout) : [] };
     },
   },
+  acpProbe(ACP_AGENTS.kimi),
+  acpProbe(ACP_AGENTS.gemini),
 ];
 
-export async function probeWorkerCli(run: Runner, p: Probe, now: Date, home = homedir()): Promise<WorkerCliStatus> {
-  const v = await run.run(p.bin, ["--version"], { timeoutMs: 15_000 });
-  const base = { provider: p.provider, checked_at: now.toISOString() };
-  if (v.notFound || v.code !== 0) return { ...base, installed: false, signed_in: false, hint: `Install ${p.bin} on the Mac` };
-  const version = /\d+\.\d+(\.\d+)?/.exec(v.stdout)?.[0];
-  const s = await p.signIn(run, home);
-  const m = await p.models(run, home).catch(() => ({}) as Awaited<ReturnType<Probe["models"]>>);
-  return { ...base, installed: true, ...(version ? { version } : {}), ...s, ...(s.signed_in ? {} : { hint: p.hint }), ...(m.models?.length ? m : {}) };
+/**
+ * An ACP agent's sign-in and models without a model call: `initialize` then `session/new` in a temp folder. A signed-in
+ * agent answers `session/new` with a session (and `models.availableModels`); a signed-out one with an auth error
+ * (Gemini CLI 0.34: "Gemini API key is missing or not configured", checked on this Mac). Agents may print logs on
+ * stdout too; only JSON-RPC lines count.
+ */
+export async function acpSessionProbe(run: Runner, agent: AcpAgent): Promise<{ signed_in: boolean; models: WorkerModel[] }> {
+  const cwd = tmpdir();
+  const input = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "oasis", version: "0" } } },
+    { jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd, mcpServers: [] } },
+  ].map((m) => JSON.stringify(m)).join("\n") + "\n";
+  const r = await run.run(agent.bin, agent.args(cwd), { cwd, input, timeoutMs: 40_000 });
+  for (const line of r.stdout.split("\n")) {
+    let m: { id?: unknown; result?: Record<string, unknown>; error?: { message?: string } };
+    try {
+      m = JSON.parse(line) as typeof m;
+    } catch {
+      continue;
+    }
+    if (m.id !== 2) continue;
+    if (m.result) return { signed_in: true, models: acpModels(m.result) };
+    return { signed_in: false, models: [] };
+  }
+  return { signed_in: false, models: [] };
 }
 
-export async function probeWorkerClis(run: Runner, now: Date, home?: string): Promise<WorkerCliStatus[]> {
-  return Promise.all(PROBES.map((p) => probeWorkerCli(run, p, now, home)));
+/** Kimi CLI and Gemini CLI: both from the ACP table (workers/acp.ts). */
+function acpProbe(agent: AcpAgent): Probe {
+  let last: Promise<{ signed_in: boolean; models: WorkerModel[] }> | undefined;
+  return {
+    provider: agent.provider, bin: agent.bin, hint: agent.authHint,
+    async signIn(run) {
+      last = acpSessionProbe(run, agent);
+      const r = await last;
+      return r.signed_in ? { signed_in: true, account: agent.account } : { signed_in: false };
+    },
+    async models(run) {
+      const r = await (last ?? acpSessionProbe(run, agent));
+      last = undefined;
+      return { models: r.models };
+    },
+  };
+}
+
+/**
+ * `dir`: the CLI's config folder from `worker_homes` (already expanded). The probe then runs with that folder's
+ * variable (`HOME_ENV`), so it reports the account a worker run would use.
+ */
+export async function probeWorkerCli(run: Runner, p: Probe, now: Date, home = homedir(), dir?: string): Promise<WorkerCliStatus> {
+  const v = await run.run(p.bin, ["--version"], { timeoutMs: 15_000 });
+  const base = { provider: p.provider, checked_at: now.toISOString(), ...(dir ? { config_dir: dir } : {}) };
+  if (v.notFound || v.code !== 0) return { ...base, installed: false, signed_in: false, hint: `Install ${p.bin} on the Mac` };
+  const version = /\d+\.\d+(\.\d+)?/.exec(v.stdout)?.[0];
+  const name = HOME_ENV[p.provider];
+  const at: ProbeEnv = { home, ...(dir && name ? { dir, env: { ...process.env, [name]: dir } } : {}) };
+  const s = await p.signIn(run, at);
+  const m = await p.models(run, at).catch(() => ({}) as Awaited<ReturnType<Probe["models"]>>);
+  const hint = dir && name ? `${p.hint} with ${name}=${dir}` : p.hint;
+  return { ...base, installed: true, ...(version ? { version } : {}), ...s, ...(s.signed_in ? {} : { hint }), ...(m.models?.length ? m : {}) };
+}
+
+/** `dirs`: the config folder per CLI from `worker_homes`, expanded. */
+export async function probeWorkerClis(run: Runner, now: Date, home?: string, dirs: Partial<Record<WorkerProvider, string>> = {}): Promise<WorkerCliStatus[]> {
+  return Promise.all(PROBES.map((p) => probeWorkerCli(run, p, now, home, dirs[p.provider])));
 }

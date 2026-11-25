@@ -19,7 +19,7 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
 import type { RawData } from "ws";
 import type {
-  AckFrame, ClientFrame, CommandName, HelloFrame, LeadCatalogProvider, ServerFrame, WorkerCliStatus, StateFrame, TypedCommandFrame, UsageSummary,
+  AckFrame, ClientFrame, CommandName, HelloFrame, LeadAccount, LeadCatalogProvider, ServerFrame, ToolStatus, WeekStats, WorkerCapabilities, WorkerCliStatus, WorkerProvider, StateFrame, TypedCommandFrame, UsageSummary,
 } from "../contract/index.ts";
 import { parseClientFrame } from "../contract/index.ts";
 import { MAX_ATTACHMENT_BYTES } from "../agent/attachments.ts";
@@ -31,7 +31,7 @@ import { buildSnapshot } from "./snapshot.ts";
 import type { MachineInfo } from "./snapshot.ts";
 import type { Tailnet, TailnetPeer, TailnetSelf, TailnetWho } from "./tailnet.ts";
 
-export const READ_COMMANDS = ["pr.diff", "repo.overview", "repo.prs", "pr.view", "task.transcript", "evidence.get"] as const;
+export const READ_COMMANDS = ["pr.diff", "repo.overview", "repo.prs", "pr.view", "task.transcript", "evidence.get", "task.run_diff"] as const;
 export type ReadCommandName = (typeof READ_COMMANDS)[number];
 
 /** Answers read commands. The returned value becomes the `state` frame's `value`. */
@@ -40,13 +40,14 @@ export interface ReadCommandReader {
 }
 
 const READ_ENTITY = {
-  "pr.diff": "pr_diff", "repo.overview": "repo_overview", "repo.prs": "repo_prs", "pr.view": "gh_pr", "task.transcript": "transcript", "evidence.get": "evidence",
+  "pr.diff": "pr_diff", "repo.overview": "repo_overview", "repo.prs": "repo_prs", "pr.view": "gh_pr", "task.transcript": "transcript", "evidence.get": "evidence", "task.run_diff": "run_diff",
 } as const;
 
 /** The `id` of a read's state frame: the entity's key, which the app files the reply under. */
 function readId(cmd: ReadCommandName, args: unknown): string {
-  const a = args as { pr?: number; task?: number; workspace?: string; repo?: string; state?: string; cursor?: string; number?: number };
+  const a = args as { pr?: number; task?: number; run?: number; workspace?: string; repo?: string; state?: string; cursor?: string; number?: number };
   switch (cmd) {
+    case "task.run_diff": return `${a.task}:${a.run}`;
     case "task.transcript": return String(a.task);
     case "repo.overview": return `${a.workspace}|${a.repo}`;
     case "repo.prs": return `${a.workspace}|${a.repo}|${a.state}|${a.cursor ?? "0"}`;
@@ -84,6 +85,16 @@ export interface ServerOptions {
   leadCatalog?: () => LeadCatalogProvider[];
   /** Worker CLI statuses, for the snapshot. */
   workerClis?: () => WorkerCliStatus[];
+  /** `worker_capabilities`: what each worker runtime can do now. */
+  workerCaps?: () => Record<WorkerProvider, WorkerCapabilities>;
+  /** Dev tool statuses, for the snapshot. */
+  tools?: () => ToolStatus[];
+  /** The last 7 days, for the snapshot. */
+  stats?: () => WeekStats;
+  /** The GitHub login of `gh`, for the snapshot. */
+  githubLogin?: () => string | undefined;
+  /** The lead's own sign-in for the snapshot (`lead_account`). */
+  leadAccount?: () => LeadAccount | undefined;
   /** Handles `dictation.start` / `dictation.stop` and the binary frames between them. */
   dictation?: DictationHost;
   /** Tailscale identity. Without it there is no tailnet listener and the snapshot has no peers. */
@@ -153,6 +164,7 @@ export function createServer(opts: ServerOptions): OasisServer {
   let tailTimer: ReturnType<typeof setInterval> | null = null;
   let tailBusy = false;
   let closed = false;
+  const startedAt = clock.now().toISOString();
   let self: TailnetSelf | null = null;
   let peers: TailnetPeer[] = [];
   let loopPort = 0;
@@ -170,8 +182,12 @@ export function createServer(opts: ServerOptions): OasisServer {
   const sourceOf = (c: Conn): string => (c.tokenHash && store.tokenDevice(c.tokenHash) === "terminal" ? "tui" : "ios");
   const snapshot = () => {
     // The tailnet HostName ("MacBook Pro") reads better than the local hostname; the id never changes.
-    const machine = self?.shortName ? { ...opts.machine, host: self.shortName, ...(self.hostName ? { name: self.hostName } : {}) } : opts.machine;
-    return buildSnapshot(store, machine, opts.usage, opts.leadCatalog, opts.workerClis, peers);
+    const base = { ...opts.machine, started_at: startedAt };
+    const tailnetDomain = self?.running ? self.dnsName.replace(/\.$/, "").split(".").slice(1).join(".") : "";
+    const machine = self?.shortName
+      ? { ...base, host: self.shortName, ...(self.hostName ? { name: self.hostName } : {}), ...(tailnetDomain ? { tailnet: tailnetDomain } : {}) }
+      : base;
+    return buildSnapshot(store, machine, opts.usage, opts.leadCatalog, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.stats, opts.leadAccount?.(), opts.workerCaps);
   };
 
   // ---- hello: snapshot, replay, then live (all synchronous, so no event slips between) ----

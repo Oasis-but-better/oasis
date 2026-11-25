@@ -19,7 +19,7 @@ import type { Bus, Clock, LeadTool } from "../core/index.ts";
 import type { Store } from "../store/index.ts";
 import {
   COMPACTION_PROMPT, DECISION_PROMPT, MIN_PRUNE_SAVING, compactSettings, contextLimit, idleMinutes, lastRequestAt, overSizeLimit, shouldPrune,
-  IDLE_MS, MIN_IDLE_TOKENS, type CompactSettings,
+  IDLE_MS, IDLE_MIN_CONTEXT, type CompactSettings,
 } from "./compaction.ts";
 import { promptSnapshot, systemPrompt } from "./prompt.ts";
 import { failureCode, parseResetsAt } from "./errors.ts";
@@ -64,9 +64,29 @@ export interface LeadDeps {
   /** Polled after each turn. */
   balance?: { poll(): Promise<unknown> };
   recorder?: Recorder;
+  /**
+   * The model to switch to at a usage limit instead of waiting (setting `lead_fallback_model`), read when the limit
+   * hits. Undefined: wait for the reset. `spec` is the `provider/model` logged on the `error` event.
+   */
+  fallback?: () => { spec: string; model: Model<Api>; streamFn: StreamFn } | undefined;
+  /** When the lead's own plan limit resets, if the provider reports windows (the lead's own row in the LimitBook). Asked with the lead's billing: an API key has no plan windows. */
+  limitResetAt?: (billing: Billing) => string | undefined;
+  /** Timer for resuming at a limit reset. Default `setTimeout` (unref'd). Tests pass their own. */
+  setTimer?: (fn: () => void, ms: number) => void;
+}
+
+/** A limit-stopped turn whose error names when it runs again (`resume_at`), and the fallback model it switched to. */
+interface LimitPark {
+  seq: number;
+  resumeAt: number;
+  fallback?: string;
 }
 
 export const MAX_TOOL_CALLS = 40;
+/** An API-key limit error that names no reset: the lead tries again after this. */
+export const API_LIMIT_WAIT_MS = 5 * 60_000;
+/** The longest delay `setTimeout` keeps (about 24.8 days). */
+const MAX_TIMER_MS = 2_147_483_000;
 export const MAX_TURN_MS = 10 * 60 * 1000;
 
 /** Tool-call ids the model sees: providers reject dots in function names. */
@@ -122,6 +142,8 @@ interface TurnState {
   reqStart?: Date;
   /** A size compaction failed this turn: do not try again before every request. */
   compactFailed?: boolean;
+  /** The model this turn runs on (the lead's, or the fallback during a limit). */
+  model?: Model<Api>;
 }
 
 const textOf = (content: readonly { type: string; text?: string }[]): string => content.map((c) => c.text ?? "").join("");
@@ -135,6 +157,10 @@ export class LeadAgent {
   private billing: Billing;
   private readonly running = new Map<SessionId, Promise<void>>();
   private readonly queues = new Map<SessionId, Job[]>();
+  /** Workspaces with a limit timer armed, by the `error` seq it resumes. */
+  private readonly armed = new Map<string, number>();
+  /** The resolved fallback, by spec: one retry wrapper each. */
+  private fallbackCache?: { spec: string; model: Model<Api>; streamFn: StreamFn };
 
   constructor(private readonly d: LeadDeps) {
     for (const t of d.tools) {
@@ -206,6 +232,8 @@ export class LeadAgent {
 
   /** One pass of the idle rule over every agent session. Call about once a minute. */
   async idleSweep(): Promise<number> {
+    // Only the timer mode compacts while idle; `on_return` waits for the next message, `never` does not.
+    if ((this.compactCfg().idleMode ?? "before_cache_expiry") !== "before_cache_expiry") return 0;
     let n = 0;
     const jobs: Promise<unknown>[] = [];
     for (const s of this.d.store.listSessions()) {
@@ -251,6 +279,13 @@ export class LeadAgent {
         const interrupted = this.closeOpenTurn(s, evs, start);
         cut = interrupted && this.openPauses(this.events(s)).length === 0;
         touched.push(s);
+      }
+      // A turn stopped at a usage limit resumes at its reset; until then nothing else starts it.
+      const park = this.parkedOn(this.events(s));
+      if (park && opts.resume) {
+        if (park.resumeAt <= this.d.clock.now().getTime()) starts.push(ws);
+        else this.armResume(ws, park);
+        continue;
       }
       // `cut`: work was cut off. `answeredResume`: the answer's result was logged but the next turn never started.
       if (opts.resume && (cut || this.answeredResume(this.events(s)) || this.wantsTurn(ws))) starts.push(ws);
@@ -427,11 +462,71 @@ export class LeadAgent {
 
   private wantsTurn(workspace: string): boolean {
     const evs = this.closeStaleApprovals(this.session(workspace), this.events(this.session(workspace)));
+    // Waiting for a usage limit to reset: new messages wait for the resumed turn, which reads them all.
+    const park = this.parkedOn(evs);
+    if (park && park.resumeAt > this.d.clock.now().getTime()) return false;
     const fresh = this.fresh(evs).filter((e) => this.isTrigger(e));
     if (!fresh.length) return false;
     // A session waiting on the user wakes only for a typed message; others wait for the answer.
     if (this.openPauses(evs).length && !fresh.some((e) => e.type === "user_message")) return false;
     return true;
+  }
+
+  // ---- Usage limits ----
+
+  /** The latest `error` with `resume_at`, when it is still in force (its reset is ahead), else undefined. */
+  private limitError(evs: AgentLogEvent[]): (LimitPark & { at: number }) | undefined {
+    for (let i = evs.length - 1; i >= 0; i--) {
+      const e = evs[i]!;
+      if (e.type !== "error" || !e.resume_at) continue;
+      const t = Date.parse(e.resume_at);
+      return Number.isNaN(t) ? undefined : { seq: e.seq, resumeAt: t, at: i, ...(e.fallback_model ? { fallback: e.fallback_model } : {}) };
+    }
+    return undefined;
+  }
+
+  /**
+   * The session waits for a limit reset: the latest limit error has no fallback and no turn started after it. A turn
+   * the user retried by hand clears it. Read from the log, so a restart sees the same.
+   */
+  private parkedOn(evs: AgentLogEvent[]): LimitPark | undefined {
+    const e = this.limitError(evs);
+    if (!e || e.fallback || evs.slice(e.at + 1).some((x) => x.type === "turn_started")) return undefined;
+    return { seq: e.seq, resumeAt: e.resumeAt };
+  }
+
+  /** The model and stream for this workspace's next request: the fallback while a limit with one is in force. */
+  private active(workspace: string): { model: Model<Api>; streamFn: StreamFn } {
+    const e = this.limitError(this.events(this.session(workspace)));
+    if (e?.fallback && e.resumeAt > this.d.clock.now().getTime()) {
+      const fb = this.resolveFallback();
+      if (fb && fb.spec === e.fallback) return fb;
+    }
+    return { model: this.d.model, streamFn: this.streamFn };
+  }
+
+  private resolveFallback(): { spec: string; model: Model<Api>; streamFn: StreamFn } | undefined {
+    const fb = this.d.fallback?.();
+    if (!fb) return undefined;
+    if (this.fallbackCache?.spec !== fb.spec) this.fallbackCache = { ...fb, streamFn: withRetry(fb.streamFn, this.d.retry) };
+    return this.fallbackCache;
+  }
+
+  /** At the reset, run the stopped turn again, unless a turn already ran (a retry by hand). */
+  private armResume(workspace: string, park: LimitPark): void {
+    if (this.armed.get(workspace) === park.seq) return;
+    this.armed.set(workspace, park.seq);
+    const fire = (): void => {
+      if (this.armed.get(workspace) === park.seq) this.armed.delete(workspace);
+      const now = this.parkedOn(this.events(this.session(workspace)));
+      if (now?.seq !== park.seq) return;
+      // Timers top out near 24.8 days: fired early, it arms again.
+      if (park.resumeAt > this.d.clock.now().getTime()) return this.armResume(workspace, park);
+      void this.enqueue(workspace, () => this.runTurn(workspace)).catch(() => undefined);
+    };
+    const ms = Math.min(MAX_TIMER_MS, Math.max(1000, park.resumeAt - this.d.clock.now().getTime() + 1000));
+    if (this.d.setTimer) this.d.setTimer(fire, ms);
+    else setTimeout(fire, ms).unref();
   }
 
   // ---- Request building ----
@@ -442,12 +537,12 @@ export class LeadAgent {
 
   private limitFor(workspace: string): number {
     const ws = this.d.store.get<Workspace & { context_limit?: number }>("workspaces", workspace);
-    return contextLimit(this.d.contextLimit?.(workspace) ?? ws?.context_limit, this.d.model.contextWindow);
+    return contextLimit(this.d.contextLimit?.(workspace) ?? ws?.context_limit, this.active(workspace).model.contextWindow);
   }
 
   private buildOptions(workspace: string, pushback: Pushback): BuildOptions {
     const snap = promptSnapshot(this.d.store, this.d.clock, workspace);
-    const m = this.d.model;
+    const m = this.active(workspace).model;
     return {
       system: systemPrompt(pushback, snap.layer),
       tools: this.decls,
@@ -489,7 +584,7 @@ export class LeadAgent {
       plan: latest ? { id: latest.id, version: latest.version } : null,
       plan_limits: s.list<PlanLimit>("limits").map((l) => {
         const w = l.windows.reduce<(typeof l.windows)[number] | undefined>((a, x) => (!a || x.used > a.used ? x : a), undefined);
-        return { provider: l.provider, ...(w ? { used: w.used, resets_at: w.resets_at } : {}) };
+        return { provider: l.provider, ...(l.plan ? { plan: l.plan } : {}), ...(w ? { used: w.used, resets_at: w.resets_at } : {}) };
       }),
       pending,
       pushback: this.pushback(),
@@ -504,6 +599,13 @@ export class LeadAgent {
     let crash: string | undefined;
     try {
       if (this.d.getBilling) this.billing = await this.d.getBilling().catch(() => this.billing);
+      // `on_return`: the idle rule is checked on the log as it was before the new message, then compacts before the request.
+      if (this.compactCfg().idleMode === "on_return") {
+        const all = this.events(session);
+        let cut = all.length;
+        while (cut > 0 && all[cut - 1]!.type !== "context") cut--;
+        if (cut > 0 && this.idleDue(workspace, all.slice(0, cut)) !== undefined) await this.compactIdle(workspace, all.slice(0, cut));
+      }
       await this.compactBySize(workspace, st, true);
       let evs = this.events(session);
       // A message typed while the agent waited on the user answers nothing: close those calls and go on.
@@ -513,16 +615,18 @@ export class LeadAgent {
         evs = this.events(session);
       }
       const dry = this.build(workspace, evs, { context: this.contextBody(workspace, evs) });
+      const use = this.active(workspace);
+      st.model = use.model;
       const started = this.append(session, {
-        type: "turn_started", runtime: "oasis", model: this.d.model.id, billing: this.billing,
+        type: "turn_started", runtime: "oasis", model: use.model.id, billing: this.billing,
         context_tokens: estimateMessagesTokens(dry.messages),
       });
       st.turn = started.seq;
       const tools = this.agentTools(workspace, session);
       const context: AgentContext = { messages: dry.messages, tools };
-      const level = this.d.thinking ?? (this.d.model.reasoning ? "high" : "off");
+      const level = this.d.thinking ?? (use.model.reasoning ? "high" : "off");
       const config: AgentLoopConfig = {
-        model: this.d.model,
+        model: use.model,
         reasoning: level === "off" ? undefined : level,
         sessionId: session,
         getApiKey: this.d.getApiKey,
@@ -534,30 +638,49 @@ export class LeadAgent {
         beforeToolCall: async () => (st.limitFinal ? { block: true, terminate: true, reason: LIMIT_NOTE } : undefined),
         finishTurn: () => (st.paused || st.limitFinal ? { action: "end" } : undefined),
       };
-      await runAgentLoopContinue(context, config, (ev) => this.onLoopEvent(workspace, session, st, ev), undefined, this.streamFn);
+      await runAgentLoopContinue(context, config, (ev) => this.onLoopEvent(workspace, session, st, ev), undefined, use.streamFn);
     } catch (e) {
       crash = e instanceof Error ? e.message : String(e);
     }
     try {
       const failure = crash ?? st.failed;
-      this.closeTurn(session, st, failure, crash !== undefined);
+      const park = this.closeTurn(session, st, failure, crash !== undefined);
+      if (park?.fallback) void this.enqueue(workspace, () => this.runTurn(workspace)).catch(() => undefined);
+      else if (park) this.armResume(workspace, park);
     } catch {
       // The store is gone (daemon stopping): recovery closes this turn on the next start.
     }
     if (this.d.balance) void Promise.resolve(this.d.balance.poll()).catch(() => undefined);
   }
 
-  private closeTurn(session: SessionId, st: TurnState, failure: string | undefined, crashed: boolean): void {
+  /**
+   * Logs the error (if any) and `turn_ended`. A usage limit with a known reset returns the park: the turn runs again
+   * at `resume_at`, or now on the fallback model when one is set and this turn did not already use it.
+   */
+  private closeTurn(session: SessionId, st: TurnState, failure: string | undefined, crashed: boolean): LimitPark | undefined {
     for (const c of this.dangling(this.events(session))) this.appendResult(session, c.call, false, INTERRUPTED_TEXT);
+    let park: LimitPark | undefined;
     if (failure !== undefined) {
-      const resets = crashed ? undefined : parseResetsAt(failure, this.d.clock.now());
-      this.append(session, {
-        type: "error", code: crashed ? "internal_error" : failureCode(failure), message: failure, ...(resets ? { resets_at: resets } : {}),
+      const now = this.d.clock.now();
+      const code = crashed ? "internal_error" : failureCode(failure);
+      const resets = crashed ? undefined : parseResetsAt(failure, now);
+      const limited = code === "rate_limited" || code === "quota_exceeded";
+      // The lead's own plan windows know the reset when the error text does not (a Claude plan's 429).
+      const onLead = st.model === undefined || st.model === this.d.model;
+      const apiWait = this.billing === "api" ? new Date(now.getTime() + API_LIMIT_WAIT_MS).toISOString() : undefined;
+      const resumeAt = limited ? resets ?? (onLead ? this.d.limitResetAt?.(this.billing) ?? apiWait : undefined) : undefined;
+      const future = resumeAt !== undefined && Date.parse(resumeAt) > now.getTime() ? new Date(resumeAt).toISOString() : undefined;
+      const fb = future && onLead ? this.resolveFallback() : undefined;
+      const e = this.append(session, {
+        type: "error", code, message: failure, ...(resets ? { resets_at: resets } : {}),
+        ...(future ? { resume_at: future } : {}), ...(fb ? { fallback_model: fb.spec } : {}),
       });
+      if (future) park = { seq: e.seq, resumeAt: Date.parse(future), ...(fb ? { fallback: fb.spec } : {}) };
     }
     this.append(session, {
       type: "turn_ended", tokens_in: st.tokensIn, tokens_out: st.tokensOut, ...(st.priced ? { cost: st.cost } : {}),
     });
+    return park;
   }
 
   /** Runs before every request: compact if needed, append `context`, rebuild the input from the log. */
@@ -639,7 +762,7 @@ export class LeadAgent {
     this.d.recorder?.response(session, m);
     const failed = m.stopReason === "error" || m.stopReason === "aborted";
     if (!failed || m.usage.totalTokens > 0) {
-      const rec = usageRecord("request", this.d.model, this.billing, m.usage, st.reqStart ?? this.d.clock.now());
+      const rec = usageRecord("request", st.model ?? this.d.model, this.billing, m.usage, st.reqStart ?? this.d.clock.now());
       this.d.store.addUsage(session, rec);
       st.tokensIn += rec.context_tokens;
       st.tokensOut += rec.output;
@@ -677,9 +800,6 @@ export class LeadAgent {
     return this.d.compact?.() ?? compactSettings(this.d.store.get<Partial<Settings>>("settings", "global"));
   }
 
-  private messageTokens(workspace: string, evs: AgentLogEvent[]): number {
-    return estimateMessagesTokens(this.build(workspace, evs).messages.slice(1));
-  }
 
   /**
    * Before a request. At a turn boundary (`boundary`): tier 1, prune, when the cache is cold or the point is crossed
@@ -703,18 +823,24 @@ export class LeadAgent {
     });
   }
 
-  private idleDue(workspace: string): number | undefined {
-    const evs = this.events(this.session(workspace));
-    return idleMinutes(evs, this.d.clock.now(), this.messageTokens(workspace, evs), this.d.idleMs ?? IDLE_MS, this.d.minIdleTokens ?? MIN_IDLE_TOKENS);
+  /** The idle floor: the whole request context must be over it. */
+  private idleFloor(): number {
+    return this.d.minIdleTokens ?? this.compactCfg().idleMinTokens ?? IDLE_MIN_CONTEXT;
   }
 
-  /** Idle: tier 1 first (the cache is cold anyway), then tier 2 when the messages are still over the idle floor. */
-  private async compactIdle(workspace: string): Promise<void> {
-    const minutes = this.idleDue(workspace);
+  /** Idle minutes when the idle rule fires. `evs`: the log to judge (default: all of it). */
+  private idleDue(workspace: string, evs: AgentLogEvent[] = this.events(this.session(workspace))): number | undefined {
+    const context = estimateMessagesTokens(this.build(workspace, evs).messages);
+    return idleMinutes(evs, this.d.clock.now(), context, this.d.idleMs ?? IDLE_MS, this.idleFloor());
+  }
+
+  /** Idle: tier 1 first (the cache is cold anyway), then tier 2 when the context is still over the idle floor. */
+  private async compactIdle(workspace: string, judged?: AgentLogEvent[]): Promise<void> {
+    const minutes = this.idleDue(workspace, judged);
     if (minutes === undefined) return;
     this.pruneNow(workspace, this.compactCfg());
     const evs = this.events(this.session(workspace));
-    if (this.messageTokens(workspace, evs) < (this.d.minIdleTokens ?? MIN_IDLE_TOKENS)) return;
+    if (estimateMessagesTokens(this.build(workspace, evs).messages) < this.idleFloor()) return;
     await this.compactNow(workspace, "idle", minutes).catch(() => undefined);
   }
 
@@ -789,14 +915,14 @@ export class LeadAgent {
     return (await this.compactNow(workspace, "manual")) ?? pruned;
   }
 
-  /** Tier 2: summarize roughly the older half, keep the last `keepTurns` user turns, fold in the previous summary. */
+  /** Tier 2: summarize all but the verbatim tail (`keepTurns` turns, `keepTokens` tokens), fold in the previous summary. */
   private async compactNow(workspace: string, reason: "idle" | "size" | "manual", idle?: number): Promise<Extract<AgentLogEvent, { type: "compacted" }> | undefined> {
     const session = this.session(workspace);
     const cfg = this.compactCfg();
     const viewEvents = buildView(this.events(session)).events;
-    // Fewer than `keepTurns` user turns but still over the limit: fall back to the floor of 2 turns.
-    let cut = summaryCut(viewEvents, cfg.keepTurns);
-    if (cut === 0) cut = summaryCut(viewEvents, 2);
+    // Everything fits the tail budget but we are still over the limit: fall back to keeping only the last turn.
+    let cut = summaryCut(viewEvents, cfg.keepTurns, cfg.keepTokens);
+    if (cut === 0) cut = summaryCut(viewEvents, 1, 0);
     if (cut === 0) return undefined;
     const keepFrom = viewEvents[cut]!.seq;
     await this.recordPendingDecisions(workspace, keepFrom).catch(() => undefined);

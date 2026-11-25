@@ -94,7 +94,16 @@ struct InboxView: View {
                     Button("Stop") { store.stop(id) }.buttonStyle(.oasis(.secondary, compact: true)).needsMac("Stop")
                 }
             }
-        case .question, .system:
+        case .question:
+            if case .task(let id) = item.route, let t = store.task(id), let r = t.request {
+                quick {
+                    Button("Allow once") { store.approve(task: id, request: r.id) }.buttonStyle(.oasis(.primary, compact: true))
+                        .disabled(!r.scopes.contains("once"))
+                    Button("Deny") { store.deny(task: id, request: r.id) }.buttonStyle(.oasis(.destructive, compact: true))
+                    Button("Open") { push(.task(id)) }.buttonStyle(.oasis(.secondary, compact: true))
+                }
+            }
+        case .system:
             EmptyView()
         }
     }

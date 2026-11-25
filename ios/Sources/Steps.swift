@@ -278,6 +278,7 @@ enum WorkerPulse: Equatable {
             return .working
         case .queued: return .queued
         case .waiting: return .waiting
+        case .waitingLimit(let at): return .stopped(TaskStatus.limitText(at) + ". It restarts on its own.")
         case .stopped: return .stopped("Stopped. The branch is kept; a note or a retry starts it again.")
         case .stuck(let reason): return .stopped(reason)
         case .prReady: return .finished("Finished. The PR is ready for review.")

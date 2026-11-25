@@ -53,8 +53,8 @@ struct NewWorkspaceSheet: View {
         case .folder: []
         }
     }
-    private var available: [Provider] { Provider.allCases.filter { store.isConnected($0) } }
-    private var missing: [Provider] { Provider.allCases.filter { !store.isConnected($0) } }
+    private var available: [Provider] { store.listedProviders.filter { store.isConnected($0) } }
+    private var missing: [Provider] { store.listedProviders.filter { !store.isConnected($0) } }
 
     // MARK: Form
 
@@ -317,7 +317,7 @@ struct FolderPicker: View {
             .floatingHeader(inSheet: true) {
                 CircleButton(icon: "xmark", label: "Cancel") { dismiss() }
             } center: {
-                HeaderTitle(title: "Oasis folder", subtitle: store.primaryMachineName)
+                HeaderTitle(title: "Oasis folder", subtitle: store.primaryMachineLabel)
             } trailing: {
                 CircleButton(icon: "check", label: "Use this folder") { onPick(path); dismiss() }
             }

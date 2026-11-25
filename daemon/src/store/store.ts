@@ -185,6 +185,23 @@ export class Store implements Tx {
     return rows.map((r) => JSON.parse(r.json) as LogEvent);
   }
 
+  /** Timestamps of the lines of sessions that start with `prefix`, from `sinceTs`, grouped by session in order. */
+  eventTimes(prefix: string, sinceTs: string): { session: string; ts: string }[] {
+    return this.db
+      .prepare("SELECT session, ts FROM events WHERE session LIKE ? ESCAPE '\\' AND ts >= ? ORDER BY session, seq")
+      .all(`${prefix.replace(/[%_\\]/g, "\\$&")}%`, sinceTs) as { session: string; ts: string }[];
+  }
+
+  /** Every line of one type in sessions with the prefix, from `sinceTs`, with its `ok` flag; only `action` lines when given. */
+  eventsOfType(type: string, prefix: string, sinceTs: string, action?: string): { session: string; ts: string; ok: boolean | null }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT session, ts, json_extract(json, '$.ok') AS ok FROM events WHERE type = ? AND session LIKE ? ESCAPE '\\' AND ts >= ?${action ? " AND json_extract(json, '$.action') = ?" : ""} ORDER BY session, seq`,
+      )
+      .all(type, `${prefix.replace(/[%_\\]/g, "\\$&")}%`, sinceTs, ...(action ? [action] : [])) as { session: string; ts: string; ok: number | null }[];
+    return rows.map((r) => ({ session: r.session, ts: r.ts, ok: r.ok === null ? null : r.ok === 1 }));
+  }
+
   lastSeq(session: SessionId): number {
     const r = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS m FROM events WHERE session = ?").get(session) as { m: number };
     return r.m;

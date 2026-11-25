@@ -5,7 +5,7 @@ import type { LeadAgent } from "../agent/index.ts";
 import { decisionsFrom } from "../agent/decisions.ts";
 import { attachmentsDir, checkAttachments, saveForMessage } from "../agent/attachments.ts";
 import type {
-  AgentLogEvent, ApiKeyStatus, CommandArgs, CommandName, LogEvent, Plan, PullRequest, Repo, Settings, Task, WorkerProvider, Workspace,
+  AgentLogEvent, ApiKeyStatus, CommandArgs, CommandName, LogEvent, Plan, PullRequest, Repo, RunDiff, Settings, Task, WorkerProvider, Workspace,
 } from "../contract/index.ts";
 import type { Bus, CommandContext, CommandHandler } from "../core/index.ts";
 import type { GitHub } from "../github/gh.ts";
@@ -14,6 +14,7 @@ import { SETTINGS_ID } from "../github/handlers.ts";
 import type { ReadCommandName, ReadCommandReader } from "../server/index.ts";
 import type { Tx } from "../store/index.ts";
 import { pushStatus } from "../push/service.ts";
+import { CONFIG_DIR_PROVIDERS } from "../workers/capabilities.ts";
 import { checkModel } from "../workers/model.ts";
 import type { Store } from "../store/index.ts";
 import type { KeySource } from "./keys.ts";
@@ -177,7 +178,7 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
       if (!plan) throw new Error(`unknown plan: ${args.plan} v${args.version}`);
       if (plan.started) throw new Error(`plan ${args.plan} v${args.version} is already started`);
       const model = checkModel(args.model);
-      const next: Plan = { ...plan, started: true, started_at: ctx.clock.now().toISOString(), ...(model ? { worker_model: model } : {}) };
+      const next: Plan = { ...plan, started: true, started_at: ctx.clock.now().toISOString(), ...(model ? { worker_model: model } : {}), ...(args.permission ? { worker_permission: args.permission } : {}) };
       tx.upsert("plans", planKey(plan.id, plan.version), next, plan.workspace);
       tx.appendEvent(`agent:${plan.workspace}`, { type: "user_action", action: "start_plan", plan: plan.id, source: ctx.source ?? "ios" });
       tx.afterCommit(() => ctx.bus.emit("state", { entity: "plan", id: planKey(plan.id, plan.version), value: next }));
@@ -220,6 +221,13 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
       const cur = tx.get<Partial<Settings>>("settings", SETTINGS_ID) ?? {};
       const next: Partial<Settings> = { ...cur };
       if (args.pushback !== undefined) next.pushback = args.pushback;
+      if (args.user_name !== undefined) {
+        const n = args.user_name.trim().replace(/\s+/g, " ");
+        if (n.length > 60) throw new Error("user_name must be 60 characters or fewer");
+        if (n) next.user_name = n;
+        else delete next.user_name;
+      }
+      if (args.merge_method !== undefined) next.merge_method = args.merge_method;
       if (args.agent_provider !== undefined) {
         if (args.agent_provider !== cur.agent_provider && args.agent_model === undefined) delete next.agent_model;
         next.agent_provider = args.agent_provider;
@@ -244,6 +252,18 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
         if (Object.keys(models).length) next.worker_models = models;
         else delete next.worker_models;
       }
+      if (args.worker_efforts !== undefined) {
+        const efforts = { ...(cur.worker_efforts ?? {}) };
+        for (const [p, e] of Object.entries(args.worker_efforts) as [WorkerProvider, string | null][]) {
+          const v = e?.trim();
+          if (v && !/^[a-z]{2,12}$/.test(v)) throw new Error(`worker_efforts.${p} must be an effort name like "high"`);
+          if (v) efforts[p] = v;
+          else delete efforts[p];
+        }
+        if (Object.keys(efforts).length) next.worker_efforts = efforts;
+        else delete next.worker_efforts;
+      }
+      if (args.claude_runtime !== undefined) next.claude_runtime = args.claude_runtime;
       for (const key of ["compact_prune_ratio", "compact_summary_ratio"] as const) {
         const v = args[key];
         if (v === undefined) continue;
@@ -260,11 +280,40 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
         if (!Number.isInteger(n) || n < 2 || n > 100) throw new Error("compact_keep_turns must be a whole number from 2 to 100");
         next.compact_keep_turns = n;
       }
+      if (args.compact_keep_tokens !== undefined) {
+        const n = args.compact_keep_tokens;
+        if (!Number.isInteger(n) || n < 2_000 || n > 200_000) throw new Error("compact_keep_tokens must be a whole number from 2000 to 200000");
+        next.compact_keep_tokens = n;
+      }
       if (args.compact_model !== undefined) {
         const m = args.compact_model?.trim();
         if (!m) delete next.compact_model;
         else if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._:/-]+$/.test(m)) throw new Error("compact_model must look like provider/model");
         else next.compact_model = m;
+      }
+      if (args.compact_idle_min_tokens !== undefined) {
+        const n = args.compact_idle_min_tokens;
+        if (!Number.isInteger(n) || n < 0 || n > 2_000_000) throw new Error("compact_idle_min_tokens must be a whole number from 0 to 2000000");
+        next.compact_idle_min_tokens = n;
+      }
+      if (args.compact_idle_mode !== undefined) next.compact_idle_mode = args.compact_idle_mode;
+      if (args.lead_fallback_model !== undefined) {
+        const m = args.lead_fallback_model?.trim();
+        if (!m) delete next.lead_fallback_model;
+        else if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._:/-]+$/.test(m)) throw new Error("lead_fallback_model must look like provider/model");
+        else next.lead_fallback_model = m;
+      }
+      if (args.worker_homes !== undefined) {
+        const homes = { ...(cur.worker_homes ?? {}) };
+        for (const [p, dir] of Object.entries(args.worker_homes) as [WorkerProvider, string | null][]) {
+          const d = dir?.trim();
+          if (!d) delete homes[p];
+          else if (!CONFIG_DIR_PROVIDERS.includes(p as WorkerProvider)) throw new Error(`${p} has no config folder setting`);
+          else if (!d.startsWith("/") && !d.startsWith("~/")) throw new Error("worker_homes paths must be absolute or start with ~/");
+          else homes[p] = d;
+        }
+        if (Object.keys(homes).length) next.worker_homes = homes;
+        else delete next.worker_homes;
       }
       if (args.decisions_export !== undefined) next.decisions_export = args.decisions_export;
       if (args.worker_provider !== undefined) next.worker_provider = args.worker_provider;
@@ -342,7 +391,7 @@ export function createUnimplemented(): AnyHandler[] {
 
 // ---- Read commands ----
 
-export function createReader(deps: { store: Store; gh: GitHub; repos: RepoReader }): ReadCommandReader {
+export function createReader(deps: { store: Store; gh: GitHub; repos: RepoReader; runDiff?: (task: number, run: number) => Promise<RunDiff> }): ReadCommandReader {
   const { store, gh, repos } = deps;
   const pr = (id: number): PullRequest => {
     const p = store.get<PullRequest>("prs", String(id));
@@ -366,6 +415,11 @@ export function createReader(deps: { store: Store; gh: GitHub; repos: RepoReader
           const { task } = args as CommandArgs<"task.transcript">;
           if (!store.get<Task>("tasks", String(task))) throw new Error(`unknown task: ${task}`);
           return { task, events: store.readEvents(`worker:${task}`) };
+        }
+        case "task.run_diff": {
+          const a = args as CommandArgs<"task.run_diff">;
+          if (!deps.runDiff) throw new Error("run diffs are not available");
+          return deps.runDiff(a.task, a.run);
         }
         case "evidence.get": {
           const a = args as CommandArgs<"evidence.get">;

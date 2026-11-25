@@ -21,7 +21,9 @@ enum Greeting {
         let weekday = cal.component(.weekday, from: c.date)
         let day = cal.ordinality(of: .day, in: .year, for: c.date) ?? 0
         let band = Band(hour: hour)
-        let pool = band.lines + dayLines(weekday: weekday, band: band) + stateLines(c, band: band)
+        var pool = band.lines + dayLines(weekday: weekday, band: band) + stateLines(c, band: band)
+        // No name set yet: only lines that read well without one.
+        if c.name.isEmpty { pool = pool.filter { !$0.contains("{name}") } }
         let pick = pool[(day * 31 + band.rawValue * 7) % pool.count]
         return pick.replacingOccurrences(of: "{name}", with: c.name)
     }

@@ -43,24 +43,28 @@ struct TaskDetailView: View {
                                 Text(reason).font(.sans(14)).foregroundStyle(T.ink2)
                             }
                         }
+                        if store.caps(t.provider).modelChoice {
                         Row(icon: "cpu", title: "Worker model", detail: "For the retry") {
                             WorkerModelPicker(provider: t.provider, selection: Binding(get: { retryModel ?? t.model }, set: { retryModel = $0 ?? "" }),
                                               inherited: store.workspace(t.workspace)?.workerModels[t.provider] != nil
                                                   ? ("Workspace default", store.workspace(t.workspace)?.workerModels[t.provider])
                                                   : ("Mac default", store.macWorkerModels[t.provider]))
                         }
+                        }
                         AdaptiveStack(spacing: 8) {
                             Button("Retry") { store.retry(id, model: retryModel) }.buttonStyle(.oasis(.primary, compact: true)).needsMac("Retry")
                             Button("Retry with hint") { store.retry(id, note: "Start the timer from the set-logged signal", model: retryModel) }.buttonStyle(.oasis(.secondary, compact: true)).needsMac("Retry")
                             Button("My own note") { showMessage = true }.buttonStyle(.oasis(.secondary, compact: true))
                         }
-                        Text("Workers stop after \(store.retryLimit) failed checks so they do not burn your plan.").font(.sans(12)).foregroundStyle(T.ink3)
+                        Text("Workers stop after 3 failed checks so they do not burn your plan.").font(.sans(12)).foregroundStyle(T.ink3)
                     }
                     .padding(16)
                     .background(T.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(T.danger.opacity(0.25), lineWidth: 0.5))
                 }
-                if case .waiting = t.status, let ap = store.workspace(t.workspace)?.pendingAsk?.approval, ap.task == id {
+                if case .waiting = t.status, let r = t.request, store.caps(t.provider).approvals {
+                    RuntimeApprovalCard(task: id, request: r)
+                } else if case .waiting = t.status, let ap = store.workspace(t.workspace)?.pendingAsk?.approval, ap.task == id {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(alignment: .top, spacing: 10) {
                             Icon("shield-question", size: 18, color: T.warning)
@@ -100,6 +104,8 @@ struct TaskDetailView: View {
                         }
                     }
                 }
+
+                if !t.runs.isEmpty { RunsSection(task: t) }
 
                 SectionLabel(text: "Check")
                 CodeBlock(text: "$ \(t.checkCommand)")
@@ -141,7 +147,13 @@ struct TaskDetailView: View {
                                 .glass(25)
                         }
                         .buttonStyle(.plain)
-                        Button { confirmStop = true } label: { CircleFace(icon: "pause") }.buttonStyle(.glass).buttonBorderShape(.circle).accessibilityLabel("Stop").needsMac("Stop")
+                        // With `interrupt`, pause ends only the turn and keeps the session (a message resumes it);
+                        // without it, the one way to halt is a full stop, so it asks first. Full stop stays in the menu.
+                        if store.caps(t.provider).interrupt, isRunning(t.status) {
+                            Button { store.interrupt(task: id) } label: { CircleFace(icon: "pause") }.buttonStyle(.glass).buttonBorderShape(.circle).accessibilityLabel("Pause the worker").needsMac("Pause")
+                        } else {
+                            Button { confirmStop = true } label: { CircleFace(icon: "pause") }.buttonStyle(.glass).buttonBorderShape(.circle).accessibilityLabel("Stop").needsMac("Stop")
+                        }
                     }
                     .padding(.horizontal, 12).padding(.bottom, 4)
                 }
@@ -150,7 +162,10 @@ struct TaskDetailView: View {
             .sheet(isPresented: $showMessage) {
                 NoteSheet(title: "Message the worker", placeholder: "Tell the worker what to try", text: $note) {
                     let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !text.isEmpty { store.note(id, text) }
+                    // A runtime with `steer` takes the message into the running turn; otherwise it is a note for the next run.
+                    if !text.isEmpty {
+                        if store.caps(t.provider).steer, isRunning(t.status) { store.steer(task: id, text: text) } else { store.note(id, text) }
+                    }
                     note = ""
                 }
             }
@@ -184,6 +199,10 @@ struct TaskDetailView: View {
 
     private func isActive(_ s: TaskStatus) -> Bool {
         switch s { case .running, .retrying, .queued: return true; default: return false }
+    }
+    /// A turn is in flight, so `task.steer` and `task.interrupt` apply (the Mac refuses both otherwise).
+    private func isRunning(_ s: TaskStatus) -> Bool {
+        switch s { case .running, .retrying: return true; default: return false }
     }
 }
 
@@ -470,7 +489,7 @@ struct ReviewView: View {
             .confirmationDialog("Close PR \(store.prLabel(number)) without merging?", isPresented: $confirmClose, titleVisibility: .visible) {
                 Button("Close and delete branch", role: .destructive) { store.close(number, deleteBranch: true) }
                 Button("Close, keep branch") { store.close(number, deleteBranch: false) }
-            } message: { Text("Deleting the branch also removes the worker's worktree on \(store.machine(of: pr.workspace)).") }
+            } message: { Text("Deleting the branch also removes the worker's worktree on \(store.machineName(for: pr.workspace)).") }
             .sheet(item: $commenting) { c in
                 NoteSheet(title: "\(c.path.split(separator: "/").last.map(String.init) ?? c.path) · line \(c.line + 1)", placeholder: "Comment on this line", text: $commentDraft,
                           footnote: "Line comments collect on the PR. Request changes sends them to the worker together.", quote: c.code) {
@@ -573,5 +592,109 @@ struct ReviewView: View {
         .padding(10)
         .background(T.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .padding(.horizontal, 6).padding(.vertical, 4)
+    }
+}
+
+
+// MARK: - Runs
+
+/// Each run's checkpoint: tap one for the files it changed, and revert the worktree to it (with a confirmation).
+/// The Mac refuses a revert while the worker runs, so the action is hidden then.
+struct RunsSection: View {
+    @Environment(AppStore.self) private var store
+    let task: WorkerTask
+    @State private var open: Int?
+    @State private var openFile: String?
+    @State private var reverting: Int?
+
+    private var busy: Bool {
+        switch task.status { case .running, .retrying, .changesRequested: true; default: false }
+    }
+
+    var body: some View {
+        SectionLabel(text: task.runs.count == 1 ? "1 run" : "\(task.runs.count) runs")
+        Card {
+            ForEach(Array(task.runs.reversed().enumerated()), id: \.element.id) { i, r in
+                if i > 0 { Hairline(inset: 16) }
+                VStack(alignment: .leading, spacing: 10) {
+                    Button {
+                        withAnimation(.snappy) { open = open == r.run ? nil : r.run }
+                        if open == r.run { store.loadRunDiff(task.id, r.run) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Icon("git-commit", size: 16).frame(width: 18)
+                            Text("Run \(r.run)").font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                            if let at = r.at { Text(at.formatted(date: .omitted, time: .shortened)).font(.mono(12)).foregroundStyle(T.ink3) }
+                            Spacer()
+                            if let files = store.runDiffs["\(task.id):\(r.run)"] {
+                                Text("+\(files.map(\.added).reduce(0, +))").font(.mono(12)).foregroundStyle(T.success)
+                                Text("−\(files.map(\.removed).reduce(0, +))").font(.mono(12)).foregroundStyle(T.danger)
+                            }
+                            Icon("nav-arrow-down", size: 14, color: T.ink3).rotationEffect(.degrees(open == r.run ? 180 : 0))
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if open == r.run { detail(r) }
+                }
+                .padding(16)
+            }
+        }
+        .confirmSheet("Revert to run \(reverting ?? 0)?", isPresented: Binding(get: { reverting != nil }, set: { if !$0 { reverting = nil } }),
+                      message: "The worktree goes back to how it was after run \(reverting ?? 0). The Mac saves the current state first on a hidden ref.",
+                      confirm: "Revert") { if let r = reverting { store.revert(task.id, to: r) } }
+    }
+
+    @ViewBuilder private func detail(_ r: RunCheckpoint) -> some View {
+        if let files = store.runDiffs["\(task.id):\(r.run)"] {
+            if files.isEmpty { Text("No file changes in this run").font(.sans(14)).foregroundStyle(T.ink2) }
+            ForEach(files) { f in
+                VStack(alignment: .leading, spacing: 6) {
+                    Button { withAnimation(.snappy) { openFile = openFile == f.path ? nil : f.path } } label: {
+                        HStack(spacing: 8) {
+                            Icon("page", size: 14).frame(width: 16)
+                            Text(f.path).font(.mono(12)).foregroundStyle(T.ink).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Text("+\(f.added)").font(.mono(11)).foregroundStyle(T.success)
+                            Text("−\(f.removed)").font(.mono(11)).foregroundStyle(T.danger)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if openFile == f.path {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(f.diff.enumerated()), id: \.offset) { _, line in
+                                let add = line.hasPrefix("+"), del = line.hasPrefix("-")
+                                Text(line).font(.mono(11.5))
+                                    .foregroundStyle(add ? T.success : (del ? T.danger : T.ink))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 10).padding(.vertical, 3)
+                                    .background(add ? T.success.opacity(0.1) : (del ? T.danger.opacity(0.1) : .clear))
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+            }
+        } else if store.runDiffFailed.contains("\(task.id):\(r.run)") {
+            HStack(spacing: 8) {
+                Text("The Mac could not read this run's diff").font(.sans(14)).foregroundStyle(T.ink2)
+                Spacer(minLength: 0)
+                Button("Try again") { store.loadRunDiff(task.id, r.run) }.font(.sans(14, .semibold)).foregroundStyle(T.accent)
+            }
+        } else {
+            HStack(spacing: 8) { ProgressView().controlSize(.mini); Text("Reading the diff").font(.sans(14)).foregroundStyle(T.ink2) }
+        }
+        if !busy {
+            Button { reverting = r.run } label: {
+                HStack(spacing: 8) {
+                    Icon("refresh-double", size: 16, color: T.danger)
+                    Text("Revert to this run").font(.sans(15, .semibold)).foregroundStyle(T.danger)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .needsMac("Revert")
+        }
     }
 }

@@ -241,7 +241,7 @@ struct ChatRow: View {
                 if item.queued {
                     HStack(spacing: 5) {
                         Icon("clock", size: 15, color: T.ink3)
-                        Text("Waiting for \(store.machine(of: ws.id))").font(.sans(14)).foregroundStyle(T.ink3)
+                        Text("Waiting for \(store.machineName(for: ws.id))").font(.sans(14)).foregroundStyle(T.ink3)
                     }
                     .transition(.opacity)
                 }
@@ -536,6 +536,7 @@ struct WorkerCard: View {
         case .waiting: Tag(text: "Waiting for you", color: T.warning)
         case .changesRequested: Tag(text: "Changing", color: T.accent)
         case .queued: Tag(text: "Queued", color: T.warning)
+        case .waitingLimit(let at): Tag(text: at.map { "Limit · \($0.formatted(date: .omitted, time: .shortened))" } ?? "Limit", color: T.warning)
         case .stopped: Tag(text: "Stopped", color: T.ink3)
         case .running(let p): Tag(text: p.title, color: T.accent)
         }
@@ -666,6 +667,7 @@ struct TaskRow: View {
         case .prReady: Icon("git-pull-request", size: 14, color: T.success)
         case .merged: Icon("git-merge", size: 14, color: T.merged)
         case .queued: Icon("hourglass", size: 14, color: T.warning)
+        case .waitingLimit: Icon("clock", size: 14, color: T.warning)
         case .stopped: Icon("pause", size: 14, color: T.ink3)
         }
     }

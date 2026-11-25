@@ -10,6 +10,11 @@ export async function git(cwd: string, ...args: string[]): Promise<string> {
   return (await run(args, { cwd })).stdout.trim();
 }
 
+/** `git` with extra environment variables. Output untrimmed: a diff keeps its last newline. */
+export async function gitEnv(cwd: string, env: Record<string, string>, ...args: string[]): Promise<string> {
+  return (await run(args, { cwd, env })).stdout;
+}
+
 export function isRepo(dir: string): boolean {
   return existsSync(join(dir, ".git"));
 }

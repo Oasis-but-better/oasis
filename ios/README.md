@@ -68,11 +68,12 @@ xcrun simctl launch booted dev.oasis.stub -start workspace:cadence -link unavail
 | `Sources/Home.swift` | Home, the any-agent composer with @ mentions, shared inbox rows |
 | `Sources/Greeting.swift` | Rotating Home headline by hour band, weekday and state |
 | `Sources/Inbox.swift` | Inbox |
-| `Sources/ProfileSettings.swift` | Profile and every settings page (Agent: compaction points, summary model) |
+| `Sources/ProfileSettings.swift` | Profile and every settings page (Agent: compaction points, summary model, idle compaction, limit fallback; Mac: accounts, config folders) |
 | `Sources/Decisions.swift` | Workspace → Decisions page: list, source quote, Retire and Restore |
 | `Sources/Workspace.swift` | Lead chat, tasks, pane switching (the pill and panes slide) |
 | `Sources/Repos.swift` | Repos tab: live GitHub overview (status, PRs from every author, branches, commits), the See all list, the read-only page for a PR no Oasis task opened, demo stand-ins |
-| `Sources/TaskReview.swift` | Task detail, PR review |
+| `Sources/TaskReview.swift` | Task detail (per-run checkpoints: diff and revert), PR review |
+| `Sources/RuntimeControls.swift` | Approval card for a live worker runtime (scopes, deny with a note), shown by capability flag. Steer and pause live in the task review bottom bar (`TaskReview.swift`) |
 | `../docs/session-projection.md` | How agent and worker session events become chat rows, worker cards and transcripts, across vendors |
 | `../docs/cadence-agent-session.jsonl` | Mock session log for the live Cadence run (14:02 to 14:35) |
 | `Sources/Demo.swift` | Cadence history seed and the scripted live run: chat, plan, workers, PRs, plan-limit handoff to Codex |
@@ -100,6 +101,9 @@ xcrun simctl launch booted dev.oasis.stub -start workspace:cadence -link unavail
 | `Sources/Live/Projection.swift` | Wire entities and session events into the app's model types |
 | `Sources/Live/LiveSync.swift` | Connections, reducer, outbox, optimistic sends; writes into `AppStore` |
 | `Sources/Live/LivePairing.swift` | Pairing screen (address, 6-digit code), Demo or Live Mac switch |
+| `Sources/Live/LiveActivities.swift` | Starts, updates and ends a Live Activity per active task from live sync (local, no push token) |
+| `Shared/TaskActivity.swift` | `TaskActivityAttributes`, shared by the app and the widget extension |
+| `Widget/TaskActivityWidget.swift` | `OasisWidgets` extension: the task Live Activity (Lock Screen, Dynamic Island) |
 
 Modes: demo (scripted, default with no paired Mac) or live. Launch with `-mode demo|live`, or set `oasis.mode`. A paired Mac means live by default.
 | `screenshots/` | Simulator captures of each screen |

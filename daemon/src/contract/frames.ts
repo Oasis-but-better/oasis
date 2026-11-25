@@ -2,8 +2,9 @@
 
 import type { LogEvent } from "./events.ts";
 import type { Command } from "./commands.ts";
+import type { WorkerProvider } from "./common.ts";
 import type {
-  EntityName, LeadCatalogProvider, Machine, WorkerCliStatus, Plan, PlanLimit, PullRequest, Settings, Task, UsageSummary, Workspace,
+  EntityName, LeadAccount, LeadCatalogProvider, Machine, ToolStatus, WeekStats, WorkerCapabilities, WorkerCliStatus, Plan, PlanLimit, PullRequest, Settings, Task, UsageSummary, Workspace,
 } from "./entities.ts";
 
 // ---- From the app ----
@@ -48,6 +49,16 @@ export interface SnapshotFrame {
   lead_catalog?: LeadCatalogProvider[];
   /** Each worker CLI: installed, version, sign-in and plan, as the CLI reports them. */
   worker_clis?: WorkerCliStatus[];
+  /** What Oasis can do with each worker CLI. Fixed per daemon version. */
+  worker_capabilities: Record<WorkerProvider, WorkerCapabilities>;
+  /** The lead's own sign-in (a Claude plan: plan and email). Absent for an API key or when unknown. */
+  lead_account?: LeadAccount;
+  /** git, gh, xcodebuild and Tailscale on this Mac, as the tools report them. */
+  tools?: ToolStatus[];
+  /** The last 7 days from the session log, for Profile. */
+  stats?: WeekStats;
+  /** The GitHub user `gh` is signed in as on this Mac. Absent when gh is missing or signed out. */
+  github_login?: string;
   /** Other online Macs on the same tailnet that run Oasis. Empty when Tailscale is off. */
   peers: TailnetPeerInfo[];
 }

@@ -1,0 +1,30 @@
+[
+  {
+    "type": "message",
+    "role": "assistant",
+    "text": "I’ll create the requested empty file in the repository."
+  },
+  {
+    "type": "tool_call",
+    "kind": "bash",
+    "target": "touch hello.txt",
+    "vendor_tool": "commandExecution",
+    "call": "exec-00000000-0000-0000-0000-000000000004"
+  },
+  {
+    "type": "tool_result",
+    "ok": true,
+    "summary": "exit 0",
+    "call": "exec-00000000-0000-0000-0000-000000000004"
+  },
+  {
+    "type": "message",
+    "role": "assistant",
+    "text": "done"
+  },
+  {
+    "type": "usage",
+    "tokens_in": 34306,
+    "tokens_out": 114
+  }
+]

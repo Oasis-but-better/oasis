@@ -4,6 +4,8 @@ import { execFile } from "node:child_process";
 
 export interface RunOpts {
   cwd?: string;
+  /** Extra variables on top of the daemon's (e.g. `GIT_INDEX_FILE` for a checkpoint). */
+  env?: Record<string, string>;
 }
 
 export interface RunResult {
@@ -30,7 +32,7 @@ export function execRunner(bin: string): Runner {
       execFile(
         bin,
         args,
-        { cwd: opts.cwd, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" } },
+        { cwd: opts.cwd, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", ...(opts.env ?? {}) } },
         (err, stdout, stderr) => {
           if (err) {
             const code = (err as NodeJS.ErrnoException & { code?: number | string }).code ?? null;

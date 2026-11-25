@@ -11,6 +11,8 @@ extension Provider {
         case "claude-code", "claude": self = .claude
         case "codex": self = .codex
         case "antigravity": self = .antigravity
+        case "kimi": self = .kimi
+        case "gemini": self = .gemini
         default: return nil
         }
     }
@@ -50,6 +52,7 @@ extension TaskStatus {
         case "retrying": self = .retrying(attempt: j?["attempt"]?.int ?? 1)
         case "stuck": self = .stuck(j?["reason"]?.string ?? "")
         case "waiting": self = .waiting(j?["command"]?.string ?? "")
+        case "waitingLimit": self = .waitingLimit(j?["resume_at"]?.string.flatMap(Wire.date))
         case "prReady": self = .prReady(j?["pr"]?.int ?? 0)
         case "changesRequested": self = .changesRequested(j?["pr"]?.int ?? 0)
         case "merged": self = .merged(j?["pr"]?.int ?? 0)
@@ -70,7 +73,7 @@ enum Mapper {
             status: TaskStatus(wire: j["status"]), turn: j["turn"]?.int ?? 0,
             criteria: (j["criteria"]?.array ?? []).map { Criterion(text: $0["text"]?.string ?? "", done: $0["done"]?.bool ?? false) },
             activity: activity, provider: Provider(wire: j["provider"]?.string) ?? .claude, repo: j["repo"]?.string,
-            model: j["model"]?.string)
+            model: j["model"]?.string, permission: j["permission"]?.string, request: TaskRequest(wire: j["request"]))
     }
 
     /// `diffs` holds the lines `pr.diff` returned, by path; files without them keep an empty diff.
@@ -139,10 +142,14 @@ enum Mapper {
     static func planLimits(_ all: [JSON]) -> [PlanLimits] {
         var out: [PlanLimits] = []
         for p in Provider.allCases {
-            let rows = all.filter { Provider(wire: $0["provider"]?.string) == p }
+            var rows = all.filter { Provider(wire: $0["provider"]?.string) == p }
             guard !rows.isEmpty else { continue }
+            // The lead's own row (`source: "lead"`) is another account than the worker CLI's: shown only when the CLI has none.
+            let fromLead = rows.allSatisfy { $0["source"]?.string == "lead" }
+            if !fromLead { rows.removeAll { $0["source"]?.string == "lead" } }
             var windows: [LimitWindow] = []
             var updated = Date.distantPast
+            let plan = rows.compactMap { $0["plan"]?.string }.first { !$0.isEmpty }
             for r in rows {
                 let group = r["group"]?.string
                 if let read = r["read_at"]?.string.flatMap(Wire.date), read > updated { updated = read }
@@ -153,7 +160,7 @@ enum Mapper {
                                                resets: w["resets_at"]?.string.flatMap(Wire.date) ?? .now))
                 }
             }
-            out.append(PlanLimits(provider: p, plan: p.vendor, windows: windows, updated: updated == .distantPast ? .now : updated))
+            out.append(PlanLimits(provider: p, plan: plan, windows: windows, updated: updated == .distantPast ? .now : updated, fromLead: fromLead))
         }
         return out
     }
@@ -238,8 +245,12 @@ struct AgentProjector {
         case "user_action":
             append(.status(actionText(e)), date)
         case "error":
-            append(.error(ErrorText.line(code: e["code"]?.string ?? "error", message: e["message"]?.string,
-                                         resets: e["resets_at"]?.string.flatMap(Wire.date))), date)
+            if let at = e["resume_at"]?.string.flatMap(Wire.date) {
+                append(.error(ErrorText.limit(resume: at, fallback: e["fallback_model"]?.string)), date)
+            } else {
+                append(.error(ErrorText.line(code: e["code"]?.string ?? "error", message: e["message"]?.string,
+                                             resets: e["resets_at"]?.string.flatMap(Wire.date))), date)
+            }
         case "thinking":
             // Held, like the CLIs: reads keep folding into one tools row, and the thinking shows as one "Thought process" row
             // just before the next thing the lead says or does (or at the end of the turn).
@@ -501,6 +512,8 @@ struct WorkerProjector {
     /// "Worker started" lines seen, and when the latest one was written.
     private(set) var sessions = 0
     private(set) var sessionStart: Date?
+    /// Checkpoints, one per finished run.
+    private(set) var runs: [RunCheckpoint] = []
 
     private struct Group {
         var kind: String
@@ -527,7 +540,7 @@ struct WorkerProjector {
             if j["role"]?.string == "user" {
                 // The first instruction is the brief (with Oasis's worker rules); the transcript shows it as the brief card.
                 if brief == nil && !activity.contains(where: { $0.title.hasPrefix("Your note: ") || $0.prose }) { brief = text; return }
-                add(Activity(phase: phase, icon: "message-text", title: "Your note: \(text)"))
+                add(Activity(phase: phase, icon: "message-text", title: "Your note: \(text)", steered: j["steer"]?.bool == true))
             } else {
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }
@@ -589,6 +602,21 @@ struct WorkerProjector {
             add(Activity(phase: phase, icon: "shield-question", title: "Asked you to allow \(j["command"]?.string ?? "a command")", output: j["reason"]?.string))
         case "pr_opened":
             add(Activity(phase: .pr, icon: "git-pull-request", title: "Opened the pull request"))
+        case "checkpoint":
+            if let r = j["run"]?.int { runs.removeAll { $0.run == r }; runs.append(RunCheckpoint(run: r, at: now)) }
+        case "reverted":
+            add(Activity(phase: phase, icon: "refresh-double", title: "Reverted to run \(j["run"]?.int ?? 0)", divider: true))
+        case "approval_request":
+            let title = j["title"]?.string ?? "an action"
+            add(Activity(phase: phase, icon: "shield-question", title: "Asked: \(title)", output: j["reason"]?.string))
+        case "approval_answer":
+            let approved = j["decision"]?.string == "approve"
+            let auto = j["source"]?.string == "policy" ? " (auto)" : ""
+            add(Activity(phase: phase, icon: approved ? "shield-check" : "shield-xmark",
+                         title: TaskRequest.answerTitle(approved: approved, scope: j["scope"]?.string) + auto, notice: true))
+            if !approved, let note = j["note"]?.string, !note.isEmpty { add(Activity(phase: phase, icon: "message-text", title: "Your note: \(note)")) }
+        case "interrupted":
+            add(Activity(phase: phase, icon: "xmark-circle", title: "Stopped by you", notice: true))
         case "pr_updated":
             add(Activity(phase: .pr, icon: "arrow-up", title: "Updated the pull request"))
         case "provider_error":

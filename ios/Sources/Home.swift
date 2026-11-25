@@ -39,7 +39,7 @@ struct HomeView: View {
             HStack(spacing: 10) {
                 StatTile(value: "\(store.mergedThisWeek)", label: "PRs merged")
                 StatTile(value: "\(store.busyWorkers)", label: "Working now")
-                StatTile(value: "\(Int(store.weeklyUsage * 100))%", label: "Plan used", warn: store.nearLimit)
+                StatTile(value: "\(Int(store.weeklyUsage * 100))%", label: "Plan used", warn: store.nearLimit || store.weeklyUsage >= 0.9)
             }
         }
         .floatingHeader {
@@ -49,7 +49,7 @@ struct HomeView: View {
                 HeaderCapsule {
                     let up = store.machines.filter { store.link(of: $0.id) == .live }.count
                     StatusDot(color: up == store.machines.count ? T.success : (up == 0 ? store.link.color : T.warning))
-                    Text(store.machines.count > 1 ? "\(up) of \(store.machines.count) Macs" : store.primaryMachineName).font(.sans(14, .semibold)).foregroundStyle(T.ink)
+                    Text(store.machines.count > 1 ? "\(up) of \(store.machines.count) Macs" : store.primaryMachineLabel).font(.sans(14, .semibold)).foregroundStyle(T.ink)
                     Text(store.macOffline ? store.link.short : "\(store.busyWorkers) working").font(.sans(13)).foregroundStyle(T.ink2)
                 }
             }

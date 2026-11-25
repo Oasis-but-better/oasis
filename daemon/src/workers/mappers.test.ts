@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { WorkerEvent } from "../contract/index.ts";
 import { AcpMapper, agyAddDirs, agyResultSummary, parseAgyUsage } from "./antigravity.ts";
+import { describeAcpTool } from "./acp.ts";
 import { ClaudeMapper, commonGitDir, sandboxSettings } from "./claude.ts";
 import { CodexMapper, createCodexLimitReader, parseRolloutLimits, unwrapShell } from "./codex.ts";
 import { readFileSync } from "node:fs";
@@ -166,7 +167,7 @@ describe("codex mapper", () => {
     const text = readFileSync(fileURLToPath(new URL("../testing/fixtures/recorded/codex-rollout-rate-limits.jsonl", import.meta.url)), "utf8");
     const lim = parseRolloutLimits(text, new Date("2026-11-21T00:00:00Z"));
     expect(lim).toEqual({
-      provider: "codex",
+      provider: "codex", plan: "Free",
       windows: [{ window: "30d", used: 0.06, resets_at: new Date(1797868653 * 1000).toISOString() }],
       read_at: "2026-11-21T00:00:00.000Z",
     });
@@ -185,11 +186,14 @@ describe("codex mapper", () => {
 });
 
 describe("antigravity mapper", () => {
-  it("rejects a permission request and surfaces it as approval_needed", () => {
-    const m = new AcpMapper();
-    m.permission({ toolCall: { toolCallId: "c1", title: "npm i -g x", kind: "execute", rawInput: { command: "npm i -g x" } } });
-    const evs = [...m.finish({ stopReason: "end_turn" }), ...m.end()];
-    expect(evs.find((e) => e.type === "approval_needed")).toMatchObject({ command: "npm i -g x", call: "c1" });
+  it("describes a permission request's tool call for the approval card", () => {
+    expect(describeAcpTool({ toolCallId: "c1", title: "npm i -g x", kind: "execute", rawInput: { command: "npm i -g x" } })).toEqual({ kind: "bash", target: "npm i -g x", vendor: "npm i -g x" });
+  });
+
+  it("names the provider in a failed prompt (Gemini signed out)", () => {
+    const m = new AcpMapper({ provider: "gemini", label: "Gemini CLI" });
+    const evs = m.fail("Gemini API key is missing or not configured.");
+    expect(evs[0]).toMatchObject({ type: "provider_error", provider: "gemini", code: "auth" });
   });
 
   it("a completed tool call whose output says the sandbox refused is a failed result", () => {
@@ -211,17 +215,16 @@ describe("antigravity mapper", () => {
     expect(b.fail("RESOURCE_EXHAUSTED: quota exceeded")).toContainEqual(expect.objectContaining({ type: "provider_error", code: "rate_limit" }));
   });
 
-  it("parses /usage into one PlanLimit per group", () => {
+  it("parses /usage into a PlanLimit for the Gemini group only", () => {
     const text = JSON.stringify({ command: { data: { groups: [
       { name: "Gemini Models", buckets: [{ id: "a", window: "5h", remaining_fraction: 0.25, reset_time: "2026-11-21T20:00:00Z" }, { id: "b", window: "weekly", remaining_fraction: 0.9, reset_time: 1795838400 }] },
       { name: "Claude and GPT models", buckets: [{ id: "c", window: "weekly", remaining_fraction: 0, reset_time: "2026-11-25T00:00:00Z" }] },
     ] } } });
     const out = parseAgyUsage(text, new Date("2026-11-21T00:00:00Z"));
-    expect(out).toHaveLength(2);
+    expect(out).toHaveLength(1); // the Claude and GPT group is dropped
     expect(out[0]).toMatchObject({ provider: "antigravity", group: "Gemini Models" });
     expect(out[0]?.windows[0]).toEqual({ window: "5h", used: 0.75, resets_at: "2026-11-21T20:00:00Z" });
     expect(out[0]?.windows[1]?.used).toBeCloseTo(0.1);
-    expect(out[1]?.windows[0]?.used).toBe(1);
     expect(parseAgyUsage("garbage", new Date())).toEqual([]);
   });
 });

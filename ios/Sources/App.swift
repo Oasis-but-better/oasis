@@ -270,9 +270,9 @@ struct Sidebar: View {
             Spacer(minLength: 12)
             Button { nav.show(.profile) } label: {
                 HStack(spacing: 12) {
-                    Avatar(name: store.name, size: 36)
+                    Avatar(name: store.name.isEmpty ? "?" : store.name, size: 36)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(store.name).font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                        Text(store.name.isEmpty ? "Your profile" : store.name).font(.sans(15, .semibold)).foregroundStyle(T.ink)
                         HStack(spacing: 5) {
                             StatusDot(color: store.machines.allSatisfy { store.link(of: $0.id) == .live } ? T.success : store.link.color == T.success ? T.warning : store.link.color).scaleEffect(0.8)
                             Text(machineSummary).font(.sans(12)).foregroundStyle(T.ink2).lineLimit(1)
@@ -298,7 +298,7 @@ struct Sidebar: View {
 
     /// One line for the profile row: the single machine's state, or how many machines answer.
     private var machineSummary: String {
-        if store.machines.count == 1 { return "\(store.primaryMachineName) · \(store.link.short)" }
+        if store.machines.count == 1 { return "\(store.primaryMachineLabel) · \(store.link.short)" }
         let up = store.machines.filter { store.link(of: $0.id) == .live }.count
         return "\(up) of \(store.machines.count) machines online"
     }

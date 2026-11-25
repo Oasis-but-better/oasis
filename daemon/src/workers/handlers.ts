@@ -1,5 +1,5 @@
 // Command handlers owned by stream E: approval.allow, approval.deny, task.note, task.retry, task.stop,
-// pr.request_changes. Side effects (running the allowed command, stopping a process) happen in `prepare`;
+// pr.request_changes, task.revert, and for live runtimes task.approve, task.deny, task.steer, task.interrupt. Side effects (running the allowed command, stopping a process) happen in `prepare`;
 // `apply` writes events and state in the command's transaction and resumes the worker after commit.
 
 import type { CommandArgs, CommandName, LineComment, PullRequest } from "../contract/index.ts";
@@ -80,7 +80,7 @@ export function createWorkerHandlers(deps: {
     apply(tx, args) {
       if (args.model !== undefined) checkModel(args.model); // refuse a bad id before anything is written
       if (args.note) tx.appendEvent(`worker:${args.task}`, { type: "message", role: "user", text: args.note });
-      tx.afterCommit(() => m.retry(args.task, args.note, args.model));
+      tx.afterCommit(() => m.retry(args.task, args.note, args.model, args.permission));
       return { ok: true };
     },
   };
@@ -106,5 +106,58 @@ export function createWorkerHandlers(deps: {
     },
   };
 
-  return [allow, deny, note, retry, stop, requestChanges] as unknown as CommandHandler<CommandName, never>[];
+  const revert: CommandHandler<"task.revert", { run: number; saved: string }> = {
+    cmd: "task.revert",
+    async prepare(args: CommandArgs<"task.revert">, ctx) {
+      return m.revert(args.task, args.run, ctx.source);
+    },
+    apply(_tx, _args, r) {
+      return { ok: true, run: r.run, saved: r.saved };
+    },
+  };
+
+  // Live runtimes only (worker_capabilities: approvals, steer, interrupt). The vendor gets the answer in `prepare`;
+  // the manager logs it. A runtime that lacks the feature refuses the command.
+  const approve: CommandHandler<"task.approve", undefined> = {
+    cmd: "task.approve",
+    async prepare(args: CommandArgs<"task.approve">) {
+      await m.approve(args.task, args.request, args.scope ?? "once");
+    },
+    apply() {
+      return { ok: true };
+    },
+  };
+
+  const denyRequest: CommandHandler<"task.deny", undefined> = {
+    cmd: "task.deny",
+    async prepare(args: CommandArgs<"task.deny">) {
+      await m.deny(args.task, args.request, args.note);
+    },
+    apply() {
+      return { ok: true };
+    },
+  };
+
+  const steer: CommandHandler<"task.steer", boolean> = {
+    cmd: "task.steer",
+    async prepare(args: CommandArgs<"task.steer">) {
+      if (!args.text.trim()) throw new Error("task.steer needs text");
+      return m.steer(args.task, args.text);
+    },
+    apply(_tx, _args, live) {
+      return { ok: true, live };
+    },
+  };
+
+  const interrupt: CommandHandler<"task.interrupt", undefined> = {
+    cmd: "task.interrupt",
+    async prepare(args: CommandArgs<"task.interrupt">, ctx) {
+      await m.interrupt(args.task, ctx.source);
+    },
+    apply() {
+      return { ok: true };
+    },
+  };
+
+  return [allow, deny, note, retry, stop, requestChanges, revert, approve, denyRequest, steer, interrupt] as unknown as CommandHandler<CommandName, never>[];
 }

@@ -1,8 +1,6 @@
 import SwiftUI
 
 extension Connection {
-    static let all: [Connection] = Provider.allCases.map { .agent($0) } + [.github, .tailscale]
-
     var title: String {
         switch self {
         case .agent(let p): p.title
@@ -22,9 +20,11 @@ extension Connection {
     /// What the row says under the title: the account when connected, the vendor otherwise.
     @MainActor func detail(_ store: AppStore) -> String {
         switch self {
-        case .agent(let p): store.planLabel(p).map { "\(p.vendor) · \($0)" } ?? p.vendor
-        case .github: store.githubConnected ? "@\(store.github) · 14 repos" : "Pull requests and checks"
-        case .tailscale: store.tailscaleConnected ? "you.ts.net" : "Reach the Mac from anywhere"
+        case .agent(let p): return store.planLabel(p).map { "\(p.vendor) · \($0)" } ?? p.vendor
+        case .github:
+            let n = store.repoCount
+            return store.githubConnected ? [store.githubHandle.map { "@\($0)" }, n > 0 ? "\(n) \(n == 1 ? "repo" : "repos")" : nil].compactMap { $0 }.joined(separator: " · ") : "Pull requests and checks"
+        case .tailscale: return store.tailscaleConnected ? (store.macTailnet ?? "Reach the Mac from anywhere") : "Reach the Mac from anywhere"
         }
     }
 }
@@ -71,7 +71,7 @@ struct ConnectionView: View {
                 Text(connection.title).font(.serif(28)).foregroundStyle(T.ink)
                 HStack(spacing: 6) {
                     StatusDot(color: on ? T.success : T.ink3)
-                    Text(on ? "Connected on \(store.primaryMachineName)" : "Not connected").font(.sans(14)).foregroundStyle(T.ink2)
+                    Text(on ? "Connected on \(store.primaryMachineLabel)" : "Not connected").font(.sans(14)).foregroundStyle(T.ink2)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -79,7 +79,10 @@ struct ConnectionView: View {
 
             Card { details(on) }
 
-            if on {
+            if store.mode == .live {
+                // Signing in happens on the Mac, so the page only reports and says what to run there.
+                if !on { Text(liveHint ?? hint).font(.sans(13)).foregroundStyle(T.ink2).multilineTextAlignment(.center).frame(maxWidth: .infinity) }
+            } else if on {
                 DangerRow(icon: "xmark-circle", title: "Disconnect") { confirmDisconnect = true }.needsMac("Disconnect")
             } else {
                 VStack(spacing: 10) {
@@ -104,16 +107,16 @@ struct ConnectionView: View {
             Hairline(inset: 16)
             Row(icon: nil, title: "Used by") { value(usedBy(p)) }
         case .github:
-            Row(icon: nil, title: "Account") { value(on ? "@\(store.github)" : "—") }
+            Row(icon: nil, title: "Account") { value(on ? (store.githubHandle.map { "@\($0)" } ?? "Signed in") : "—") }
             Hairline(inset: 16)
-            Row(icon: nil, title: "Repos Oasis can use") { value(on ? "14" : "—") }
+            Row(icon: nil, title: "Repos Oasis can use") { value(on ? "\(store.repoCount)" : "—") }
             Hairline(inset: 16)
             Button { push(.settings(.github)) } label: { Row(icon: nil, title: "Review and merge settings") { Chevron() } }
                 .buttonStyle(.plain)
         case .tailscale:
-            Row(icon: nil, title: "Tailnet") { value(on ? "you.ts.net" : "—") }
+            Row(icon: nil, title: "Tailnet") { value(on ? (store.macTailnet ?? "—") : "—") }
             Hairline(inset: 16)
-            Row(icon: nil, title: store.primaryMachineName) { value(on ? (store.machines.first?.address ?? "—") : "—") }
+            Row(icon: nil, title: store.primaryMachineLabel) { value(on ? (store.machines.first?.address ?? "—") : "—") }
         }
     }
 
@@ -134,10 +137,10 @@ struct ConnectionView: View {
 
     private var hint: String {
         switch connection {
-        case .agent(.claude): "Runs claude login on \(store.primaryMachineName). Finish signing in on the Mac."
-        case .agent(let p): "Signs \(p.title) in on \(store.primaryMachineName) with your \(p.vendor) account."
-        case .github: "Opens GitHub to approve the Oasis app for your repos."
-        case .tailscale: "Opens Tailscale to add this iPhone to your tailnet."
+        case .agent(.claude): "Run claude login on \(store.primaryMachineLabel)."
+        case .agent(let p): "Signs \(p.title) in on \(store.primaryMachineLabel) with your \(p.vendor) account."
+        case .github: "Run gh auth login on \(store.primaryMachineLabel). Oasis uses that sign-in for your repos."
+        case .tailscale: "Turn on Tailscale on \(store.primaryMachineLabel)."
         }
     }
 
@@ -145,7 +148,7 @@ struct ConnectionView: View {
         switch connection {
         case .agent(let p): "Workspaces that use \(p.title) stop until you pick another agent."
         case .github: "Workers keep their branches, but Oasis cannot open or merge pull requests."
-        case .tailscale: "This iPhone reaches \(store.primaryMachineName) only on the same Wi-Fi."
+        case .tailscale: "This iPhone reaches \(store.primaryMachineLabel) only on the same Wi-Fi."
         }
     }
 

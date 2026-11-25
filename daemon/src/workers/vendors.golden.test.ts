@@ -8,6 +8,7 @@ import type { WorkerEvent } from "../contract/index.ts";
 import { AcpMapper } from "./antigravity.ts";
 import { ClaudeMapper } from "./claude.ts";
 import { CodexMapper } from "./codex.ts";
+import { AppServerMapper } from "./codexAppServer.ts";
 import type { LineMapper } from "./types.ts";
 
 const rec = (name: string) => fileURLToPath(new URL(`../testing/fixtures/recorded/${name}`, import.meta.url));
@@ -51,5 +52,19 @@ describe("recorded streams", () => {
     events.push(...m.end());
     await expect(json(events)).toMatchFileSnapshot(rec("agy-acp-hello.events.json"));
     expect(m.outcome()).toMatchObject({ finished: true, failed: false, blocked: [] });
+  });
+
+  it("codex app-server: hello.txt with a command approval (CLI 0.147.0, Free plan)", async () => {
+    const m = new AppServerMapper();
+    const events: WorkerEvent[] = [];
+    for (const l of lines("codex-appserver-approval.ndjson")) {
+      const r = JSON.parse(l) as { dir: string; msg: { method?: string; id?: number; params?: Record<string, unknown> } };
+      if (r.dir !== "in" || !r.msg.method || r.msg.id !== undefined) continue;
+      if (r.msg.method === "turn/completed") events.push(...m.complete((r.msg.params?.turn ?? {}) as Record<string, unknown>));
+      else events.push(...m.notify(r.msg.method, r.msg.params ?? {}));
+    }
+    events.push(...m.end());
+    await expect(json(events)).toMatchFileSnapshot(rec("codex-appserver-approval.events.json"));
+    expect(m.outcome()).toMatchObject({ finished: true, failed: false, blocked: [], summary: "done" });
   });
 });

@@ -23,8 +23,9 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/core/clock.ts`, `bus.ts` | `systemClock`, `fixedClock`; `createBus` |
 | `src/testing/fakeProvider.ts` | pi-ai fake provider replaying recorded responses (wraps pi-ai `fauxProvider`) |
 | `src/testing/fakeWorkerCli.mjs` | Fake vendor CLI replaying an NDJSON file |
+| `src/testing/fakeAppServer.mjs` | Fake `codex app-server`: replays a recorded session (`--replay`) or scripted approval, steer, interrupt, failure |
 | `src/testing/fixtures/` | One recording each: `lead-turn.json`, `worker-claude.ndjson` |
-| `src/testing/fixtures/recorded/` | Real vendor streams, redacted: claude, codex, agy ACP, codex rollout limits; `*.events.json` golden snapshots |
+| `src/testing/fixtures/recorded/` | Real vendor streams, redacted: claude, codex, agy ACP, codex app-server with a command approval, codex rollout limits; `*.events.json` golden snapshots |
 | `src/testing/testing.test.ts` | Tests for both fakes |
 | `src/server/server.ts` | Stream B: `createServer` (ws, 127.0.0.1 plus the Tailscale IPv4 listener): pair, hello (token, or tokenless on the tailnet), snapshot, replay, live frames, command routing and id de-dup, read commands via `ReadCommandReader`, attachment upload |
 | `src/server/pairing.ts` | 6-digit pair codes (in store, hashed, 5 min, one use), token issue/hash, `listDevices`, `revokeDevice` (for the CLI) |
@@ -86,16 +87,27 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/tools/browser.ts` | `browser_*` tools over an injectable `BrowserLauncher`; `playwrightLauncher` for the dedicated Chrome for Testing (untested live) |
 | `src/tools/testkit.ts`, `*.test.ts` | Test only: workspace store kit; repo, bash, oasis, web, browser tests (no network, no browser) |
 | `src/workers/manager.ts` | Stream E: `WorkerManager`: task state machine, worktree per task, 3-slot scheduler, checks with retries, PR open/update, approvals, handoff |
-| `src/workers/handlers.ts` | `createWorkerHandlers`: `approval.allow/deny`, `task.note/retry/stop`, `pr.request_changes` |
-| `src/workers/claude.ts` `codex.ts` `antigravity.ts` | Vendor adapters and line mappers (Claude stream-json + sandbox settings; Codex exec + rollout limits; `agy acp` + `/usage` quota) |
+| `src/workers/handlers.ts` | `createWorkerHandlers`: `approval.allow/deny`, `task.note/retry/stop/revert`, `pr.request_changes`, live-runtime `task.approve/deny/steer/interrupt` |
+| `src/workers/runtime.ts` | One live-runtime interface (`AgentRuntime`, `RuntimeSession`, `RuntimeEvent`); `RuntimeAdapter` (runtime → `WorkerRunAdapter`, permission-mode policy); `ChoiceAdapter` (runtime per task) |
+| `src/workers/claudeSdk.ts` | `ClaudeSdkRuntime`: Claude Agent SDK `query()` with streaming input (steer, interrupt, `canUseTool`, sandbox settings) |
+| `src/workers/codexAppServer.ts` | `CodexAppServerRuntime`, `AppServerMapper`, `detectAppServer` (version check), `codexPolicy` |
+| `src/workers/acp.ts` | General ACP driver: `ACP_AGENTS` table (Antigravity, Kimi, Gemini), `AcpRuntime`, `AcpMapper`, `acpModels` |
+| `src/workers/jsonrpc.ts` | `RpcClient`: JSON-RPC lines over a child's stdio (server requests, notifications, raw log) |
+| `src/workers/claude.ts` `codex.ts` `antigravity.ts` | Fallback adapters and line mappers (Claude `-p` stream-json + sandbox settings; Codex exec + rollout limits); Antigravity = ACP runtime + `/usage` quota |
 | `src/workers/streamAdapter.ts` `process.ts` `channel.ts` `util.ts` `types.ts` | Shared adapter base, injectable process runner, event queue, raw log (redacted), types |
-| `src/workers/scheduler.ts` `worktree.ts` | Slot and plan-limit picking (`LimitBook`); worktree and commit helpers |
+| `src/workers/scheduler.ts` `worktree.ts` | Slot and plan-limit picking (`LimitBook`, `leadLimitReset`); worktree and commit helpers |
+| `src/workers/checkpoint.ts` | Hidden per-run refs `refs/oasis/task-N/run-M` (uncommitted work included), run diff, revert with a before-revert ref |
+| `src/workers/homes.ts` | `worker_homes`: per-CLI config folder env (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) |
+| `src/workers/capabilities.ts` | Capability sets per runtime (`CLAUDE_SDK_CAPS`, `CODEX_APP_SERVER_CAPS`, `acpCaps`, …), `workerCapabilities(adapters)` for the snapshot, `CONFIG_DIR_PROVIDERS` |
 | `src/workers/service.ts` | `createWorkerService`: D's `WorkerService` (start, message, stop, handoff, runCheck, listTasks, readTask, readEvidence) over `WorkerManager` |
 | `src/workers/process.test.ts` | Process-group kill, SIGKILL escalation, env allowlist tests |
 | `src/workers/index.ts` | Re-exports of the stream |
-| `src/workers/*.test.ts`, `fakeAcpAgent.mjs` | Golden, mapper, adapter, scheduler and manager tests; fake `agy acp` server |
+| `src/workers/*.test.ts`, `fakeAcpAgent.mjs` | Golden, mapper, adapter, runtime (`runtime.test.ts`: app-server, ACP, Claude SDK fakes), scheduler and manager tests; fake ACP agent (`--permission`, `--hang`, `--log`) |
 | `src/daemon/daemon.ts` | Composition root `startDaemon(opts)`: store, Bus (each log line once), workspace/GitHub/worker managers, lead per `agent_provider`, lead tools, every handler, reader, dictation host, server; wakes the lead from Bus events; recovery on start |
 | `src/daemon/handlers.ts` | `chat.send`, `ask.answer`, `plan.start`, `session.compact`, `settings.update`, `apikey.set/remove`; `provider.*` stubs (ack error); `forwardEvents` (log lines onto the Bus, `workspace.create` ack `{workspace}`); `createReader` for `pr.diff`, `task.transcript`, `evidence.get` |
+| `src/daemon/toolStatus.ts`, `stats.ts` | `probeTools`: git, gh, xcodebuild (simulator count), Tailscale for the snapshot `tools`; `weekStats`: Profile's last-7-days counts from the session log |
+| `src/daemon/profile.test.ts` | Tests for tools, week stats, usage cache split, prompt name |
+| `src/daemon/claudeProfile.ts`, `githubLogin.ts` | Lead's Claude plan and email from the OAuth profile endpoint (1 h cache); `gh api user` login for the snapshot (1 h cache) |
 | `src/daemon/keys.ts`, `provider.ts`, `usage.ts` | `KeySource` (Keychain, in-memory for tests); lead model per provider (pi-ai catalog); snapshot `usage` from usage rows |
 | `src/daemon/credentials.ts`, `credentials.test.ts` | pi-ai `CredentialStore` over the Keychain: raw key as api_key, OAuth JSON chunked under `<provider>.oauth.<i>` with an `oasis-oauth:<n>` marker; `apiKeyOnly` hides the marker from `getApiKey` |
 | `src/daemon/daemon.test.ts` | End to end over a real socket: pair, hello, workspace, chat deltas, plan, fake worker |

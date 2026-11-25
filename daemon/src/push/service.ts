@@ -168,6 +168,10 @@ export class PushService {
       const task = Number(e.session.slice("worker:".length));
       if (e.type === "pr_opened") {
         void this.notify({ title: "PR ready", body: clip(taskTitle(task), 100), route: `pr:${e.pr}`, thread: `task-${task}` });
+      } else if (e.type === "approval_request") {
+        // A live runtime asks (approval-required / auto-edits modes only; auto mode never asks the phone). No action
+        // category: the lock-screen Allow button answers `approval.allow`, not `task.approve`.
+        void this.notify({ title: "Approval needed", body: `${clip(taskTitle(task), 60)}: ${clip(String(e.title), 80)}`, route: `task:${task}`, thread: `task-${task}` });
       } else if (e.type === "provider_error") {
         void this.notify({ title: "Provider error", body: `${clip(taskTitle(task), 60)}: ${e.provider} stopped (${clip(e.code, 40)}).`, route: `task:${task}`, thread: `task-${task}` });
       }

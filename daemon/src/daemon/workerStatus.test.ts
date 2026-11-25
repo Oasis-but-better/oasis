@@ -37,6 +37,35 @@ describe("probeWorkerClis", () => {
   });
 });
 
+describe("per-account config folders", () => {
+  it("probes with CLAUDE_CONFIG_DIR / CODEX_HOME and reports the account email and folder", async () => {
+    const home = mkdtempSync(join(tmpdir(), "oasis-home-"));
+    const codexDir = join(home, "codex-work");
+    mkdirSync(codexDir);
+    const claims = Buffer.from(JSON.stringify({ email: "work@example.com", "https://api.openai.com/auth": { chatgpt_plan_type: "pro" } })).toString("base64url");
+    writeFileSync(join(codexDir, "auth.json"), JSON.stringify({ tokens: { id_token: `h.${claims}.s` } }));
+    const envs: Record<string, string | undefined> = {};
+    const run: Runner = {
+      run: async (cmd, args, opts) => {
+        const key = `${cmd} ${args.join(" ")}`;
+        envs[key] = opts?.env?.CLAUDE_CONFIG_DIR ?? opts?.env?.CODEX_HOME;
+        const table: Record<string, RunResult> = {
+          "claude --version": ok("2.1.302\n"),
+          "claude auth status": ok(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", subscriptionType: "max", email: "alt@example.com" })),
+          "codex --version": ok("codex-cli 0.147.0\n"),
+          "codex login status": ok("Logged in using ChatGPT\n"),
+        };
+        return table[key] ?? { code: 127, stdout: "", stderr: "", notFound: true };
+      },
+    };
+    const s = await probeWorkerClis(run, now, home, { "claude-code": "/tmp/claude-alt", codex: codexDir });
+    expect(envs["claude auth status"]).toBe("/tmp/claude-alt");
+    expect(envs["codex login status"]).toBe(codexDir);
+    expect(s[0]).toMatchObject({ email: "alt@example.com", config_dir: "/tmp/claude-alt", plan: "Max" });
+    expect(s[1]).toMatchObject({ email: "work@example.com", config_dir: codexDir, plan: "Pro" });
+  });
+});
+
 describe("worker models", () => {
   it("lists agy models from `agy models`, skipping its progress line", async () => {
     const s = await probeWorkerClis(runner({

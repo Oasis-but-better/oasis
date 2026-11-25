@@ -15,6 +15,7 @@ export function statusText(s: TaskStatus, prs?: PullRequest[]): string {
     case "retrying": return `retrying (attempt ${s.attempt})`;
     case "stuck": return `stuck: ${s.reason}`;
     case "waiting": return `waiting for approval: ${s.command}`;
+    case "waitingLimit": return `waiting for usage limit (resumes ${s.resume_at})`;
     case "prReady": return `${prLabel(s.pr, prs)} ready`;
     case "changesRequested": return `changes requested on ${prLabel(s.pr, prs)}`;
     case "merged": return `merged (${prLabel(s.pr, prs)})`;

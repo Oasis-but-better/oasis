@@ -3,7 +3,7 @@
 
 import { join } from "node:path";
 import { BalancePoller, LeadAgent, type RetryOptions } from "../agent/index.ts";
-import type { LeadCatalogProvider, WorkerCliStatus, LogEvent, Plan, Settings, UsageSummary, WorkerProvider, Workspace } from "../contract/index.ts";
+import type { LeadAccount, LeadCatalogProvider, ToolStatus, WorkerCliStatus, LogEvent, Plan, Settings, UsageSummary, WorkerProvider, Workspace } from "../contract/index.ts";
 import { createBus } from "../core/bus.ts";
 import { systemClock } from "../core/clock.ts";
 import type { Bus, BusTopics, Clock, LeadTool } from "../core/index.ts";
@@ -15,17 +15,25 @@ import { PushService, createPushHandlers, http2Transport, type ApnsTransport } f
 import { Store } from "../store/index.ts";
 import { createLeadTools, type BrowserLauncher } from "../tools/index.ts";
 import {
-  AntigravityAdapter, ClaudeAdapter, CodexAdapter, WorkerManager, createWorkerHandlers, createWorkerService, spawnRunner,
+  ACP_AGENTS, AcpRuntime, AntigravityAdapter, ChoiceAdapter, ClaudeAdapter, ClaudeSdkRuntime, CodexAdapter, CodexAppServerRuntime,
+  RuntimeAdapter, WorkerManager, createWorkerHandlers, createWorkerService, detectAppServer, findOnPath, spawnRunner,
   type ProcessRunner, type WorkerRunAdapter,
 } from "../workers/index.ts";
+import { workerCapabilities } from "../workers/capabilities.ts";
 import { WorkspaceManager, createWorkspaceHandlers } from "../workspace/index.ts";
+import { NEAR_LIMIT, leadLimitReset } from "../workers/scheduler.ts";
+import { codexHome, workerHome, workerHomeEnv } from "../workers/homes.ts";
 import { SETTINGS_ID } from "../github/handlers.ts";
 import { createLeadHandlers, createReader, createUnimplemented, dedupEvents, forwardEvents, planKey } from "./handlers.ts";
 import { apiKeyOnly, isOAuthMarker, keychainCredentialStore } from "./credentials.ts";
 import type { KeySource } from "./keys.ts";
+import { createGithubLogin } from "./githubLogin.ts";
+import { createClaudeProfile } from "./claudeProfile.ts";
 import { piAiCatalog, piAiProviders, type ProviderResolver } from "./provider.ts";
 import { buildLeadCatalog } from "./catalog.ts";
 import { probeWorkerClis } from "./workerStatus.ts";
+import { probeTools } from "./toolStatus.ts";
+import { weekStats } from "./stats.ts";
 import type { Runner as CliRunner } from "../cli/runner.ts";
 import { usageSummary } from "./usage.ts";
 import { LIMITS_EVERY_MS, Refresher, createRefreshHandler, startEvery } from "./refresh.ts";
@@ -65,6 +73,8 @@ export interface DaemonOptions {
   apns?: ApnsTransport;
   /** Start the idle-compaction sweep (once a minute). Default true. */
   idleTimer?: boolean;
+  /** The user's home, for `~/` in `worker_homes`. Default the OS home. */
+  userHome?: string;
 }
 
 export interface Daemon {
@@ -139,13 +149,31 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     const rawDir = join(store.dataDir, "worker-raw");
     const run = opts.run ?? spawnRunner;
     const adapterDeps = { run, rawDir, clock, secrets: () => [...keyCache.values()], putBlob: (kind: string, data: string) => store.putBlob(kind, data) };
+    const settingsNow = () => store.get<Partial<Settings>>("settings", SETTINGS_ID);
+    // Live runtimes (daemon/workers.md, "Runtimes"). Claude: the Agent SDK unless `claude_runtime: "print"`. Codex:
+    // app-server when the installed CLI has it (checked once at start), else `codex exec`. ACP agents: only when on PATH.
+    const codexSessions = () => join(codexHome(settingsNow(), opts.userHome), "sessions");
+    const claudePrint = new ClaudeAdapter(adapterDeps);
+    const claudeSdk = new RuntimeAdapter(new ClaudeSdkRuntime({ putBlob: adapterDeps.putBlob, now: () => clock.now() }), adapterDeps);
+    const codexExec = new CodexAdapter({ ...adapterDeps, sessionsDir: codexSessions });
+    const codexApp = new RuntimeAdapter(new CodexAppServerRuntime({ run, putBlob: adapterDeps.putBlob, now: () => clock.now(), sessionsDir: codexSessions }), adapterDeps);
+    let codexHasAppServer = false;
+    if (!opts.adapters?.codex) void detectAppServer(run).then((ok) => (codexHasAppServer = ok));
+    const adapters: Partial<Record<WorkerProvider, WorkerRunAdapter>> = {
+      "claude-code": opts.adapters?.["claude-code"] ?? new ChoiceAdapter("claude-code", () => (settingsNow()?.claude_runtime === "print" ? claudePrint : claudeSdk)),
+      codex: opts.adapters?.codex ?? new ChoiceAdapter("codex", () => (codexHasAppServer ? codexApp : codexExec)),
+      antigravity: opts.adapters?.antigravity ?? new AntigravityAdapter(adapterDeps),
+    };
+    for (const p of ["kimi", "gemini"] as const) {
+      const agent = ACP_AGENTS[p];
+      if (opts.adapters?.[p]) adapters[p] = opts.adapters[p];
+      else if (findOnPath(agent.bin)) adapters[p] = new RuntimeAdapter(new AcpRuntime(agent, { run, putBlob: adapterDeps.putBlob }), adapterDeps);
+    }
     const manager = new WorkerManager({
-      store, bus, gh, clock, run,
-      adapters: {
-        "claude-code": opts.adapters?.["claude-code"] ?? new ClaudeAdapter(adapterDeps),
-        codex: opts.adapters?.codex ?? new CodexAdapter(adapterDeps),
-        antigravity: opts.adapters?.antigravity ?? new AntigravityAdapter(adapterDeps),
-      },
+      store, bus, gh, clock, run, machine: opts.machine.id,
+      // `worker_homes`: each CLI's own config folder (another signed-in account), read at every launch.
+      env: (provider) => workerHomeEnv(settingsNow(), provider, opts.userHome),
+      adapters,
     });
     const service = createWorkerService({ manager, store });
 
@@ -153,12 +181,15 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     const leads = new Map<string, LeadAgent>();
     // At most one write a minute: every lead request carries the headers.
     let lastClaudeLimit = 0;
-    const providers = opts.providers ?? piAiProviders(keychainCredentialStore(opts.keys), (l) => {
+    const credentialStore = keychainCredentialStore(opts.keys);
+    const oauthProfile = createClaudeProfile(credentialStore);
+    const providers = opts.providers ?? piAiProviders(credentialStore, (l) => {
       const now = clock.now().getTime();
-      if (now - lastClaudeLimit < 60_000) return;
+      // Near or at the limit every reading counts: the lead's resume time comes from it.
+      if (now - lastClaudeLimit < 60_000 && !l.windows.some((w) => w.used >= NEAR_LIMIT)) return;
       lastClaudeLimit = now;
       manager.noteLimits([l]);
-    });
+    }, oauthProfile);
     let leadTools: ReturnType<typeof createLeadTools>;
     const balance = opts.balanceFetch
       ? new BalancePoller({ fetch: opts.balanceFetch, getKey: () => keyCache.get("deepseek"), store, clock })
@@ -190,6 +221,19 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
               return undefined;
             }
           },
+          // `lead_fallback_model`: used at a usage limit instead of waiting for the reset.
+          fallback: () => {
+            const spec = store.get<Partial<Settings>>("settings", SETTINGS_ID)?.lead_fallback_model;
+            const at = spec?.indexOf("/") ?? -1;
+            if (!spec || at <= 0) return undefined;
+            try {
+              return { spec, ...providers(spec.slice(0, at), spec.slice(at + 1)) };
+            } catch {
+              return undefined;
+            }
+          },
+          // A Claude plan's 429 names no reset: the lead's own windows (its own LimitBook row) do. An API key has none.
+          limitResetAt: (billing) => (p.model.provider === "anthropic" && billing === "subscription" ? leadLimitReset(manager.limits(), clock.now()) : undefined),
           ...(opts.retry ? { retry: opts.retry } : {}),
           ...(balance ? { balance } : {}),
         });
@@ -214,14 +258,49 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     let workerClis: WorkerCliStatus[] = [];
     const checkClis = async (): Promise<void> => {
       if (!opts.cliRunner) return;
-      const next = await probeWorkerClis(opts.cliRunner, clock.now());
+      const dirs: Partial<Record<WorkerProvider, string>> = {};
+      for (const p of ["claude-code", "codex", "antigravity", "kimi", "gemini"] as const) {
+        const d = workerHome(settingsNow(), p, opts.userHome);
+        if (d) dirs[p] = d;
+      }
+      const next = await probeWorkerClis(opts.cliRunner, clock.now(), opts.userHome, dirs);
       for (const s of next) {
         const old = workerClis.find((o) => o.provider === s.provider);
         const key = (x: WorkerCliStatus) => JSON.stringify({ ...x, checked_at: "" });
         if (!old || key(old) !== key(s)) bus.emit("state", { entity: "worker_cli", id: s.provider, value: s });
       }
       workerClis = next;
+      // The Mac's dev tools ride the same check.
+      const nextTools = await probeTools(opts.cliRunner, clock.now());
+      for (const t of nextTools) {
+        const old = tools.find((o) => o.name === t.name);
+        const key = (x: ToolStatus) => JSON.stringify({ ...x, checked_at: "" });
+        if (!old || key(old) !== key(t)) bus.emit("state", { entity: "tool", id: t.name, value: t });
+      }
+      tools = nextTools;
     };
+    let tools: ToolStatus[] = [];
+
+    // The lead's own sign-in (a Claude plan's OAuth profile): plan and email for Profile. Nothing when it is an API key.
+    let leadAccount: LeadAccount | undefined;
+    const checkLeadAccount = async (): Promise<void> => {
+      const p = await oauthProfile();
+      const next: LeadAccount | undefined = p.plan || p.account
+        ? { provider: "anthropic", ...(p.plan ? { plan: p.plan } : {}), ...(p.account ? { email: p.account } : {}) }
+        : undefined;
+      if (JSON.stringify(next) === JSON.stringify(leadAccount)) return;
+      leadAccount = next;
+      bus.emit("state", { entity: "lead_account", id: "global", value: next ?? null });
+    };
+    // A new config folder means another account: read the CLIs again now.
+    let homesKey = JSON.stringify(settingsNow()?.worker_homes ?? {});
+    stops.push(bus.on("state", (f) => {
+      if (f.entity !== "setting") return;
+      const k = JSON.stringify((f.value as Partial<Settings> | null)?.worker_homes ?? {});
+      if (k === homesKey) return;
+      homesKey = k;
+      void checkClis().catch(() => undefined);
+    }));
 
     // The Repos tab's reads share one 30 s cache; a `refresh` of kind `repos` drops it.
     const repos = new RepoReader({ store, gh, clock });
@@ -229,7 +308,11 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     // `refresh` re-reads what must stay current. Real `gh` only for PRs (a test `gh` runner is never polled).
     const refresher = new Refresher({
       limits: () => manager.refreshLimits(),
-      worker_clis: checkClis,
+      worker_clis: async () => {
+        await checkClis();
+        await checkLeadAccount();
+      },
+      stats: async () => bus.emit("state", { entity: "stats", id: "week", value: weekStats(store, clock) }),
       repos: async () => repos.clear(),
       ...(opts.gh ? {} : { prs: () => syncPrs({ store, bus, gh }) }),
       ...(balance ? { balance: () => balance.poll() } : {}),
@@ -298,10 +381,15 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       const timer = setInterval(() => void checkClis().catch(() => undefined), 15 * 60_000);
       stops.push(() => clearInterval(timer));
     }
+    void checkLeadAccount().catch(() => undefined);
+    const accountTimer = setInterval(() => void checkLeadAccount().catch(() => undefined), 15 * 60_000);
+    accountTimer.unref();
+    stops.push(() => clearInterval(accountTimer));
     const server = createServer({
       store, bus, clock, machine: opts.machine, port: opts.port ?? 7878,
       tailnet: opts.tailnet ?? (opts.cliRunner ? createTailnet({ runner: opts.cliRunner, port: opts.port || 7878 }) : undefined),
-      handlers: all, reader: createReader({ store, gh, repos }), usage, dictation, leadCatalog: () => catalog, workerClis: () => workerClis,
+      handlers: all, reader: createReader({ store, gh, repos, runDiff: (t, r) => manager.runDiff(t, r) }), usage, dictation, leadCatalog: () => catalog, workerClis: () => workerClis, workerCaps: () => workerCapabilities(adapters), leadAccount: () => leadAccount, tools: () => tools, stats: () => weekStats(store, clock),
+      ...(opts.cliRunner ? { githubLogin: createGithubLogin(opts.cliRunner, clock).get } : {}),
     });
 
     // The lead wakes on a typed message, a worker report, or a merge or close; it also frees its browser tab at turn end.

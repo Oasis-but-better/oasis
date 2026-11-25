@@ -1,7 +1,7 @@
 // Types shared inside stream E.
 
-import type { PlanLimit, WorkerEvent, WorkerProvider } from "../contract/index.ts";
-import type { Clock, WorkerAdapter } from "../core/index.ts";
+import type { ApprovalScope, PermissionMode, PlanLimit, WorkerCapabilities, WorkerEvent, WorkerProvider } from "../contract/index.ts";
+import type { Clock, WorkerAdapter, WorkerStartSpec } from "../core/index.ts";
 import type { ProcessRunner } from "./process.ts";
 import type { BlobWriter } from "./util.ts";
 
@@ -26,8 +26,10 @@ export interface RunOutcome {
   failed: boolean;
   /** `provider_error` code when `failed`: "auth", "rate_limit", "exit", ... */
   failure?: string;
-  /** Set when the run ended because `stop` was called. */
+  /** Set when the run ended because `stop` or `interrupt` was called. */
   stopped: boolean;
+  /** The run ended because `interrupt` was called; the vendor session stays open. */
+  interrupted?: boolean;
 }
 
 /** Turns one vendor's stream into worker events. Pure apart from the optional blob writer. */
@@ -62,8 +64,25 @@ export interface WorkerRunAdapter extends WorkerAdapter {
   rawLog(task: number): string | undefined;
   /** The vendor's own session id, once known. Handoff and resume use it. */
   sessionId(task: number): string | undefined;
+  /** After a daemon restart: take up the task's earlier vendor session, so the next `send` resumes it. Absent = cannot (the task starts again). */
+  restore?(spec: WorkerStartSpec, session: string): void;
   /** Change the model for the task's next run (a retry with another model). Absent = the CLI's default. */
   setModel?(task: number, model: string | undefined): void;
+  /** What this adapter can do now (`worker_capabilities`). */
+  capabilities(): WorkerCapabilities;
+  /** Change the permission mode for the task's next session or turn. */
+  setPermission?(task: number, mode: PermissionMode): void;
+  /** Send a message into the running turn. Throws when no turn is running. */
+  steer?(task: number, text: string): Promise<void>;
+  /** End the running turn; the vendor session stays open. The run ends with `stopped` and `interrupted`. */
+  interrupt?(task: number): Promise<void>;
+  /** Answer a live runtime request (`approval_request`). */
+  respond?(task: number, request: string, answer: RuntimeAnswer): Promise<void>;
 }
+
+/** The user's answer to a runtime request. */
+export type RuntimeAnswer =
+  | { decision: "approve"; scope: ApprovalScope }
+  | { decision: "deny"; note?: string };
 
 export type { WorkerProvider };

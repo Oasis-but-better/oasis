@@ -91,7 +91,6 @@ struct UsageSheet: View {
         .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 24)
         }
         .scrollIndicators(.hidden)
-        .refreshable { await store.refreshLive() }
         .presentationDetents([.height(560), .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(T.canvas)

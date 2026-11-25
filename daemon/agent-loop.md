@@ -93,6 +93,7 @@ Three layers, most stable first, so the provider's prefix cache covers as much a
 ## Memory
 
 - Workspace memory notes are free text in Workspace settings → Memory. They sit in system-prompt layer 2. The user adds, edits and deletes them there.
+- The user's name (`settings.user_name`, set in Profile) also sits in layer 2 when set, so it is part of the per-workspace snapshot and changes at the next session start or compaction.
 - The agent may propose a note with `oasis.propose_memory`. The app shows a **memory card** above the composer, separate from the ask card: the proposed note as editable text, the reason in one line, and "Discard" and "Save to memory". Saving stores the text as you left it. The chat then shows a "Saved to memory" row that opens to the note. Discard leaves a quiet "Memory not saved" row, so the agent knows.
 - The session itself is the agent's short-term memory; compaction summaries carry it forward.
 - No hidden memory: the agent knows only what the log and the notes hold.
@@ -107,11 +108,14 @@ The aim is a lean context. Even at a 98% cache discount, every request pays for 
 
 A prune changes the cached prefix, so it runs only at a turn boundary, and only when the cache is cold (no request in the last 5 minutes) or the context is 0.1 over the prune ratio. Mid-turn and with a warm cache it waits.
 
-**Tier 2: rolling summary.** At `compact_summary_ratio` (default 0.8), the lead model summarizes the older part and the last `compact_keep_turns` user turns (default 10) stay verbatim. The cut is the earlier of "keep N turns" and "half the size", at a user message. `compacted.keep_from_seq` is the first event kept verbatim; a log without it keeps the last 2 turns, as before. A later summary folds the earlier one in, so there is one summary at a time. `compact_model` (`provider/model`) names a cheaper summarizer; the event records it in `summary_model`. Tasks, PRs, plans and pending asks come back in every `context` event, so the summary skips them. The summary also skips decisions, which are kept apart (below).
+**Tier 2: rolling summary.** At `compact_summary_ratio` (default 0.8), the lead model summarizes everything except a verbatim tail. The tail is the latest user turns: at most `compact_keep_turns` turns (default 4) and at most `compact_keep_tokens` tokens (default 12,000, by a size estimate of the log events), but never less than the last user turn, even if that turn alone is over the budget. The cut is at a user message. The aim is a context of about 30K tokens after a summary (system prompt, tools, summary, tail). If everything already fits the tail, the lead falls back to keeping only the last turn. `compacted.keep_from_seq` is the first event kept verbatim; a log without it keeps the last 2 turns, as before. A later summary folds the earlier one in, so there is one summary at a time. `compact_model` (`provider/model`) names a cheaper summarizer; the event records it in `summary_model`. Tasks, PRs, plans and pending asks come back in every `context` event, so the summary skips them. The summary also skips decisions, which are kept apart (below).
 
 **Triggers.**
 - **By size:** at a turn boundary, over the prune ratio runs tier 1 (rules above); over the summary ratio runs tier 2.
-- **By idle time:** after 1 hour without a message, tier 1 runs (the cache is cold by then), then tier 2 if the messages still hold 20K tokens or more.
+- **By idle time:** after 50 minutes without a message, and only when the whole request context is over `compact_idle_min_tokens` (default 60,000), tier 1 runs, then tier 2 if the context is still over that floor. A small session is not worth a summary call. `compact_idle_mode` picks when:
+  - `before_cache_expiry` (default): the minute sweep runs it at 50 minutes, not 60: Anthropic's prompt cache lives 1 hour, so the summary call still reuses the cached prefix.
+  - `on_return`: nothing runs while idle. When the next message arrives, the rule is judged on the log as it was before that message (50 minutes since the last message, over the floor), and the compaction runs before that turn's first request; the new message is in the kept tail. Costs a cold summary call, but only for sessions the user comes back to.
+  - `never`: no idle compaction; size and by-hand still run.
 - **By hand:** "Compact now" on the Usage sheet runs tier 1, then tier 2. It returns the summary event, else the prune event.
 - No fixed nightly run: the idle rule already covers overnight.
 
@@ -149,6 +153,8 @@ For both:
 
 - Provider errors retry with backoff (3 tries) at the step boundary, never mid-tool.
 - After that the agent stops: an error row in the chat and a system inbox item, with Retry. It never switches model silently.
+- **Usage limits wait for the reset.** When the failure is a limit (`rate_limited` or `quota_exceeded`) and its reset is known, the `error` event also carries `resume_at`. The reset comes from the error text (`resets_at`, `retry-after`), else, for a Claude plan, from the lead's own plan windows in the LimitBook (the lead's own `source: "lead"` row, the earliest reset of a window at 95% or more; only when the lead signs in with a subscription; a response with `anthropic-ratelimit-unified-status: rejected` marks its window full). The lead then makes no call for that workspace: new messages wait in the log. At `resume_at` the daemon runs the stopped turn again, which reads everything that arrived. With an API key a limit error that names no reset waits 5 minutes. A park whose reset has passed never holds back a new message. A restart reads the same from the log (an `error` with `resume_at` and no `turn_started` after it) and arms the timer again, or resumes at once when the reset has passed. Retry by hand runs a turn at once, which ends the wait.
+- **`lead_fallback_model`** (setting, `provider/model`, default none): at a limit with a known reset the lead switches to this model instead of waiting. The `error` event names it in `fallback_model`, the turn runs again at once on it, and every turn uses it until `resume_at`; then the lead's own model is back. A limit hit on the fallback itself waits for its reset. This is the one model switch the lead makes, and the chat shows it. The fallback keeps the lead's billing label and context limit setting; compaction still uses the lead's own (or `compact_model`).
 
 ## App changes this needs
 

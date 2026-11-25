@@ -153,7 +153,7 @@ struct OnboardingView: View {
                 }
                 Hairline()
                 Row(icon: leadProvider?.icon ?? "sparks", title: "Workspace agent", detail: leadDetail) { mark(synced ? leadProvider?.ready : nil) }
-                ForEach(Provider.allCases) { p in
+                ForEach(store.listedProviders) { p in
                     Hairline()
                     Row(icon: p.icon, title: p.title, detail: cliDetail(p)) { mark(synced ? cliReady(p) : nil, optional: true) }
                 }
@@ -180,7 +180,7 @@ struct OnboardingView: View {
         guard synced else { return "Waiting for the Mac…" }
         guard let w = store.workerClis[p], w.installed else { return "Not installed" }
         if !w.signedIn { return w.hint ?? "Not signed in" }
-        return [w.account, w.plan ?? w.version].compactMap { $0 }.joined(separator: " · ")
+        return [w.email ?? w.account, w.plan ?? w.version].compactMap { $0 }.joined(separator: " · ")
     }
 
     @ViewBuilder private func mark(_ ok: Bool?, optional: Bool = false) -> some View {

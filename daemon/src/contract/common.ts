@@ -3,7 +3,20 @@
 export type Billing = "api" | "subscription";
 
 /** Worker vendors. The session log uses "claude-code" (docs/cadence-agent-session.jsonl). */
-export type WorkerProvider = "claude-code" | "codex" | "antigravity";
+export type WorkerProvider = "claude-code" | "codex" | "antigravity" | "kimi" | "gemini";
+
+export const WORKER_PROVIDERS = ["claude-code", "codex", "antigravity", "kimi", "gemini"] as const satisfies readonly WorkerProvider[];
+
+/**
+ * How much a worker may do without asking (daemon/workers.md, "Permission modes"). `auto` is the default and
+ * never asks the phone; `approval-required` and `auto-edits` send the vendor's own permission requests to the app.
+ */
+export type PermissionMode = "approval-required" | "auto-edits" | "auto" | "full";
+
+export const PERMISSION_MODES = ["approval-required", "auto-edits", "auto", "full"] as const satisfies readonly PermissionMode[];
+
+/** How far a `task.approve` reaches: this one call, the rest of the vendor session, or the vendor's standing rule. */
+export type ApprovalScope = "once" | "session" | "always";
 
 export type MergeMethod = "squash" | "merge" | "rebase";
 
@@ -30,6 +43,8 @@ export type TaskStatus =
   | { kind: "retrying"; attempt: number }
   | { kind: "stuck"; reason: string }
   | { kind: "waiting"; command: string }
+  /** A usage limit stopped the run; the scheduler restarts it at `resume_at` (the provider's reset). */
+  | { kind: "waitingLimit"; resume_at: string }
   | { kind: "prReady"; pr: number }
   | { kind: "changesRequested"; pr: number }
   | { kind: "merged"; pr: number }
@@ -41,6 +56,7 @@ export const TASK_STATUS_KINDS = [
   "retrying",
   "stuck",
   "waiting",
+  "waitingLimit",
   "prReady",
   "changesRequested",
   "merged",

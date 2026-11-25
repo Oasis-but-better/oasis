@@ -3,6 +3,7 @@
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import type { Api, CredentialStore, Model, MutableModels } from "@earendil-works/pi-ai";
 import type { PlanLimit } from "../contract/index.ts";
+import type { ClaudeProfile } from "./claudeProfile.ts";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 
 export interface LeadProvider {
@@ -22,7 +23,7 @@ export function piAiCatalog(credentials?: CredentialStore): MutableModels {
 }
 
 /** pi-ai's built-in catalog. A raw key may arrive per request through `getApiKey`; otherwise pi-ai resolves the stored credential. */
-export function piAiProviders(credentials?: CredentialStore, onLimits?: (l: PlanLimit) => void): ProviderResolver {
+export function piAiProviders(credentials?: CredentialStore, onLimits?: (l: PlanLimit) => void, profile?: () => Promise<ClaudeProfile>): ProviderResolver {
   let models: MutableModels | undefined;
   return (id, modelId) => {
     const all = (models ??= piAiCatalog(credentials));
@@ -38,7 +39,7 @@ export function piAiProviders(credentials?: CredentialStore, onLimits?: (l: Plan
         ...o,
         onResponse: async (res, mm) => {
           const l = claudeLimitsFromHeaders(res.headers);
-          if (l) onLimits(l);
+          if (l) onLimits({ ...l, ...(await profile?.().catch(() => ({}))) });
           await o?.onResponse?.(res, mm);
         },
       }),
@@ -47,7 +48,8 @@ export function piAiProviders(credentials?: CredentialStore, onLimits?: (l: Plan
 }
 
 /** The Claude plan's 5-hour and weekly windows from Anthropic's `anthropic-ratelimit-unified-*` response headers.
- *  The same account backs Claude Code workers, so it is stored as the `claude-code` limit. Null when absent (API keys). */
+ *  These are the lead's own Anthropic account, not the Claude Code CLI's (the CLI may be signed in elsewhere). The
+ *  provider id stays `claude-code` so the app keeps one Claude row. Null when absent (API keys). */
 export function claudeLimitsFromHeaders(headers: Record<string, string>, now: Date = new Date()): PlanLimit | null {
   const h = (k: string) => headers[k] ?? headers[k.toLowerCase()];
   const windows: PlanLimit["windows"] = [];
@@ -56,6 +58,13 @@ export function claudeLimitsFromHeaders(headers: Record<string, string>, now: Da
     const reset = Number(h(`anthropic-ratelimit-unified-${key}-reset`));
     if (!Number.isFinite(used) || h(`anthropic-ratelimit-unified-${key}-utilization`) === undefined) continue;
     windows.push({ window: label, used, resets_at: Number.isFinite(reset) && reset > 0 ? new Date(reset * 1000).toISOString() : now.toISOString() });
+  }
+  // `unified-status: rejected` (or `representative-claim` naming the window that blocks): that window is full.
+  if (h("anthropic-ratelimit-unified-status") === "rejected") {
+    const claim = h("anthropic-ratelimit-unified-representative-claim") ?? "";
+    const label = /7d|seven/.test(claim) ? "weekly" : "5h";
+    const w = windows.find((x) => x.window === label) ?? windows[0];
+    if (w) w.used = Math.max(w.used, 1);
   }
   return windows.length ? { provider: "claude-code", windows, read_at: now.toISOString() } : null;
 }

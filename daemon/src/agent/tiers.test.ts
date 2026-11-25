@@ -103,9 +103,15 @@ describe("pure rules", () => {
   });
 
   it("compactSettings: defaults, range checks, summary model needs provider/model", () => {
-    expect(compactSettings(undefined)).toEqual({ pruneRatio: 0.5, summaryRatio: 0.8, keepTurns: 10 });
+    expect(compactSettings(undefined)).toEqual({ pruneRatio: 0.5, summaryRatio: 0.8, keepTurns: 4, keepTokens: 12_000, idleMinTokens: 60_000, idleMode: "before_cache_expiry" });
+    expect(compactSettings({ compact_idle_min_tokens: 5_000, compact_idle_mode: "on_return" })).toMatchObject({ idleMinTokens: 5_000, idleMode: "on_return" });
+    expect(compactSettings({ compact_idle_mode: "bogus" as never }).idleMode).toBe("before_cache_expiry");
     expect(compactSettings({ compact_prune_ratio: 0.9, compact_summary_ratio: 0.8 }).pruneRatio).toBeLessThan(0.8);
-    expect(compactSettings({ compact_keep_turns: 1 }).keepTurns).toBe(10);
+    expect(compactSettings({ compact_keep_turns: 1 }).keepTurns).toBe(4);
+    expect(compactSettings({ compact_keep_turns: 101 }).keepTurns).toBe(4);
+    expect(compactSettings({ compact_keep_tokens: 1_999 }).keepTokens).toBe(12_000);
+    expect(compactSettings({ compact_keep_tokens: 200_001 }).keepTokens).toBe(12_000);
+    expect(compactSettings({ compact_keep_tokens: 30_000 }).keepTokens).toBe(30_000);
     expect(compactSettings({ compact_model: "deepseek/deepseek-flash" }).model).toBe("deepseek/deepseek-flash");
     expect(compactSettings({ compact_model: "nope" }).model).toBeUndefined();
   });
@@ -115,16 +121,21 @@ describe("pure rules", () => {
     expect(pruneStub("oasis.list_tasks", {})).toBe("[output of oasis.list_tasks removed — run it again to see it]");
   });
 
-  it("summaryCut keeps the last K user turns and summarizes about the older half", () => {
-    turns(12);
+  it("summaryCut: the tail is capped by turns and by tokens, and always holds the last turn", () => {
+    turns(12); // a turn is about 2,100 tokens
     const view = buildView(log()).events;
-    const cut = summaryCut(view, 10);
-    expect(cut).toBeGreaterThan(0);
-    expect(cut).toBeLessThanOrEqual(keptTailStart(view, 10));
-    expect(view[cut]!.type).toBe("user_message");
-    // 4 turns: fewer than K, nothing to cut at 10; the floor of 2 cuts.
-    expect(summaryCut(view.slice(0, 20), 10)).toBe(0);
-    expect(summaryCut(view.slice(0, 20), 2)).toBeGreaterThan(0);
+    const users = view.map((e, i) => (e.type === "user_message" ? i : -1)).filter((i) => i >= 0);
+    // Turn cap: 4 turns under a large budget.
+    expect(summaryCut(view, 4, 200_000)).toBe(users[8]);
+    // Token cap: 6,000 tokens fits 2 turns, not 3.
+    expect(summaryCut(view, 10, 6_000)).toBe(users[10]);
+    // A budget below one turn still keeps the last turn.
+    expect(summaryCut(view, 10, 100)).toBe(users[11]);
+    expect(view[summaryCut(view, 4, 12_000)]!.type).toBe("user_message");
+    // Everything fits: nothing to summarize.
+    expect(summaryCut(view, 100, 1_000_000)).toBe(0);
+    expect(summaryCut(view.slice(0, 20), 10, 200_000)).toBe(0);
+    expect(summaryCut(view.slice(0, 20), 1, 0)).toBeGreaterThan(0);
   });
 });
 
@@ -167,7 +178,7 @@ describe("tier 1: prune", () => {
   });
 
   it("runs at a turn boundary over the prune point, writes `compacted` reason prune and makes no model call", async () => {
-    const agent = setup({ contextLimit: () => 6000, compact: () => ({ pruneRatio: 0.5, summaryRatio: 0.95, keepTurns: 2 }) });
+    const agent = setup({ contextLimit: () => 6000, compact: () => ({ pruneRatio: 0.5, summaryRatio: 0.95, keepTurns: 2, keepTokens: 12_000 }) });
     turns(4);
     say("next");
     fake.setResponses([reply(fauxText("ok"))]);
@@ -181,7 +192,7 @@ describe("tier 1: prune", () => {
   });
 
   it("waits while the cache is warm and the point is not crossed by the margin; prunes once it is cold", async () => {
-    const agent = setup({ contextLimit: () => 40_000, compact: () => ({ pruneRatio: 0.15, summaryRatio: 0.95, keepTurns: 2 }) });
+    const agent = setup({ contextLimit: () => 40_000, compact: () => ({ pruneRatio: 0.15, summaryRatio: 0.95, keepTurns: 2, keepTokens: 12_000 }) });
     turns(4); // about 8.5K tokens: over 15% of the limit, under 25%
     say("next");
     fake.setResponses([reply(fauxText("ok")), reply(fauxText("ok again"))]);
@@ -196,7 +207,7 @@ describe("tier 1: prune", () => {
 
 describe("tier 2: rolling summary", () => {
   it("summarizes the older part, keeps the verbatim turns, records decisions first, folds the old summary in", async () => {
-    const agent = setup({ contextLimit: () => 2200, compact: () => ({ pruneRatio: 0.5, summaryRatio: 0.8, keepTurns: 2 }) });
+    const agent = setup({ contextLimit: () => 2200, compact: () => ({ pruneRatio: 0.5, summaryRatio: 0.8, keepTurns: 2, keepTokens: 12_000 }) });
     plain(6);
     say("now");
     fake.setResponses([
@@ -240,7 +251,7 @@ describe("tier 2: rolling summary", () => {
     cheap.setResponses([reply(fauxText("CHEAP SUMMARY"))]);
     const asked: string[] = [];
     const agent = setup({
-      compact: () => ({ pruneRatio: 0.5, summaryRatio: 0.8, keepTurns: 2, model: "cheap/mini" }),
+      compact: () => ({ pruneRatio: 0.5, summaryRatio: 0.8, keepTurns: 2, keepTokens: 12_000, model: "cheap/mini" }),
       summaryModel: (spec) => {
         asked.push(spec);
         return { model: cheap.getModel(), streamFn: (m, c, o) => cheap.provider.streamSimple(m, c, o) };
@@ -255,9 +266,11 @@ describe("tier 2: rolling summary", () => {
   });
 
   it("idle runs tier 1 then tier 2", async () => {
-    const agent = setup({ minIdleTokens: 100, compact: () => ({ pruneRatio: 0.5, summaryRatio: 0.8, keepTurns: 2 }) });
+    const agent = setup({ minIdleTokens: 100, compact: () => ({ pruneRatio: 0.5, summaryRatio: 0.8, keepTurns: 2, keepTokens: 12_000 }) });
     turns(5);
-    clock.advance(61 * 60 * 1000);
+    clock.advance(49 * 60 * 1000);
+    expect(await agent.idleSweep()).toBe(0); // under 50 minutes
+    clock.advance(2 * 60 * 1000);
     fake.setResponses([reply(fauxText("none")), reply(fauxText("IDLE SUMMARY"))]);
     expect(await agent.idleSweep()).toBe(1);
     const reasons = log().filter((e) => e.type === "compacted").map((e) => (e as { reason: string }).reason);

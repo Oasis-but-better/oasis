@@ -227,6 +227,7 @@ struct WorkspaceSettingsView: View {
                     Row(icon: ws.workerProvider.icon, title: "Workers", detail: "Default for new tasks") {
                         ProviderPicker(selection: Binding(get: { ws.workerProvider }, set: { p in store.updateWorkspace(id) { $0.workerProvider = p } }))
                     }
+                    if store.caps(ws.workerProvider).modelChoice {
                     Hairline()
                     Row(icon: "cpu", title: "Worker model",
                         detail: ws.workerModels[ws.workerProvider] == nil && store.macWorkerModels[ws.workerProvider] != nil ? "Set on the Mac" : "For \(ws.workerProvider.title)") {
@@ -234,6 +235,7 @@ struct WorkspaceSettingsView: View {
                             get: { ws.workerModels[ws.workerProvider] },
                             set: { m in store.updateWorkspace(id) { $0.workerModels[$0.workerProvider] = m } }),
                             inherited: ("Mac default", store.macWorkerModels[ws.workerProvider]))
+                    }
                     }
                 }
 
@@ -383,7 +385,7 @@ struct ArchivedSheet: View {
                         }
                     }
                 }
-                Text("Archived workspaces keep their folder and chat on \(store.primaryMachineName).").font(.sans(13)).foregroundStyle(T.ink3).padding(.horizontal, 4)
+                Text("Archived workspaces keep their folder and chat on \(store.primaryMachineLabel).").font(.sans(13)).foregroundStyle(T.ink3).padding(.horizontal, 4)
             }
             .floatingHeader(inSheet: true) { CircleButton(icon: "xmark", label: "Close") { dismiss() } } center: { HeaderTitle(title: "Archived") } trailing: { HeaderSpacer() }
         }

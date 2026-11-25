@@ -37,8 +37,8 @@ The app keeps a snapshot on the iPhone so every screen opens without the Mac.
 
 ## What waits and what needs the Mac
 
-- **Waits on the iPhone, sends on reconnect:** messages with their attachments, answers to ask cards, approvals and denials, notes to a worker, and change requests and line comments on PRs. A waiting message shows "Waiting for <Mac name>" under its bubble; a waiting note or change request says so in a toast. On reconnect they send oldest first.
-- **Needs the Mac, dimmed while down:** merge, close PR, Start on a plan, retry, stop, compact, creating, archiving or deleting a workspace, adding or removing a repo, and connecting or disconnecting a provider. These act on state that may have moved since the snapshot. A tap says why, for example "Merge needs <Mac name>, which is not answering". `needsMac(_:)` in `ios/Sources/Link.swift` applies the rule.
+- **Waits on the iPhone, sends on reconnect:** messages with their attachments, answers to ask cards, approvals and denials (`approval.*`, `task.approve`, `task.deny`), notes and steering messages to a worker, and change requests and line comments on PRs. A waiting message shows "Waiting for <Mac name>" under its bubble; a waiting note or change request says so in a toast. On reconnect they send oldest first.
+- **Needs the Mac, dimmed while down:** merge, close PR, Start on a plan, retry, stop, interrupt, compact, creating, archiving or deleting a workspace, adding or removing a repo, and connecting or disconnecting a provider. These act on state that may have moved since the snapshot. A tap says why, for example "Merge needs <Mac name>, which is not answering". `needsMac(_:)` in `ios/Sources/Link.swift` applies the rule.
 - **Works from the cache:** reading chats, tasks, plans, PRs and diffs already opened, editing a draft, and editing a plan before Start.
 
 ## Plan limits

@@ -4,10 +4,11 @@
 //
 //   node fakeAcpAgent.mjs <recorded-acp.ndjson> [--fail-prompt "<message>"] [--permission "<command>"]
 //
-// `--permission` makes the first prompt ask `session/request_permission` for that command (and report
-// the rejection as the tool result) instead of replaying the file.
+// `--permission` makes the first prompt ask `session/request_permission` for that command (the agent then says
+// `outcome=<optionId>`) instead of replaying the file. `--hang` keeps the prompt open until `session/cancel`.
+// `--log <file>` appends every received message to the file.
 
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
@@ -22,14 +23,16 @@ const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m })
 let sessionId = "sess-fake";
 let prompts = 0;
 let permissionWaiter = null;
+let cancelWaiter = null;
 
 createInterface({ input: process.stdin }).on("line", (line) => {
   const m = JSON.parse(line);
+  if (opt("--log")) appendFileSync(opt("--log"), line + "\n");
   if (m.method === undefined && m.id !== undefined && permissionWaiter) {
     permissionWaiter(m);
     return;
   }
-  if (m.method === "session/cancel") return;
+  if (m.method === "session/cancel") return cancelWaiter?.();
   if (m.method === "session/prompt") {
     prompts += 1;
     void (async () => {
@@ -44,9 +47,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
             options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }, { optionId: "reject", name: "Reject", kind: "reject_once" }],
           },
         });
-        await new Promise((resolve) => { permissionWaiter = resolve; });
-        out({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "I could not run it." } } } });
+        const answer = await new Promise((resolve) => { permissionWaiter = resolve; });
+        permissionWaiter = null;
+        const o = answer.result?.outcome;
+        const text = `outcome=${o?.outcome === "selected" ? o.optionId : o?.outcome ?? "none"}`;
+        out({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
         return out({ id: m.id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2 } } });
+      }
+      if (args.includes("--hang")) {
+        out({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "working" } } } });
+        await new Promise((resolve) => { cancelWaiter = resolve; });
+        return out({ id: m.id, result: { stopReason: "cancelled" } });
       }
       for (const u of updates) out({ method: u.method, params: { ...u.params, sessionId } });
       out({ id: m.id, result: byOrder["session/prompt"].result });

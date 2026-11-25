@@ -1,34 +1,45 @@
 // Compaction rules (daemon/agent-loop.md, "Compaction"). Pure decisions here; the model calls are in lead.ts.
 // Tier 1, prune (no model call): over `compact_prune_ratio` of the context limit, at a turn boundary, when the
 // provider cache is cold or the prune point is crossed by a margin: old tool output becomes stubs, old thinking goes.
-// Tier 2, rolling summary: over `compact_summary_ratio` before a request, 1 hour without a message (skipped under
-// 20K message tokens; prune first), and by hand. The summary covers about the older half; the last
-// `compact_keep_turns` user turns stay verbatim. Tasks, PRs, plans, pending asks and active decisions come back in
+// Tier 2, rolling summary: over `compact_summary_ratio` before a request, 50 minutes without a message (only when
+// the context is over `compact_idle_min_tokens`, default 60K; prune first; `compact_idle_mode` picks before the cache
+// expires, when the user returns, or never), and by hand. The last user turns stay verbatim: at most `compact_keep_turns`
+// turns and `compact_keep_tokens` tokens, never less than the last turn. Tasks, PRs, plans, pending asks and active decisions come back in
 // every `context` event, so the summary does not carry them.
 
-import type { AgentLogEvent, Settings } from "../contract/index.ts";
+import type { AgentLogEvent, CompactIdleMode, Settings } from "../contract/index.ts";
 
 export const PRUNE_RATIO = 0.5;
 export const SIZE_RATIO = 0.8;
-export const KEEP_TURNS = 10;
+export const KEEP_TURNS = 4;
+export const KEEP_TOKENS = 12_000;
 /** The provider cache is likely cold after this long without a request. */
 export const CACHE_COLD_MS = 5 * 60 * 1000;
 /** A warm cache is spent anyway once the context is this far past the prune point (share of the limit). */
 export const PRUNE_MARGIN = 0.1;
 /** A prune must save at least this many tokens, or it is skipped. */
 export const MIN_PRUNE_SAVING = 2_000;
-export const IDLE_MS = 60 * 60 * 1000;
+/** Anthropic's prompt cache lives 1 hour; summarizing at 50 minutes still reuses the cached prefix. */
+export const IDLE_MS = 50 * 60 * 1000;
 export const MIN_IDLE_TOKENS = 20_000;
+/** Idle compaction runs only when the whole request context is over this (setting `compact_idle_min_tokens`). */
+export const IDLE_MIN_CONTEXT = 60_000;
+export const IDLE_MODES = ["before_cache_expiry", "on_return", "never"] as const satisfies readonly CompactIdleMode[];
 
 export interface CompactSettings {
   pruneRatio: number;
   summaryRatio: number;
   keepTurns: number;
+  keepTokens: number;
   /** `provider/model` for summaries; undefined = the lead's own. */
   model?: string;
+  /** Idle compaction needs at least this many context tokens. Absent = 60,000. */
+  idleMinTokens?: number;
+  /** When idle compaction runs. Absent = `before_cache_expiry`. */
+  idleMode?: CompactIdleMode;
 }
 
-export const DEFAULT_COMPACT: CompactSettings = { pruneRatio: PRUNE_RATIO, summaryRatio: SIZE_RATIO, keepTurns: KEEP_TURNS };
+export const DEFAULT_COMPACT: CompactSettings = { pruneRatio: PRUNE_RATIO, summaryRatio: SIZE_RATIO, keepTurns: KEEP_TURNS, keepTokens: KEEP_TOKENS };
 
 /** Reads the settings entity, falling back to defaults for anything absent or out of range. */
 export function compactSettings(s: Partial<Settings> | undefined): CompactSettings {
@@ -37,10 +48,14 @@ export function compactSettings(s: Partial<Settings> | undefined): CompactSettin
   let pruneRatio = ratio(s?.compact_prune_ratio, PRUNE_RATIO);
   if (pruneRatio >= summaryRatio) pruneRatio = Math.min(PRUNE_RATIO, summaryRatio / 2);
   const keep = s?.compact_keep_turns;
+  const tokens = s?.compact_keep_tokens;
   return {
     pruneRatio, summaryRatio,
-    keepTurns: typeof keep === "number" && Number.isInteger(keep) && keep >= 2 ? keep : KEEP_TURNS,
+    keepTurns: typeof keep === "number" && Number.isInteger(keep) && keep >= 2 && keep <= 100 ? keep : KEEP_TURNS,
+    keepTokens: typeof tokens === "number" && Number.isInteger(tokens) && tokens >= 2_000 && tokens <= 200_000 ? tokens : KEEP_TOKENS,
     ...(s?.compact_model?.includes("/") ? { model: s.compact_model } : {}),
+    idleMinTokens: typeof s?.compact_idle_min_tokens === "number" && Number.isInteger(s.compact_idle_min_tokens) && s.compact_idle_min_tokens >= 0 ? s.compact_idle_min_tokens : IDLE_MIN_CONTEXT,
+    idleMode: (IDLE_MODES as readonly string[]).includes(s?.compact_idle_mode ?? "") ? (s!.compact_idle_mode as CompactIdleMode) : "before_cache_expiry",
   };
 }
 
@@ -86,7 +101,7 @@ export function shouldPrune(contextTokens: number, limit: number, ratio: number,
 const MESSAGE_TYPES = new Set<AgentLogEvent["type"]>(["user_message", "assistant_text", "user_answer"]);
 
 /**
- * Idle rule: the last message is at least an hour old and nothing has been compacted since.
+ * Idle rule: the last message is at least 50 minutes old and nothing has been compacted since.
  * Returns the idle minutes, or undefined when the rule does not fire.
  */
 export function idleMinutes(

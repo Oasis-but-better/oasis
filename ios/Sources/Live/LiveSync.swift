@@ -283,11 +283,16 @@ final class LiveSync {
             s.entities["task"] = Self.index(j["tasks"]) { $0["id"]?.int.map(String.init) }
             s.entities["pr"] = Self.index(j["prs"]) { $0["id"]?.int.map(String.init) }
             s.entities["plan"] = Self.index(j["plans"]) { p in p["id"]?.string.map { "\($0)#\(p["version"]?.int ?? 1)" } }
-            s.entities["plan_limit"] = Self.index(j["plan_limits"]) { l in l["provider"]?.string.map { "\($0)|\(l["group"]?.string ?? "")" } }
+            s.entities["plan_limit"] = Self.index(j["plan_limits"]) { Self.limitKey($0) }
             s.usage = j["usage"]
             s.settings = j["settings"]?.object ?? [:]
             if let c = j["lead_catalog"] { s.settings["lead_catalog"] = c } // kept with the settings so the cache holds it
             if let w = j["worker_clis"] { s.settings["worker_clis"] = w }
+            if let c = j["worker_capabilities"] { s.settings["worker_capabilities"] = c }
+            s.settings["lead_account"] = j["lead_account"] ?? .null
+            if let t = j["tools"] { s.settings["tools"] = t }
+            s.settings["stats"] = j["stats"] ?? .null
+            s.settings["github_login"] = j["github_login"] ?? .null
             s.syncedAt = .now
             states[m] = s
             flushOutbox(m)
@@ -326,12 +331,20 @@ final class LiveSync {
         return out
     }
 
+    /// The daemon's id of a plan limit row: `lead:<provider>` for the lead's own row, `<provider>:<group>`, else the provider.
+    static func limitKey(_ l: JSON) -> String? {
+        guard let p = l["provider"]?.string else { return nil }
+        if l["source"]?.string == "lead" { return "lead:\(p)" }
+        if let g = l["group"]?.string, !g.isEmpty { return "\(p):\(g)" }
+        return p
+    }
+
     private func applyState(_ entity: String, _ id: String, _ value: JSON?, machine m: String, into s: inout MachineState) {
         let v = value.flatMap { $0 == .null ? nil : $0 }
         switch entity {
         case "workspace", "task", "pr", "plan_limit":
             let key: String
-            if entity == "plan_limit", let v, let p = v["provider"]?.string { key = "\(p)|\(v["group"]?.string ?? "")" }
+            if entity == "plan_limit", let v, let k = Self.limitKey(v) { key = k }
             else if let v, let k = v["id"]?.string ?? v["id"]?.int.map(String.init) { key = k }
             else { key = id }
             s.entities[entity, default: [:]][key] = v
@@ -346,13 +359,31 @@ final class LiveSync {
             }
         case "setting":
             // The settings upsert (id `global`) carries the fields that were set: merge them into the snapshot's.
-            if id == "global", let fields = v?.object { s.settings.merge(fields) { $1 } } else { s.settings[id] = v }
+            if id == "global", let fields = v?.object {
+                s.settings.merge(fields) { $1 }
+                if fields["user_name"] == nil { s.settings["user_name"] = nil } // the Mac sends every stored field: a missing name was cleared
+            } else { s.settings[id] = v }
         case "lead_catalog":
             if let p = v?["providers"] { s.settings["lead_catalog"] = p }
+        case "lead_account":
+            s.settings["lead_account"] = v ?? .null
         case "worker_cli":
             var list = (s.settings["worker_clis"]?.array ?? []).filter { $0["provider"]?.string != id }
             if let v { list.append(v) }
             s.settings["worker_clis"] = .array(list)
+        case "tool":
+            var list = (s.settings["tools"]?.array ?? []).filter { $0["name"]?.string != id }
+            if let v { list.append(v) }
+            s.settings["tools"] = .array(list)
+        case "stats":
+            s.settings["stats"] = v ?? .null
+        case "run_diff":
+            guard let v else { return }
+            store.runDiffFailed.remove(id)
+            store.runDiffs[id] = (v["files"]?.array ?? []).compactMap { f in
+                f["path"]?.string.map { FileChange(path: $0, added: f["added"]?.int ?? 0, removed: f["removed"]?.int ?? 0,
+                                                   diff: f["diff"]?.array?.compactMap(\.string) ?? []) }
+            }
         case "pr_diff":
             guard let v, let pr = v["pr"]?.int else { return }
             diffs[m, default: [:]][pr] = Self.diffLines(v)
@@ -731,6 +762,7 @@ final class LiveSync {
                     let fuller = (r?.sessions ?? 0) >= (w?.sessions ?? 0) ? r : w
                     t.sessions = fuller?.sessions ?? 0
                     t.sessionStart = [w?.sessionStart, r?.sessionStart].compactMap { $0 }.max()
+                    t.runs = ((r?.runs.count ?? 0) >= (w?.runs.count ?? 0) ? r : w)?.runs ?? []
                     tasks.append(t)
                 }
             }
@@ -751,6 +783,7 @@ final class LiveSync {
         withAnimation(nil) {
             store.workspaces = workspaces
             store.tasks = tasks
+            LiveActivities.shared.sync(tasks, store: store, synced: Set(machines.map(\.id).filter { states[$0]?.syncedAt != nil }))
             store.prs = prs
             store.plans = plans
             store.startedPlans = started
@@ -759,14 +792,27 @@ final class LiveSync {
             if let u = store.liveUsage, let b = u.balance, store.apiKeys[store.leadModel.provider]?.isSet != false {
                 store.apiKeys[store.leadModel.provider] = APIKeyStatus(isSet: true, balance: b)
             }
-            store.machines = machines.map(Self.machineRow)
+            // The version saved at pairing goes stale after `oasis update`: the latest snapshot wins.
+            store.machines = machines.map { m in
+                var row = Self.machineRow(m)
+                if let v = states[m.id]?.machine["version"]?.string, !v.isEmpty { row.version = v }
+                return row
+            }
             store.liveLinks = links
             store.liveSynced = states.compactMapValues(\.syncedAt)
             if let first = machines.first {
                 store.link = links[first.id] ?? .reconnecting
                 if let t = states[first.id]?.syncedAt { store.lastSynced = t }
             }
-            if let s = machines.first.flatMap({ states[$0.id]?.settings }) { applySettings(s) }
+            if let first = machines.first, let st = states[first.id] {
+                applySettings(st.settings)
+                let started = st.machine["started_at"]?.string.flatMap(Wire.date)
+                if store.macStartedAt != started { store.macStartedAt = started }
+                let tailnet = st.machine["tailnet"]?.string
+                if store.macTailnet != tailnet { store.macTailnet = tailnet }
+                let version = st.machine["version"]?.string
+                if store.macVersion != version { store.macVersion = version }
+            }
         }
     }
 
@@ -828,6 +874,8 @@ final class LiveSync {
             let c = list.compactMap(LeadProvider.init(catalog:))
             if !c.isEmpty, c != store.leadCatalog { store.leadCatalog = c }
         }
+        let login = s["github_login"]?.string
+        if store.githubLogin != login { store.githubLogin = login }
         if let list = s["worker_clis"]?.array {
             var clis: [Provider: WorkerCli] = [:]
             for j in list {
@@ -837,16 +885,37 @@ final class LiveSync {
                                     plan: j["plan"]?.string, hint: j["hint"]?.string,
                                     models: (j["models"]?.array ?? []).compactMap { m in
                                         m["id"]?.string.map { WorkerModelInfo(id: $0, name: m["name"]?.string ?? $0) }
-                                    }, currentModel: j["current_model"]?.string)
+                                    }, currentModel: j["current_model"]?.string,
+                                    email: j["email"]?.string, configDir: j["config_dir"]?.string)
             }
             if clis != store.workerClis { store.workerClis = clis }
         }
+        if let caps = s["worker_capabilities"]?.object {
+            var map: [Provider: WorkerCaps] = [:]
+            for (k, v) in caps { if let p = Provider(wire: k) { map[p] = WorkerCaps(wire: v) } }
+            if map != store.workerCaps { store.workerCaps = map }
+        }
+        let la = s["lead_account"].flatMap { j -> LeadAccount? in
+            guard let p = j["provider"]?.string else { return nil }
+            return LeadAccount(provider: p, plan: j["plan"]?.string, email: j["email"]?.string)
+        }
+        if la != store.leadAccount { store.leadAccount = la }
+        let tools = (s["tools"]?.array ?? []).compactMap(MacTool.init(wire:))
+        if tools != store.macTools { store.macTools = tools }
+        let stats = s["stats"].flatMap { $0 == .null ? nil : WeekStats(wire: $0) }
+        if stats != store.weekStats { store.weekStats = stats }
         store.applyingRemote = true
         defer { store.applyingRemote = false }
+        let name = s["user_name"]?.string ?? ""
+        if store.userName != name { store.userName = name }
         if let p = Pushback(wire: s["pushback"]?.string), store.pushback != p { store.pushback = p }
         if let r = s["compact_prune_ratio"]?.double.map({ Int(($0 * 100).rounded()) }), store.compactPrune != r { store.compactPrune = r }
         if let r = s["compact_summary_ratio"]?.double.map({ Int(($0 * 100).rounded()) }), store.compactSummary != r { store.compactSummary = r }
         if let v = s["compact_keep_turns"]?.int, store.compactKeep != v { store.compactKeep = v }
+        if let v = s["compact_idle_min_tokens"]?.int, store.compactIdleMin != v { store.compactIdleMin = v }
+        if let v = CompactIdleMode(rawValue: s["compact_idle_mode"]?.string ?? ""), store.compactIdleMode != v { store.compactIdleMode = v }
+        let fb = s["lead_fallback_model"]?.string ?? ""
+        if store.leadFallbackModel != fb { store.leadFallbackModel = fb }
         let cm = s["compact_model"]?.string ?? "" // absent or null = the agent's own model
         if store.compactModel != cm { store.compactModel = cm }
         if let v = s["decisions_export"]?.bool, store.decisionsExport != v { store.decisionsExport = v }

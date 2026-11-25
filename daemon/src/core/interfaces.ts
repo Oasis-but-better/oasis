@@ -1,7 +1,7 @@
 // The seams between build streams. Streams implement or consume these and touch nothing else of each other.
 
 import type {
-  Command, CommandArgs, CommandName, EventBody, LogEvent, PlanLimit, SessionId, StateFrame, WorkerEvent,
+  Command, CommandArgs, CommandName, EventBody, LogEvent, PermissionMode, PlanLimit, SessionId, StateFrame, WorkerEvent,
   WorkerProvider,
 } from "../contract/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -41,6 +41,10 @@ export interface WorkerStartSpec {
   contextLimit?: number;
   /** The model flag value for this CLI. Absent = no flag. */
   model?: string;
+  /** What the worker may do without asking. Absent = `auto`. Runtimes without live approvals ignore it. */
+  permission?: PermissionMode;
+  /** Reasoning effort, for runtimes that take one. Absent = the CLI's default. */
+  effort?: string;
 }
 
 export interface WorkerAdapter {

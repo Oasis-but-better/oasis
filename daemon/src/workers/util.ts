@@ -56,7 +56,7 @@ export const BLOCKED_TEXT =
 
 /** An expired login, a bad key. */
 export const AUTH_TEXT =
-  /not logged in|please run \/login|\/login|invalid api key|invalid x-api-key|oauth token (has )?(expired|revoked)|authentication[_ ](failed|error)|401 unauthorized|please sign in|sign in again|log ?in again|session expired|unauthenticated/i;
+  /not logged in|please run \/login|\/login|invalid api key|invalid x-api-key|oauth token (has )?(expired|revoked)|authentication[_ ](failed|error)|401 unauthorized|please sign in|sign in again|log ?in again|session expired|unauthenticated|api key is missing|api key (is )?not configured/i;
 
 /** A plan or rate limit. */
 export const LIMIT_TEXT = /usage limit|rate[ _-]?limit|limit reached|quota (exceeded|exhausted)|too many requests|\b429\b|resource_exhausted/i;

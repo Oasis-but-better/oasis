@@ -665,7 +665,7 @@ struct ProviderPicker: View {
         Button { open = true } label: { ValueChevron(value: selection.title) }
             .buttonStyle(.plain)
             .sheet(isPresented: $open) {
-                ChoiceSheet(title: "Select worker", sections: [(nil, Provider.allCases.map { p in
+                ChoiceSheet(title: "Select worker", sections: [(nil, store.listedProviders.map { p in
                     let ready = store.isConnected(p)
                     let detail = [store.planLabel(p) ?? p.vendor, store.versionLabel(p)].compactMap { $0 }.joined(separator: " · ")
                     return Choice(id: p.rawValue, title: p.title, detail: detail,
@@ -720,7 +720,7 @@ struct OutageBanner: View {
     @Environment(AppStore.self) private var store
     var body: some View {
         if store.claudeSignedOut {
-            banner("lock", "Claude Code is signed out", "Run claude login on \(store.primaryMachineName).", T.warning)
+            banner("lock", "Claude Code is signed out", "Run claude login on \(store.primaryMachineLabel).", T.warning)
         }
     }
 

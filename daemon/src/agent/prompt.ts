@@ -43,8 +43,9 @@ export const PUSHBACK_RULES: Record<Pushback, string> = {
 /** The minimal workspace shape the prompt reads. Extra fields are ignored. */
 export type PromptWorkspace = Partial<Pick<Workspace, "name" | "folder" | "repos" | "memory" | "worker_provider">>;
 
-export function workspaceLayer(ws: PromptWorkspace | undefined, id: string): string {
+export function workspaceLayer(ws: PromptWorkspace | undefined, id: string, userName?: string): string {
   const lines = [`Workspace: ${ws?.name ?? id}`];
+  if (userName) lines.push(`The user's name: ${userName}. Address them by it when it fits; do not repeat it in every message.`);
   if (ws?.folder) lines.push(`Folder: ${ws.folder}`);
   lines.push(`Default worker provider: ${ws?.worker_provider ?? "not set"}`);
   lines.push("Repos:");
@@ -76,7 +77,7 @@ export function promptSnapshot(store: Store, clock: Clock, workspace: string, re
   if (have && !refresh) return have;
   const snap: PromptSnapshot = {
     workspace,
-    layer: workspaceLayer(store.get<Workspace>("workspaces", workspace), workspace),
+    layer: workspaceLayer(store.get<Workspace>("workspaces", workspace), workspace, store.get<{ user_name?: string }>("settings", "global")?.user_name),
     taken_at: clock.now().toISOString(),
   };
   store.upsert("settings", id, snap, workspace);

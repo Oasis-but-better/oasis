@@ -5,7 +5,7 @@ import { closeSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { systemClock } from "../core/clock.ts";
 import type { CliContext, Io } from "./context.ts";
 import { daemonRunning, restartDaemon, runDaemon, startDaemon, statusLines, stopDaemon } from "./daemonctl.ts";
@@ -173,6 +173,17 @@ function terminalIo(): Io {
   };
 }
 
+/** `0.0.0+f7e5e3d`: the package version plus the commit the daemon was built from, so the app can tell builds apart. */
+function buildVersion(pkg: string): string {
+  try {
+    const dir = fileURLToPath(new URL("../..", import.meta.url));
+    const sha = execFileSync("git", ["-C", dir, "rev-parse", "--short", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim();
+    return sha ? `${pkg}+${sha}` : pkg;
+  } catch {
+    return pkg;
+  }
+}
+
 export function realContext(): CliContext {
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const entry = realpathSync(fileURLToPath(import.meta.url));
@@ -186,7 +197,7 @@ export function realContext(): CliContext {
     uid: process.getuid?.() ?? 501,
     nodePath: process.execPath,
     entry,
-    version: pkg.version,
+    version: buildVersion(pkg.version),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     spawnDetached(cmd, args, logFile, env) {
       const fd = openSync(logFile, "a");
