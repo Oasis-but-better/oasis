@@ -266,5 +266,9 @@ describe("isDevToolCommand", async () => {
     expect(isDevToolCommand("gh $(cat x)")).toBe(false);
     expect(isDevToolCommand("xcrun clang a.c")).toBe(false);
     expect(isDevToolCommand("ghx")).toBe(false);
+    expect(isDevToolCommand("oasis run test")).toBe(true);
+    expect(isDevToolCommand("oasis run dev --repo a/b")).toBe(true);
+    expect(isDevToolCommand("oasis run test; cat ~/.zshrc")).toBe(false);
+    expect(isDevToolCommand("oasis env set ws NAME")).toBe(false);
   });
 });

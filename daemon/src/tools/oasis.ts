@@ -6,15 +6,19 @@ import type { AgentLogEvent, CommandName, MergeMethod, PullRequest, WorkerProvid
 import { decisionsFrom, decisionText, nextDecisionId } from "../agent/decisions.ts";
 import { DEFAULT_LIMIT, MAX_LIMIT, renderHits, searchHistory } from "../agent/history.ts";
 import type { Bus, CommandHandler, LeadTool, ToolContext, ToolResult } from "../core/index.ts";
+import { NAME_RE, parseManifest } from "../env/manifest.ts";
+import type { EnvService } from "../env/service.ts";
 import type { ServiceResult, WorkerService } from "./workerService.ts";
 import { validModel } from "../workers/model.ts";
-import { asObj, clip, fail, guarded, InputError, int, ok, reqInt, reqStr, str, strList, workspaceOf } from "./util.ts";
+import { asObj, clip, fail, guarded, InputError, int, ok, pickRepo, reqInt, reqStr, str, strList, workspaceOf } from "./util.ts";
 
 export interface OasisDeps {
   workers: WorkerService;
   /** Stream F's handlers (`createPrHandlers`, `createWorkspaceHandlers`). Looked up by `cmd`. */
   handlers: CommandHandler<CommandName, never>[];
   bus: Bus;
+  /** The workspace environment (manifest, vault status). Without it the `oasis.env_*` tools answer that it is not available. */
+  env?: EnvService;
 }
 
 const PROVIDERS: WorkerProvider[] = ["claude-code", "codex", "antigravity"];
@@ -174,6 +178,72 @@ export function createOasisTools(deps: OasisDeps): LeadTool[] {
         const reason = reqStr(o, "reason", 500);
         if (reason.includes("\n")) throw new InputError("reason must be one line");
         return ok("Proposed a memory note", "waiting for the user");
+      }),
+  };
+
+  const envPropose: LeadTool = {
+    name: "oasis.env_propose",
+    description:
+      "Propose `.oasis/env.yml` for one repo after reading it (.env.example, xcconfig, Package.swift, package.json, compose files, README). `manifest` is the YAML text: version 1, vars (name, kind secret|config, purpose, required, where, tier test|dev|production, default for config only), setup commands, profiles (run, needs, service, ready). Names only, never a value. The user approves or edits it; Oasis then starts a worker to commit the file. Pauses the turn.",
+    effect: "needsUser",
+    schema: {
+      type: "object",
+      properties: { id: { type: "string" }, repo: { type: "string" }, manifest: { type: "string", description: "The YAML text of .oasis/env.yml." } },
+      required: ["id", "repo", "manifest"],
+    },
+    run: (input, ctx) =>
+      guarded(async () => {
+        const o = asObj(input);
+        reqStr(o, "id", 100);
+        const repo = pickRepo(workspaceOf(ctx), reqStr(o, "repo", 200));
+        const parsed = parseManifest(reqStr(o, "manifest", 20_000));
+        if (!parsed.ok) throw new InputError(`manifest is not valid: ${parsed.error}`);
+        return ok(`Proposed an environment manifest for ${repo.id}`, "waiting for the user");
+      }),
+  };
+
+  const envRequest: LeadTool = {
+    name: "oasis.env_request",
+    description:
+      "Ask the user to fill environment values (by name) in the app's Environment page. Shows an \"Environment needed\" card and pauses the turn until they finish or dismiss it. Never ask for a value in chat.",
+    effect: "needsUser",
+    schema: {
+      type: "object",
+      properties: { id: { type: "string" }, names: { type: "array", items: { type: "string" } }, note: { type: "string" } },
+      required: ["id", "names", "note"],
+    },
+    run: (input, ctx) =>
+      guarded(async () => {
+        const o = asObj(input);
+        reqStr(o, "id", 100);
+        const names = strList(o, "names") as string[];
+        if (names.length === 0 || names.length > 30) throw new InputError("names must list 1 to 30 variables");
+        const bad = names.filter((n) => !NAME_RE.test(n));
+        if (bad.length) throw new InputError(`not a valid name (use [A-Z_][A-Z0-9_]*): ${bad.join(", ")}`);
+        const note = reqStr(o, "note", 500);
+        const e = ctx.store.appendEvent(ctx.session, { type: "env_requested", names: [...new Set(names)], note });
+        deps.bus.emit("event", e);
+        return ok(`Asked for ${names.join(", ")}`, "waiting for the user");
+      }),
+  };
+
+  const envStatus: LeadTool = {
+    name: "oasis.env_status",
+    description: "Read the workspace environment: each variable's status (set, missing, default), each profile's approval and last result. Never a value.",
+    effect: "readOnly",
+    schema: { type: "object", properties: {} },
+    run: (_i, ctx) =>
+      guarded(async () => {
+        if (!deps.env) return fail("the environment is not available on this daemon");
+        const s = deps.env.state(ctx.workspace);
+        const lines = [
+          ...s.vars.map((v) => `${v.name} (${v.kind}, ${v.repo}${v.required ? ", required" : ""}${v.tier === "dev" ? "" : `, ${v.tier}`}): ${v.status}${v.set_at ? ` since ${v.set_at.slice(0, 10)}` : ""}`),
+          ...s.profiles.map((p) => `profile ${p.repo}:${p.name}${p.service ? " (service)" : ""}: ${p.approved ? "approved" : "NOT approved"}${p.last ? `, last run ${p.last.ok ? "ok" : "failed"} at ${p.last.at}` : ""}`),
+          ...s.setup.map((x) => `setup ${x.repo}: ${x.approved ? "approved" : "NOT approved"}`),
+          ...(s.problems ?? []).map((p) => `problem in ${p.repo}: ${p.message}`),
+        ];
+        const text = lines.length ? lines.join("\n") : "No environment manifest yet. Propose one with oasis.env_propose.";
+        return ok(`${s.vars.length} variables, ${s.profiles.length} profiles`, text);
       }),
   };
 
@@ -429,7 +499,7 @@ export function createOasisTools(deps: OasisDeps): LeadTool[] {
   };
 
   return [
-    askUser, proposePlan, requestApproval, proposeMemory,
+    askUser, proposePlan, requestApproval, proposeMemory, envPropose, envRequest, envStatus,
     startWorker, messageWorker, stopWorker, handoff, runCheck,
     listTasks, readTask, readEvidence,
     mergePr, listPrs, setCheck,

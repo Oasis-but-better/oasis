@@ -4,7 +4,7 @@ import type { LogEvent } from "./events.ts";
 import type { Command } from "./commands.ts";
 import type { WorkerProvider } from "./common.ts";
 import type {
-  EntityName, LeadCatalogProvider, Machine, KeepAwakeState, ReadinessCheck, ToolStatus, WeekStats, WorkerCapabilities, WorkerCliStatus, Plan, PlanLimit, PullRequest, Settings, Task, UsageSummary, Workspace,
+  EntityName, EnvState, LeadCatalogProvider, Machine, KeepAwakeState, ReadinessCheck, ToolStatus, WeekStats, WorkerCapabilities, WorkerCliStatus, Plan, PlanLimit, PullRequest, Settings, Task, UsageSummary, Workspace,
 } from "./entities.ts";
 
 // ---- From the app ----
@@ -63,6 +63,8 @@ export interface SnapshotFrame {
   github_login?: string;
   /** Other online Macs on the same tailnet that run Oasis. Empty when Tailscale is off. */
   peers: TailnetPeerInfo[];
+  /** Environment state by workspace id. */
+  env?: Record<string, EnvState>;
 }
 
 export interface TailnetPeerInfo {
@@ -123,6 +125,13 @@ export interface ErrorFrame {
   message?: string;
 }
 
-export type ServerFrame = SnapshotFrame | EventFrame | StateFrame | AckFrame | DictationFrame | DeltaFrame | PairedFrame | ErrorFrame;
+/** Output of `env.run`, streamed before the ack. Values are already redacted to `[NAME]`. */
+export interface RunFrame {
+  type: "run";
+  id: string;
+  chunk: string;
+}
+
+export type ServerFrame = RunFrame | SnapshotFrame | EventFrame | StateFrame | AckFrame | DictationFrame | DeltaFrame | PairedFrame | ErrorFrame;
 
 export type Frame = ClientFrame | ServerFrame;

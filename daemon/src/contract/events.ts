@@ -167,6 +167,25 @@ export interface DecisionUpdatedEvent {
   source: Source;
 }
 
+/** The lead asked the user to fill environment values (`oasis.env_request`). Names only. */
+export interface EnvRequestedEvent {
+  type: "env_requested";
+  names: string[];
+  note: string;
+}
+
+/** A value went into the vault (`env.set`). Never the value. */
+export interface EnvValueSetEvent {
+  type: "env_value_set";
+  name: string;
+  by: "app" | "mac";
+}
+
+export interface EnvValueRemovedEvent {
+  type: "env_value_removed";
+  name: string;
+}
+
 /** Live state appended before each request (daemon/agent-loop.md). */
 export interface ContextEvent {
   type: "context";
@@ -209,6 +228,10 @@ export interface OasisToolInputs {
   };
   "oasis.request_approval": { id: string; task: number; command: string; reason?: string; tries?: number };
   "oasis.propose_memory": { id: string; note: string; reason: string };
+  /** Propose `.oasis/env.yml` for one repo. `manifest` is the YAML text, names only. */
+  "oasis.env_propose": { id: string; repo: string; manifest: string };
+  "oasis.env_request": { id: string; names: string[]; note: string };
+  "oasis.env_status": Record<string, never>;
   "oasis.start_worker": { task: number; title: string; repo: string; branch: string; provider: WorkerProvider; model?: string };
   "oasis.message_worker": { task: number; brief_add?: string; criteria_add?: string[] };
   "oasis.stop_worker": { task: number };
@@ -232,6 +255,9 @@ export const OASIS_TOOL_NAMES = [
   "oasis.propose_plan",
   "oasis.request_approval",
   "oasis.propose_memory",
+  "oasis.env_propose",
+  "oasis.env_request",
+  "oasis.env_status",
   "oasis.start_worker",
   "oasis.message_worker",
   "oasis.stop_worker",
@@ -262,6 +288,9 @@ export type AgentEvent =
   | CompactedEvent
   | DecisionEvent
   | DecisionUpdatedEvent
+  | EnvRequestedEvent
+  | EnvValueSetEvent
+  | EnvValueRemovedEvent
   | ContextEvent
   | WorkerReportEvent
   /** The lead's provider call failed after its retries; the turn stopped (daemon/agent-loop.md, "Failures"). */
@@ -460,6 +489,7 @@ export type EventBody = AgentEvent | WorkerEvent;
 export const AGENT_EVENT_TYPES = [
   "user_message", "turn_started", "turn_ended", "turn_paused", "thinking", "assistant_text",
   "tool_call", "tool_result", "user_answer", "user_action", "compacted", "decision", "decision_updated", "context", "worker_report", "error",
+  "env_requested", "env_value_set", "env_value_removed",
 ] as const satisfies readonly AgentEvent["type"][];
 
 export const WORKER_EVENT_TYPES = [

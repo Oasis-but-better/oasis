@@ -25,7 +25,7 @@ export interface View {
 export const PRUNE_MIN_BYTES = 400;
 
 /** Tools whose result is the user's answer or a record: never pruned. */
-const KEEP_RESULTS = new Set(["oasis.ask_user", "oasis.propose_plan", "oasis.request_approval", "oasis.propose_memory", "oasis.record_decision"]);
+const KEEP_RESULTS = new Set(["oasis.ask_user", "oasis.propose_plan", "oasis.request_approval", "oasis.propose_memory", "oasis.env_propose", "oasis.env_request", "oasis.record_decision"]);
 
 export const isPrunableResult = (tool: string, bytes: number): boolean => bytes >= PRUNE_MIN_BYTES && !KEEP_RESULTS.has(tool);
 

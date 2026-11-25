@@ -57,4 +57,20 @@ CREATE TABLE blobs (
 );
 `,
   },
+  {
+    id: 2,
+    name: "env_approvals",
+    // A user's approval of one command text (by hash) of a repo's environment manifest: a profile or the setup script.
+    sql: `
+CREATE TABLE env_approvals (
+  workspace   TEXT NOT NULL,
+  repo        TEXT NOT NULL,
+  kind        TEXT NOT NULL,
+  name        TEXT NOT NULL,
+  hash        TEXT NOT NULL,
+  approved_at TEXT NOT NULL,
+  PRIMARY KEY (workspace, repo, kind, name, hash)
+) WITHOUT ROWID;
+`,
+  },
 ];

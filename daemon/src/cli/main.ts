@@ -11,6 +11,7 @@ import type { CliContext, Io } from "./context.ts";
 import { daemonRunning, restartDaemon, runDaemon, startDaemon, statusLines, stopDaemon } from "./daemonctl.ts";
 import { autostartOff, autostartOn } from "./launchd.ts";
 import { runLogs } from "./logs.ts";
+import { runEnv, runProfile } from "./env.ts";
 import { isSetUp, runOnboarding } from "./onboarding.ts";
 import { pairCode, pairList, pairRevoke } from "./pair.ts";
 import { resolvePaths } from "./paths.ts";
@@ -28,6 +29,8 @@ export const HELP = `oasis: the Oasis daemon
   oasis pair [--list] [--revoke <id>]   pairing code, paired devices
   oasis update [--ref <git-ref>] [--no-fetch]   build the new version into the idle slot, swap, restart
   oasis autostart on|off     launchd agent: start at login, restart after a crash
+  oasis env list|set|remove|approve <workspace> ...   workspace environment values and approvals
+  oasis run <profile> [--repo <repo>] [--stop] [--setup]   run an approved profile with its values
   oasis usage | browser      not built yet
 `;
 
@@ -36,7 +39,7 @@ interface Args {
   flags: Map<string, string | true>;
 }
 
-const VALUE_FLAGS = new Set(["--session", "--revoke", "--ref", "-n"]);
+const VALUE_FLAGS = new Set(["--session", "--revoke", "--ref", "-n", "--repo", "--workspace"]);
 
 export function parseArgs(argv: readonly string[]): Args {
   const positional: string[] = [];
@@ -131,6 +134,10 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
       if (sub === "off") return report(await autostartOff(ctx));
       io.say("usage: oasis autostart on|off");
       return 1;
+    case "env":
+      return runEnv(ctx, args.positional.slice(1), args);
+    case "run":
+      return runProfile(ctx, args.positional.slice(1), args);
     case "usage":
     case "browser":
       io.say(`oasis ${cmd}: not built yet`);
@@ -157,6 +164,7 @@ function terminalIo(): Io {
   const ask = (q: string) => new Promise<string>((res) => line().question(q, res));
   return {
     say: (text = "") => console.log(text),
+    write: (text) => void process.stdout.write(text),
     ask,
     async askSecret(q) {
       const answer = new Promise<string>((res) => line().question(q, res));
@@ -206,6 +214,23 @@ export function realContext(): CliContext {
       closeSync(fd);
       return child.pid ?? 0;
     },
+  };
+  ctx.link = async (taskToken) => {
+    const { DaemonClient } = await import("../tui/client.ts");
+    const { connectLocal, daemonUrl } = await import("../tui/localPair.ts");
+    if (taskToken) {
+      const port = Number(ctx.env.OASIS_PORT) || undefined;
+      const url = port ? `ws://127.0.0.1:${port}` : daemonUrl(ctx);
+      const c = new DaemonClient({ url, token: taskToken, appVersion: ctx.version, noSnapshot: true });
+      await c.connect();
+      return c;
+    }
+    return connectLocal(ctx);
+  };
+  ctx.readStdin = async () => {
+    const chunks: Buffer[] = [];
+    for await (const c of process.stdin) chunks.push(c as Buffer);
+    return Buffer.concat(chunks).toString("utf8");
   };
   // Ink and React load only when the terminal UI opens.
   if (interactive) ctx.tui = async (screen) => (await import("../tui/run.tsx")).runTui(ctx, screen);

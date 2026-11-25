@@ -66,6 +66,14 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/cli/tailnetStep.ts` | Setup step: Tailscale installed and running, this Mac's tailnet name (CLI and TUI setup) |
 | `src/cli/launchd.ts` | LaunchAgent plist writer, `autostartOn` / `autostartOff` |
 | `src/cli/slots.ts`, `update.ts` | Two-slot layout (`app/slots/a|b`, `current` symlink, `state.json`); `oasis update` stage, verify, swap, rollback |
+| `src/cli/env.ts`, `env.test.ts` | `oasis env list|set|remove|approve` (value from a hidden prompt or stdin, never argv) and `oasis run <profile>` (task token from `OASIS_TASK_TOKEN`, streamed output); fake-link tests |
+| `src/env/manifest.ts` | Parse and validate `.oasis/env.yml` (`yaml`), hashes bound to command text, union across repos |
+| `src/env/redact.ts`, `guard.ts` | `valueForms`/`makeRedactor` (`[NAME]` for raw, base64, base64url, URL, hex); paste guard `looksLikeSecret`, `looksProduction` |
+| `src/env/service.ts`, `handlers.ts` | `EnvService` (state, vault status, approvals in `env_approvals`) and the `env.list/set/remove/approve/check` handlers; `env.set` never logs the value |
+| `src/env/tokens.ts`, `run.ts`, `host.ts` | Per-task tokens; `ProfileRunner` (profiles, setup, services, `.oasis/.env.local`); `env.run` host for the server |
+| `src/env/env.test.ts`, `env.e2e.test.ts` | Manifest, hashes, redaction, guard, tokens; end to end over a socket with a fake process |
+| `src/core/refusal.ts` | `CommandRefused`: a failed command that returns a structured result (`looks_like_secret`, `needs_confirm`) |
+| `src/daemon/vault.ts` | `Vault` interface and the in-memory vault; the encrypted vault replaces it |
 | `src/cli/logs.ts`, `pair.ts` | `oasis logs` JSONL from the events table; `oasis pair` code, `--list`, `--revoke` |
 | `src/cli/cli.test.ts` | CLI tests with a fake Runner and temp dirs only |
 | `src/tui/run.tsx`, `App.tsx` | Ink TUI entry (`oasis` with no args, `oasis setup`): `runTui`, App shell, Home menu, workspace picker |

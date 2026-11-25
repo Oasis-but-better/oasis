@@ -141,3 +141,11 @@ interrupted        source (task.interrupt ended the turn)
 - **The adapter owns the version risk.** When a CLI changes its output format, only that vendor's adapter changes. Golden-file tests against recorded vendor logs catch the break.
 
 All three vendors have a headless JSON stream: Claude Code `-p --output-format stream-json`, Codex `exec --json`, and Antigravity `agy -p --output-format stream-json`. The flags, events and gaps checked on 2026-11-21 are in [../daemon/README.md](../daemon/README.md), decision 6.
+
+## Environment events
+
+```
+env_requested      names, note (agent session: the lead asked the user to fill these values; the app shows an "Environment needed" card)
+env_value_set      name, by (app | mac)  (a value was stored; never the value)
+env_value_removed  name
+```

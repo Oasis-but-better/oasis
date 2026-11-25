@@ -19,11 +19,13 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
 import type { RawData } from "ws";
 import type {
-  AckFrame, ClientFrame, CommandName, HelloFrame, KeepAwakeState, ReadinessCheck, LeadCatalogProvider, ServerFrame, ToolStatus, WeekStats, WorkerCapabilities, WorkerCliStatus, WorkerProvider, StateFrame, TypedCommandFrame, UsageSummary,
+  AckFrame, ClientFrame, CommandArgs, CommandName, EnvState, HelloFrame, KeepAwakeState, ReadinessCheck, LeadCatalogProvider, ServerFrame, ToolStatus, WeekStats, WorkerCapabilities, WorkerCliStatus, WorkerProvider, StateFrame, TypedCommandFrame, UsageSummary,
 } from "../contract/index.ts";
 import { parseClientFrame } from "../contract/index.ts";
 import { MAX_ATTACHMENT_BYTES } from "../agent/attachments.ts";
 import { systemClock } from "../core/clock.ts";
+import { CommandRefused } from "../core/refusal.ts";
+import type { TaskScope } from "../env/tokens.ts";
 import type { Bus, Clock, CommandContext, CommandHandler } from "../core/interfaces.ts";
 import type { Store } from "../store/index.ts";
 import { consumePairCode, hashToken, issueToken, revokeDevice } from "./pairing.ts";
@@ -97,6 +99,12 @@ export interface ServerOptions {
   keepAwake?: () => KeepAwakeState | undefined;
   /** The GitHub login of `gh`, for the snapshot. */
   githubLogin?: () => string | undefined;
+  /** Environment state by workspace id, for the snapshot. */
+  env?: () => Record<string, EnvState>;
+  /** Resolves a per-task token (`OASIS_TASK_TOKEN`) to its scope. A task connection may only run `env.run`. */
+  taskAuth?: (token: string) => TaskScope | undefined;
+  /** Runs `env.run`: output goes through `emit`, the result is the ack's `result`. `scope` is null for a user on a device token. */
+  runHost?: (scope: TaskScope | null, args: CommandArgs<"env.run">, emit: (chunk: string) => void, signal: AbortSignal) => Promise<Record<string, unknown>>;
   /** Handles `dictation.start` / `dictation.stop` and the binary frames between them. */
   dictation?: DictationHost;
   /** Tailscale identity. Without it there is no tailnet listener and the snapshot has no peers. */
@@ -144,6 +152,10 @@ interface Conn {
   /** Set on a connection that came in on the tailnet listener. */
   tailnet: TailnetWho | null;
   badCodes: number;
+  /** Set when the connection logged in with a task token: it can run profiles and nothing else. */
+  task: { token: string; scope: TaskScope } | null;
+  /** The running `env.run` of this connection; closing the socket aborts it. */
+  runs: Set<AbortController>;
   upload: Upload | null;
   dictation: { id: string; handle: DictationHandle } | null;
 }
@@ -189,7 +201,7 @@ export function createServer(opts: ServerOptions): OasisServer {
     const machine = self?.shortName
       ? { ...base, host: self.shortName, ...(self.hostName ? { name: self.hostName } : {}), ...(tailnetDomain ? { tailnet: tailnetDomain } : {}) }
       : base;
-    return buildSnapshot(store, machine, opts.usage, opts.leadCatalog, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.stats, opts.workerCaps, opts.readiness, opts.keepAwake);
+    return buildSnapshot(store, machine, opts.usage, opts.leadCatalog, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.stats, opts.workerCaps, opts.readiness, opts.keepAwake, opts.env);
   };
 
   // ---- hello: snapshot, replay, then live (all synchronous, so no event slips between) ----
@@ -199,7 +211,14 @@ export function createServer(opts: ServerOptions): OasisServer {
       if (!c.tailnet) return fail(c, "unpaired", undefined, true);
     } else {
       const hash = hashToken(f.token);
-      if (!store.isTokenValid(hash)) return fail(c, "unpaired", undefined, true);
+      if (!store.isTokenValid(hash)) {
+        // Not a device token: a task token logs in without a snapshot, replay or broadcasts.
+        const scope = opts.taskAuth?.(f.token);
+        if (!scope) return fail(c, "unpaired", undefined, true);
+        c.task = { token: f.token, scope };
+        c.authed = true;
+        return;
+      }
       c.tokenHash = hash;
     }
     c.authed = true;
@@ -230,7 +249,22 @@ export function createServer(opts: ServerOptions): OasisServer {
       const plain = result !== null && typeof result === "object" && !Array.isArray(result);
       return { type: "ack", id: f.id, ok: true, ...(plain ? { result: result as Record<string, unknown> } : {}) };
     } catch (e) {
-      return { type: "ack", id: f.id, ok: false, error: e instanceof Error ? e.message : String(e) };
+      return { type: "ack", id: f.id, ok: false, error: e instanceof Error ? e.message : String(e), ...(e instanceof CommandRefused ? { result: e.result } : {}) };
+    }
+  }
+
+  /** `env.run`: stream `run` frames, then the ack. A task token runs in its own scope; a device token names a folder. */
+  async function onRun(c: Conn, f: Extract<TypedCommandFrame, { cmd: "env.run" }>) {
+    if (!opts.runHost) return send(c, { type: "ack", id: f.id, ok: false, error: "profiles are not available" });
+    const ctl = new AbortController();
+    c.runs.add(ctl);
+    try {
+      const result = await opts.runHost(c.task?.scope ?? null, f.args, (chunk) => send(c, { type: "run", id: f.id, chunk }), ctl.signal);
+      send(c, { type: "ack", id: f.id, ok: true, result });
+    } catch (e) {
+      send(c, { type: "ack", id: f.id, ok: false, error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      c.runs.delete(ctl);
     }
   }
 
@@ -384,7 +418,9 @@ export function createServer(opts: ServerOptions): OasisServer {
     const f: ClientFrame = parsed.value;
     if (f.type === "pair") return onPair(c, f.code, f.device);
     if (f.type === "hello") return onHello(c, f);
-    if (!c.authed || (c.tokenHash && !store.isTokenValid(c.tokenHash))) return fail(c, "unpaired", undefined, true);
+    if (!c.authed || (c.tokenHash && !store.isTokenValid(c.tokenHash)) || (c.task && !opts.taskAuth?.(c.task.token))) return fail(c, "unpaired", undefined, true);
+    if (c.task && f.cmd !== "env.run") return send(c, { type: "ack", id: f.id, ok: false, error: `a task token cannot run ${f.cmd}` });
+    if (f.cmd === "env.run") return void onRun(c, f as Extract<TypedCommandFrame, { cmd: "env.run" }>);
     if ((READ_COMMANDS as readonly string[]).includes(f.cmd)) return void onRead(c, f);
     if (f.cmd === "device.revoke") return onRevoke(c, f);
     if (f.cmd === "dictation.start") return void onDictationStart(c, f as Extract<TypedCommandFrame, { cmd: "dictation.start" }>);
@@ -394,7 +430,7 @@ export function createServer(opts: ServerOptions): OasisServer {
   }
 
   function onConnection(ws: WebSocket, tailnet: TailnetWho | null = null) {
-    const c: Conn = { ws, tokenHash: null, authed: false, tailnet, badCodes: 0, upload: null, dictation: null };
+    const c: Conn = { ws, tokenHash: null, authed: false, tailnet, badCodes: 0, task: null, runs: new Set(), upload: null, dictation: null };
     conns.add(c);
     ws.on("message", (data: RawData, isBinary: boolean) => {
       const buf = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as Buffer);
@@ -403,6 +439,7 @@ export function createServer(opts: ServerOptions): OasisServer {
     });
     ws.on("close", () => {
       conns.delete(c);
+      for (const r of c.runs) r.abort();
       if (c.upload) abortUpload(c.upload);
       c.upload = null;
       c.dictation = null; // a dropped recording is discarded: nobody is left to get its `final` frame
@@ -494,13 +531,13 @@ export function createServer(opts: ServerOptions): OasisServer {
           loopPort = (s.address() as AddressInfo).port;
           unsubs = [
             bus.on("event", (event) => {
-              for (const c of conns) if (c.authed) send(c, { type: "event", event });
+              for (const c of conns) if (c.authed && !c.task) send(c, { type: "event", event });
             }),
             bus.on("state", (st) => {
-              for (const c of conns) if (c.authed) send(c, { type: "state", ...st });
+              for (const c of conns) if (c.authed && !c.task) send(c, { type: "state", ...st });
             }),
             bus.on("delta", (d) => {
-              for (const c of conns) if (c.authed) send(c, { type: "delta", session: d.session, turn: d.turn, text: d.text });
+              for (const c of conns) if (c.authed && !c.task) send(c, { type: "delta", session: d.session, turn: d.turn, text: d.text });
             }),
           ];
           const done = () => resolve({ host: "127.0.0.1", port: loopPort });
