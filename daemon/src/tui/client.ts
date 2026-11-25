@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import type {
-  AckFrame, ClientFrame, CommandArgs, CommandName, LogEvent, Machine, Plan, PlanLimit, PullRequest, ServerFrame, Settings, Task,
+  AckFrame, ClientFrame, CommandArgs, CommandName, KeepAwakeState, LogEvent, Machine, ReadinessCheck, Plan, PlanLimit, PullRequest, ServerFrame, Settings, Task,
   UsageSummary, Workspace,
 } from "../contract/index.ts";
 
@@ -29,6 +29,9 @@ export interface ClientState {
   /** Every version, keyed `<id>:<version>`. */
   plans: Record<string, Plan>;
   planLimits: PlanLimit[];
+  /** Readiness checks (sleep, autorestart, Tailscale, Keychain, autostart). */
+  readiness: ReadinessCheck[];
+  keepAwake?: KeepAwakeState;
   /** Log lines per session id, in `seq` order. */
   events: Record<string, LogEvent[]>;
   /** The reply being streamed, per session. Not stored by the daemon; dropped when the reply is final. */
@@ -38,7 +41,7 @@ export interface ClientState {
 }
 
 export function emptyState(): ClientState {
-  return { rev: 0, settings: {}, workspaces: [], tasks: [], prs: [], plans: {}, planLimits: [], events: {}, deltas: {}, transcripts: {} };
+  return { rev: 0, settings: {}, workspaces: [], tasks: [], prs: [], plans: {}, planLimits: [], readiness: [], events: {}, deltas: {}, transcripts: {} };
 }
 
 function upsert<T>(list: T[], id: (x: T) => string, key: string, value: T | null): T[] {
@@ -58,6 +61,8 @@ export function applyFrame(s: ClientState, f: ServerFrame): boolean {
       s.planLimits = f.plan_limits;
       s.usage = f.usage;
       s.settings = f.settings;
+      s.readiness = f.readiness ?? [];
+      s.keepAwake = f.keep_awake;
       break;
     case "event": {
       const list = (s.events[f.event.session] ??= []);
@@ -88,6 +93,8 @@ export function applyFrame(s: ClientState, f: ServerFrame): boolean {
           break;
         }
         case "setting": if (f.value !== null && typeof f.value === "object") s.settings = f.value as Partial<Settings>; break;
+        case "readiness": s.readiness = (f.value as { checks: ReadinessCheck[] } | null)?.checks ?? []; break;
+        case "keep_awake": s.keepAwake = (f.value as KeepAwakeState | null) ?? undefined; break;
         case "transcript": s.transcripts[f.id] = (f.value as { events: unknown[] }).events; break;
         default: return false;
       }

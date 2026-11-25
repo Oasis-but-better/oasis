@@ -319,6 +319,8 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
       if (args.worker_provider !== undefined) next.worker_provider = args.worker_provider;
       if (args.auto_rebase !== undefined) next.auto_rebase = args.auto_rebase;
       if (args.lead_can_merge !== undefined) next.lead_can_merge = args.lead_can_merge;
+      if (args.keep_awake !== undefined) next.keep_awake = args.keep_awake;
+      if (args.keep_awake_on_battery !== undefined) next.keep_awake_on_battery = args.keep_awake_on_battery;
       if (args.delete_branch !== undefined) next.delete_branch = args.delete_branch;
       if (args.push_enabled !== undefined) {
         next.push_enabled = args.push_enabled;

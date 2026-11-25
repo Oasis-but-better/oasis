@@ -4,7 +4,7 @@ import type { LogEvent } from "./events.ts";
 import type { Command } from "./commands.ts";
 import type { WorkerProvider } from "./common.ts";
 import type {
-  EntityName, LeadAccount, LeadCatalogProvider, Machine, ToolStatus, WeekStats, WorkerCapabilities, WorkerCliStatus, Plan, PlanLimit, PullRequest, Settings, Task, UsageSummary, Workspace,
+  EntityName, LeadAccount, LeadCatalogProvider, Machine, KeepAwakeState, ReadinessCheck, ToolStatus, WeekStats, WorkerCapabilities, WorkerCliStatus, Plan, PlanLimit, PullRequest, Settings, Task, UsageSummary, Workspace,
 } from "./entities.ts";
 
 // ---- From the app ----
@@ -57,6 +57,10 @@ export interface SnapshotFrame {
   tools?: ToolStatus[];
   /** The last 7 days from the session log, for Profile. */
   stats?: WeekStats;
+  /** Readiness checks for a Mac that runs 24/7 (sleep, autorestart, Tailscale, Keychain, autostart). */
+  readiness?: ReadinessCheck[];
+  /** Whether the daemon holds its keep-awake assertion, and why. */
+  keep_awake?: KeepAwakeState;
   /** The GitHub user `gh` is signed in as on this Mac. Absent when gh is missing or signed out. */
   github_login?: string;
   /** Other online Macs on the same tailnet that run Oasis. Empty when Tailscale is off. */

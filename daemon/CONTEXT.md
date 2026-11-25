@@ -109,5 +109,7 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/daemon/profile.test.ts` | Tests for tools, week stats, usage cache split, prompt name |
 | `src/daemon/claudeProfile.ts`, `githubLogin.ts` | Lead's Claude plan and email from the OAuth profile endpoint (1 h cache); `gh api user` login for the snapshot (1 h cache) |
 | `src/daemon/keys.ts`, `provider.ts`, `usage.ts` | `KeySource` (Keychain, in-memory for tests); lead model per provider (pi-ai catalog); snapshot `usage` from usage rows |
+| `src/daemon/keepAwake.ts`, `keepAwake.test.ts` | `KeepAwake`: holds `caffeinate -i -w <pid>` per `keep_awake` / `keep_awake_on_battery` (`pmset -g batt` every 60 s, 2 min grace after work); injected spawner, runner and clock |
+| `src/daemon/readiness.ts`, `readiness.test.ts` | `runReadiness`: sleep, autorestart, Tailscale, Keychain credential, autostart checks with hints; `powerWarnings` for `oasis setup` |
 | `src/daemon/credentials.ts`, `credentials.test.ts` | pi-ai `CredentialStore` over the Keychain: raw key as api_key, OAuth JSON chunked under `<provider>.oauth.<i>` with an `oasis-oauth:<n>` marker; `apiKeyOnly` hides the marker from `getApiKey` |
 | `src/daemon/daemon.test.ts` | End to end over a real socket: pair, hello, workspace, chat deltas, plan, fake worker |

@@ -3,7 +3,7 @@
 
 import { join } from "node:path";
 import { BalancePoller, LeadAgent, type RetryOptions } from "../agent/index.ts";
-import type { LeadAccount, LeadCatalogProvider, ToolStatus, WorkerCliStatus, LogEvent, Plan, Settings, UsageSummary, WorkerProvider, Workspace } from "../contract/index.ts";
+import type { KeepAwakeState, LeadAccount, LeadCatalogProvider, ReadinessCheck, Task, ToolStatus, WorkerCliStatus, LogEvent, Plan, Settings, UsageSummary, WorkerProvider, Workspace } from "../contract/index.ts";
 import { createBus } from "../core/bus.ts";
 import { systemClock } from "../core/clock.ts";
 import type { Bus, BusTopics, Clock, LeadTool } from "../core/index.ts";
@@ -34,6 +34,10 @@ import { buildLeadCatalog } from "./catalog.ts";
 import { probeWorkerClis } from "./workerStatus.ts";
 import { probeTools } from "./toolStatus.ts";
 import { weekStats } from "./stats.ts";
+import { KeepAwake, realSpawner, type AwakeSpawner } from "./keepAwake.ts";
+import { runReadiness } from "./readiness.ts";
+import { existsSync } from "node:fs";
+import { resolvePaths } from "../cli/paths.ts";
 import type { Runner as CliRunner } from "../cli/runner.ts";
 import { usageSummary } from "./usage.ts";
 import { LIMITS_EVERY_MS, Refresher, createRefreshHandler, startEvery } from "./refresh.ts";
@@ -75,6 +79,10 @@ export interface DaemonOptions {
   idleTimer?: boolean;
   /** The user's home, for `~/` in `worker_homes`. Default the OS home. */
   userHome?: string;
+  /** Keep-awake: how `caffeinate` is spawned. Without it (and without `cliRunner`) the daemon holds no assertion. */
+  awakeSpawner?: AwakeSpawner;
+  /** The LaunchAgent plist the readiness check looks for. Default: the real path under `userHome`. */
+  plistPath?: string;
 }
 
 export interface Daemon {
@@ -313,6 +321,11 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         await checkLeadAccount();
       },
       stats: async () => bus.emit("state", { entity: "stats", id: "week", value: weekStats(store, clock) }),
+      readiness: async () => {
+        await awake?.pollBattery(true);
+        awake?.evaluate();
+        await checkReadiness();
+      },
       repos: async () => repos.clear(),
       ...(opts.gh ? {} : { prs: () => syncPrs({ store, bus, gh }) }),
       ...(balance ? { balance: () => balance.poll() } : {}),
@@ -373,6 +386,62 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       },
     };
 
+    // ---- Keep awake and readiness (a Mac that runs 24/7) ----
+    const openTurns = new Set<string>();
+    stops.push(bus.on("event", (e: LogEvent) => {
+      if (!e.session.startsWith("agent:")) return;
+      if (e.type === "turn_started" || e.type === "tool_result") openTurns.add(e.session);
+      else if (e.type === "turn_ended" || e.type === "turn_paused") openTurns.delete(e.session);
+    }));
+    const working = (): boolean =>
+      openTurns.size > 0 || store.list<Task>("tasks").some((t) => t.status.kind === "running" || t.status.kind === "retrying" || t.status.kind === "queued");
+    let awake: KeepAwake | undefined;
+    let readiness: ReadinessCheck[] = [];
+    let readinessBusy = false;
+    const checkReadiness = async (): Promise<void> => {
+      if (!opts.cliRunner || readinessBusy) return;
+      readinessBusy = true;
+      try {
+        const next = await runReadiness({
+          runner: opts.cliRunner,
+          awakeHeld: () => awake?.state.held ?? false,
+          leadCredential: async () => {
+            const provider = settingsNow()?.agent_provider ?? "deepseek";
+            return { provider, present: Boolean(await opts.keys.get(provider)) };
+          },
+          autostart: () => existsSync(opts.plistPath ?? resolvePaths({ ...process.env, ...(opts.userHome ? { OASIS_USER_HOME: opts.userHome } : {}) }).plist),
+        });
+        if (JSON.stringify(next) !== JSON.stringify(readiness)) {
+          readiness = next;
+          bus.emit("state", { entity: "readiness", id: "global", value: { checks: next } });
+        }
+      } finally {
+        readinessBusy = false;
+      }
+    };
+    if (opts.cliRunner || opts.awakeSpawner) {
+      awake = new KeepAwake({
+        spawner: opts.awakeSpawner ?? realSpawner, runner: opts.cliRunner ?? { run: async () => ({ code: 1, stdout: "", stderr: "" }) }, clock, pid: process.pid,
+        mode: () => settingsNow()?.keep_awake ?? "while_working",
+        onBattery: () => settingsNow()?.keep_awake_on_battery === true,
+        working,
+        onChange: (v: KeepAwakeState) => {
+          bus.emit("state", { entity: "keep_awake", id: "global", value: v });
+          void checkReadiness().catch(() => undefined); // the sleep check depends on the assertion
+        },
+      });
+      stops.push(awake.start());
+      closers.push(async () => awake?.stop());
+      // A setting change or new work applies at once, not at the next 15 s tick.
+      stops.push(bus.on("state", (f) => {
+        if (f.entity === "setting" || f.entity === "task") awake?.evaluate();
+      }));
+      stops.push(bus.on("event", (e: LogEvent) => {
+        if (e.session.startsWith("agent:")) awake?.evaluate();
+      }));
+    }
+    void checkReadiness().catch(() => undefined);
+
     // ---- Server ----
     const usage = (): UsageSummary => usageSummary(store, clock);
     await refreshCatalog();
@@ -388,7 +457,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     const server = createServer({
       store, bus, clock, machine: opts.machine, port: opts.port ?? 7878,
       tailnet: opts.tailnet ?? (opts.cliRunner ? createTailnet({ runner: opts.cliRunner, port: opts.port || 7878 }) : undefined),
-      handlers: all, reader: createReader({ store, gh, repos, runDiff: (t, r) => manager.runDiff(t, r) }), usage, dictation, leadCatalog: () => catalog, workerClis: () => workerClis, workerCaps: () => workerCapabilities(adapters), leadAccount: () => leadAccount, tools: () => tools, stats: () => weekStats(store, clock),
+      handlers: all, reader: createReader({ store, gh, repos, runDiff: (t, r) => manager.runDiff(t, r) }), usage, dictation, leadCatalog: () => catalog, workerClis: () => workerClis, workerCaps: () => workerCapabilities(adapters), readiness: () => readiness, keepAwake: () => awake?.state, leadAccount: () => leadAccount, tools: () => tools, stats: () => weekStats(store, clock),
       ...(opts.cliRunner ? { githubLogin: createGithubLogin(opts.cliRunner, clock).get } : {}),
     });
 

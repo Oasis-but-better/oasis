@@ -292,6 +292,8 @@ final class LiveSync {
             s.settings["lead_account"] = j["lead_account"] ?? .null
             if let t = j["tools"] { s.settings["tools"] = t }
             s.settings["stats"] = j["stats"] ?? .null
+            s.settings["readiness"] = j["readiness"] ?? .null
+            s.settings["keep_awake_state"] = j["keep_awake"] ?? .null
             s.settings["github_login"] = j["github_login"] ?? .null
             s.syncedAt = .now
             states[m] = s
@@ -377,6 +379,10 @@ final class LiveSync {
             s.settings["tools"] = .array(list)
         case "stats":
             s.settings["stats"] = v ?? .null
+        case "readiness":
+            s.settings["readiness"] = v?["checks"] ?? .null
+        case "keep_awake":
+            s.settings["keep_awake_state"] = v ?? .null
         case "run_diff":
             guard let v else { return }
             store.runDiffFailed.remove(id)
@@ -902,6 +908,10 @@ final class LiveSync {
         if la != store.leadAccount { store.leadAccount = la }
         let tools = (s["tools"]?.array ?? []).compactMap(MacTool.init(wire:))
         if tools != store.macTools { store.macTools = tools }
+        let checks = (s["readiness"]?.array ?? []).compactMap(ReadinessCheck.init(wire:))
+        if checks != store.readiness { store.readiness = checks }
+        let awakeState = s["keep_awake_state"].flatMap { $0 == .null ? nil : KeepAwakeState(wire: $0) }
+        if awakeState != store.keepAwakeState { store.keepAwakeState = awakeState }
         let stats = s["stats"].flatMap { $0 == .null ? nil : WeekStats(wire: $0) }
         if stats != store.weekStats { store.weekStats = stats }
         store.applyingRemote = true
@@ -923,6 +933,10 @@ final class LiveSync {
         let del = s["delete_branch"]?.bool ?? true // absent = on
         if store.deleteBranch != del { store.deleteBranch = del }
         if let v = s["max_workers"]?.int, store.maxWorkers != v { store.maxWorkers = v }
+        let awake = KeepAwakeMode(rawValue: s["keep_awake"]?.string ?? "") ?? .whileWorking
+        if store.keepAwake != awake { store.keepAwake = awake }
+        let onBattery = s["keep_awake_on_battery"]?.bool ?? false
+        if store.keepAwakeOnBattery != onBattery { store.keepAwakeOnBattery = onBattery }
         if let m = MergeMethod(wire: s["merge_method"]?.string), store.mergeMethod != m { store.mergeMethod = m }
         if let m = LeadModel(provider: s["agent_provider"]?.string, model: s["agent_model"]?.string), store.leadModel != m { store.leadModel = m }
         let limit = s["context_limit"]?.int

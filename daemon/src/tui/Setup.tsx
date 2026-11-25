@@ -8,7 +8,8 @@ import { daemonRunning, stopDaemon } from "../cli/daemonctl.ts";
 import { autostartOn } from "../cli/launchd.ts";
 import { tailnetStep, type TailnetStepResult } from "../cli/tailnetStep.ts";
 import { formatCheck } from "../cli/onboarding.ts";
-import type { CommandArgs, WorkerProvider } from "../contract/index.ts";
+import type { CommandArgs, ReadinessCheck, WorkerProvider } from "../contract/index.ts";
+import { powerWarnings } from "../daemon/readiness.ts";
 import { LeadSetup } from "./LeadSetup.tsx";
 import { saveKey } from "./leadChoice.ts";
 import { useDaemon, useServices } from "./services.ts";
@@ -169,6 +170,10 @@ function Finish({ onDone, onBack }: { onDone: () => void; onBack: () => void }) 
   const [tail, setTail] = useState<TailnetStepResult>();
   const [run, setRun] = useState(0);
   const [auto, setAuto] = useState<string>();
+  const [power, setPower] = useState<ReadinessCheck[]>([]);
+  useEffect(() => {
+    void powerWarnings(ctx.runner).then(setPower);
+  }, [ctx]);
   useEffect(() => {
     setTail(undefined);
     void tailnetStep(ctx.runner).then(setTail);
@@ -180,6 +185,12 @@ function Finish({ onDone, onBack }: { onDone: () => void; onBack: () => void }) 
   return (
     <Box flexDirection="column">
       {!tail ? <Text dimColor>checking Tailscale…</Text> : tail.lines.map((l, i) => <Text key={i} color={tail.ok ? undefined : "yellow"}>{l}</Text>)}
+      {power.length > 0 ? (
+        <Box marginTop={1} flexDirection="column">
+          <Text>Power settings for a Mac that runs 24/7:</Text>
+          {power.map((c) => <Text key={c.id} color="yellow">{c.title}: {c.detail}{c.hint ? `. Run: ${c.hint}` : ""}</Text>)}
+        </Box>
+      ) : null}
       <Box marginTop={1} flexDirection="column">
         <Pick
           items={[...(tail && !tail.ok ? ["Check again"] : []), "Start Oasis at login (autostart)", "Skip autostart", "Back"]}

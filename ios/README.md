@@ -69,6 +69,7 @@ xcrun simctl launch booted dev.oasis.stub -start workspace:cadence -link unavail
 | `Sources/Greeting.swift` | Rotating Home headline by hour band, weekday and state |
 | `Sources/Inbox.swift` | Inbox |
 | `Sources/ProfileSettings.swift` | Profile and every settings page (Agent: compaction points, summary model, idle compaction, limit fallback; Mac: accounts, config folders) |
+| `Sources/MacReadiness.swift` | Mac page: Keep awake setting (mode, on battery), Readiness checks card, daemon `ws://` address row |
 | `Sources/Decisions.swift` | Workspace → Decisions page: list, source quote, Retire and Restore |
 | `Sources/Workspace.swift` | Lead chat, tasks, pane switching (the pill and panes slide) |
 | `Sources/Repos.swift` | Repos tab: live GitHub overview (status, PRs from every author, branches, commits), the See all list, the read-only page for a PR no Oasis task opened, demo stand-ins |

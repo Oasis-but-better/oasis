@@ -1,7 +1,7 @@
 // Commands from the app. Source: docs/protocol.md, "Commands from the app".
 
 import type { ApprovalScope, DecisionStatus, MergeMethod, PermissionMode, Pushback, WorkerProvider } from "./common.ts";
-import type { CompactIdleMode } from "./entities.ts";
+import type { CompactIdleMode, KeepAwakeMode } from "./entities.ts";
 
 export interface LineComment {
   path: string;
@@ -30,7 +30,7 @@ export interface WorkspaceUpdate {
   checks?: Record<string, string | null>;
 }
 
-export const REFRESH_KINDS = ["limits", "worker_clis", "prs", "balance", "repos", "stats"] as const;
+export const REFRESH_KINDS = ["limits", "worker_clis", "prs", "balance", "repos", "stats", "readiness"] as const;
 export type RefreshKind = (typeof REFRESH_KINDS)[number];
 
 export type Command =
@@ -103,6 +103,10 @@ export type Command =
         max_workers?: number;
         /** Lets the lead merge PRs itself; default off. */
         lead_can_merge?: boolean;
+        /** Keep the Mac awake: `off`, `while_working` (default) or `always`. */
+        keep_awake?: KeepAwakeMode;
+        /** Hold the keep-awake assertion on battery too; default false. */
+        keep_awake_on_battery?: boolean;
         /** Remove the worktree and branch after a merge; default on. */
         delete_branch?: boolean;
         /** Send push notifications through APNs; default off. Needs an APNs key (`push.configure`). */

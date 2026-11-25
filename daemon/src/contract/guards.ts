@@ -201,6 +201,7 @@ const commandArgs: Record<Command["cmd"], V> = {
     user_name: opt(str), merge_method: opt(oneOf("merge", "squash", "rebase")),
     pushback: opt(oneOf("gentle", "balanced", "firm")), agent_provider: opt(str), agent_model: opt(str),
     worker_provider: opt(provider), auto_rebase: opt(bool), max_workers: opt(num), lead_can_merge: opt(bool), push_enabled: opt(bool),
+    keep_awake: opt(oneOf("off", "while_working", "always")), keep_awake_on_battery: opt(bool),
     context_limit: opt((v) => v === null || num(v)),
     worker_models: opt(recOf(provider, (v) => v === null || str(v))),
     compact_prune_ratio: opt(num), compact_summary_ratio: opt(num), compact_keep_turns: opt(num), compact_keep_tokens: opt(num),

@@ -46,6 +46,7 @@ Settled with the user on 2026-11-21.
    - Install: `git clone`, then `./install.sh`. It builds the daemon and puts `oasis` on the PATH. A one-line `curl` install comes once the repo has a GitHub remote.
    - Typing `oasis` on a Mac that is not set up starts a step-by-step terminal setup: check Node, `gh`, Tailscale and each CLI's login; store provider keys in the Keychain; turn on autostart; check Tailscale and show the name to type on the iPhone. After setup, bare `oasis` shows status.
    - Commands: `oasis setup`, `start`, `stop`, `restart`, `status`, `logs`, `pair`, `update`, `autostart on|off`.
+   - Always-on Mac: `keep_awake` (default `while_working`) holds `caffeinate -i -w <daemon pid>` so the Mac does not idle-sleep; readiness checks (sleep, autorestart after power loss, Tailscale, Keychain, autostart) show in the app's Mac page and `oasis` Settings. Setup prints the `sudo pmset` hints; the daemon never runs sudo.
    - Autostart and restart after a crash use a per-user launchd agent, which `oasis autostart` writes and loads. macOS offers no other supported way.
    - `oasis update` builds the new version into an idle slot beside the live one, then switches and restarts. A failed build leaves the running daemon alone. The design follows the old fork's `scripts/app-channel.mjs`; the code is new.
 3. **Storage.** SQLite only, in one file per Mac (`node:sqlite`, with `better-sqlite3` as the fallback).

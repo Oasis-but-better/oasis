@@ -300,6 +300,9 @@ export interface PushStatus {
 /** `before_cache_expiry`: after 50 minutes idle, while the cache is warm. `on_return`: when the user next sends, before that request. `never`: off. */
 export type CompactIdleMode = "before_cache_expiry" | "on_return" | "never";
 
+/** Whether the Mac may idle-sleep. `while_working`: awake while a worker or the lead runs, plus 2 minutes. */
+export type KeepAwakeMode = "off" | "while_working" | "always";
+
 export interface Settings {
   /** What the user wants to be called. The lead's prompt uses it. Absent = not set. */
   user_name?: string;
@@ -312,6 +315,10 @@ export interface Settings {
   max_workers: number;
   /** Lets the lead merge PRs itself. Off by default: a merge to main may deploy. */
   lead_can_merge?: boolean;
+  /** Keep the Mac from idle-sleeping. Absent = `while_working`. */
+  keep_awake?: KeepAwakeMode;
+  /** Keep awake on battery too. Absent = false: on battery the assertion is dropped. */
+  keep_awake_on_battery?: boolean;
   /** Key status per provider id, set by `apikey.set` and `apikey.remove`. Balance is in `usage.balance`. */
   api_keys?: Record<string, ApiKeyStatus>;
   context_limit?: number;
@@ -457,6 +464,25 @@ export interface ToolStatus {
   checked_at: string;
 }
 
+/** One readiness check for a Mac that runs 24/7 (daemon/src/daemon/readiness.ts). Never carries a secret. */
+export interface ReadinessCheck {
+  /** `sleep`, `autorestart`, `tailscale`, `keychain`, `autostart`. */
+  id: string;
+  title: string;
+  status: "ok" | "warn" | "fail";
+  detail: string;
+  /** A command or step that fixes it. Absent when `ok`. */
+  hint?: string;
+}
+
+/** Whether the daemon holds its keep-awake assertion (`caffeinate -i`), and why. */
+export interface KeepAwakeState {
+  held: boolean;
+  /** Short reason: "Always on", "Working", "Idle", "Off", "On battery"… */
+  reason: string;
+  on_battery: boolean;
+}
+
 /** The last 7 days, counted from the session log. */
 export interface WeekStats {
   /** Start of the window (ISO time). */
@@ -496,6 +522,10 @@ export interface EntityMap {
   tool: ToolStatus;
   /** The last 7 days, id `week`. Sent again on `refresh`. */
   stats: WeekStats;
+  /** Readiness checks, id `global`. Sent when a check changes and on `refresh` of `readiness`. */
+  readiness: { checks: ReadinessCheck[] };
+  /** Keep-awake state, id `global`. Sent when it changes. */
+  keep_awake: KeepAwakeState;
   /** Replies to `repo.overview` (id `<workspace>|<repo>`), `repo.prs` (id `<workspace>|<repo>|<state>|<cursor or 0>`) and `pr.view` (id `<workspace>|<repo>|<number>`). */
   repo_overview: RepoOverview;
   repo_prs: RepoPrPage;
@@ -505,5 +535,5 @@ export interface EntityMap {
 export type EntityName = keyof EntityMap;
 
 export const ENTITY_NAMES = [
-  "workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "lead_account", "tool", "stats", "repo_overview", "repo_prs", "gh_pr",
+  "workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "lead_account", "tool", "stats", "readiness", "keep_awake", "repo_overview", "repo_prs", "gh_pr",
 ] as const satisfies readonly EntityName[];

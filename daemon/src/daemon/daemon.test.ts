@@ -70,7 +70,7 @@ let daemon: Daemon;
 let fake: FauxProviderHandle;
 let client: Client;
 
-async function boot(responses: Parameters<FauxProviderHandle["setResponses"]>[0] = []): Promise<void> {
+async function boot(responses: Parameters<FauxProviderHandle["setResponses"]>[0] = [], extra: Partial<Parameters<typeof startDaemon>[0]> = {}): Promise<void> {
   fake = createFakeProvider([]);
   fake.setResponses(responses);
   daemon = await startDaemon({
@@ -85,6 +85,7 @@ async function boot(responses: Parameters<FauxProviderHandle["setResponses"]>[0]
     },
     retry: { sleep: async () => undefined },
     idleTimer: false,
+    ...extra,
   });
   const { code } = createPairCode(daemon.store);
   const pairing = await new Client(daemon.port).open();
@@ -336,5 +337,26 @@ describe("contract gaps", () => {
     const evs = daemon.store.readEvents(`agent:${ws}`);
     expect(evs.some((e) => e.type === "turn_ended" && (e as { interrupted?: boolean }).interrupted)).toBe(true);
     expect(evs.some((e) => e.type === "assistant_text" && (e as { text: string }).text === "Picked up again.")).toBe(true);
+  });
+
+  it("keep awake: snapshot state, settings.update always holds caffeinate, off kills it, exit kills it", async () => {
+    const spawned: { args: string[]; killed: boolean }[] = [];
+    client.ws.terminate();
+    await daemon.close();
+    await boot([], { awakeSpawner: (args) => { const r = { args, killed: false }; spawned.push(r); return { kill: () => void (r.killed = true), onExit: () => undefined }; } });
+    expect(client.of("snapshot")[0]!.keep_awake).toMatchObject({ held: false, reason: "Idle" });
+    expect((client.of("snapshot")[0]!.settings as Record<string, unknown>).keep_awake).toBe("while_working");
+    expect(await client.cmd("settings.update", { keep_awake: "always", keep_awake_on_battery: true })).toMatchObject({ ok: true });
+    await client.until(() => client.states("keep_awake").some((f) => (f.value as { held: boolean }).held), "held");
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]!.args.slice(0, 2)).toEqual(["-i", "-w"]);
+    expect(await client.cmd("settings.update", { keep_awake: "off" })).toMatchObject({ ok: true });
+    await client.until(() => spawned[0]!.killed, "killed");
+    expect(await client.cmd("settings.update", { keep_awake: "always" })).toMatchObject({ ok: true });
+    await client.until(() => spawned.length === 2, "respawn");
+    client.ws.terminate();
+    await daemon.close();
+    expect(spawned[1]!.killed).toBe(true);
+    await boot(); // the shared afterEach closes this one
   });
 });

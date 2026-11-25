@@ -810,6 +810,15 @@ final class AppStore {
     var maxWorkers = 3 {
         didSet { if mode == .live, !applyingRemote, oldValue != maxWorkers { sendSetting(["max_workers": .number(Double(maxWorkers))]) } }
     }
+    /// Keep the Mac from idle-sleeping (daemon `keep_awake`, `keep_awake_on_battery`), what the Mac says about it, and its readiness checks.
+    var keepAwake: KeepAwakeMode = .whileWorking {
+        didSet { if mode == .live, !applyingRemote, oldValue != keepAwake { sendSetting(["keep_awake": .string(keepAwake.rawValue)]) } }
+    }
+    var keepAwakeOnBattery = false {
+        didSet { if mode == .live, !applyingRemote, oldValue != keepAwakeOnBattery { sendSetting(["keep_awake_on_battery": .bool(keepAwakeOnBattery)]) } }
+    }
+    var keepAwakeState: KeepAwakeState?
+    var readiness: [ReadinessCheck] = []
     /// Push from the Mac (daemon `settings.push`): an APNs key is set up, the toggle is on, and the Mac uses sandbox APNs.
     var pushConfigured = false
     var pushEnabled = false
@@ -904,7 +913,7 @@ final class AppStore {
         waitingActions = []; dismissedInbox = []
         workspaces = []; tasks = []; prs = []; plans = [:]; startedPlans = []; picks = [:]; machines = []; otherLinks = [:]; apiKeys = [:]; liveUsage = nil; leadCatalog = []
         liveLinks = [:]; liveSynced = [:]; livePlanLimits = []; workerClis = [:]; workerCaps = [:]; leadAccount = nil; githubLogin = nil; LiveActivities.shared.endAll()
-        weekStats = nil; macTools = []; macStartedAt = nil; macTailnet = nil; macVersion = nil
+        weekStats = nil; macTools = []; macStartedAt = nil; macTailnet = nil; macVersion = nil; readiness = []; keepAwakeState = nil
         applyingRemote = true; userName = ""; applyingRemote = false
         link = .live
     }
@@ -915,7 +924,7 @@ final class AppStore {
         mode = .demo
         UserDefaults.standard.set("demo", forKey: Self.modeKey)
         liveLinks = [:]; liveSynced = [:]; livePlanLimits = []; workerClis = [:]; workerCaps = [:]; leadAccount = nil; githubLogin = nil; LiveActivities.shared.endAll()
-        weekStats = nil; macTools = []; macStartedAt = nil; macTailnet = nil; macVersion = nil
+        weekStats = nil; macTools = []; macStartedAt = nil; macTailnet = nil; macVersion = nil; readiness = []; keepAwakeState = nil
         link = .live
         reset()
     }
@@ -1038,6 +1047,9 @@ final class AppStore {
         otherLinks = ["macbook-pro": .unavailable]
         macTools = [MacTool(name: "git", installed: true, version: "2.47.1"), MacTool(name: "gh", installed: true, version: "2.63.0"),
                     MacTool(name: "xcodebuild", installed: true, version: "27.0", simulators: 3), MacTool(name: "tailscale", installed: true, version: "1.80.2")]
+        keepAwake = .whileWorking; keepAwakeOnBattery = false
+        keepAwakeState = KeepAwakeState(held: true, reason: "Working", onBattery: false)
+        readiness = ReadinessCheck.demo
         macStartedAt = Date.now.addingTimeInterval(-6 * 86_400 - 3 * 3600)
         macVersion = "0.1.0"
         macTailnet = "tail4f2a.ts.net"

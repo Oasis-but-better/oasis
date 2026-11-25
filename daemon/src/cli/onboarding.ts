@@ -10,6 +10,7 @@ import { daemonRunning, startDaemon, stopDaemon } from "./daemonctl.ts";
 import { hasKey, PROVIDER_KEYS, setKey } from "./keychain.ts";
 import { autostartOn } from "./launchd.ts";
 import { tailnetStep } from "./tailnetStep.ts";
+import { powerWarnings } from "../daemon/readiness.ts";
 
 export const BANNER = String.raw`
    ___   _   ___ ___ ___
@@ -88,6 +89,14 @@ export async function runOnboarding(ctx: CliContext): Promise<boolean> {
       io.say("     Later: run oasis setup again.");
       break;
     }
+  }
+
+  // A Mac that runs 24/7 must not sleep or stay down after a power cut. Hints only: these need sudo.
+  const power = await powerWarnings(runner);
+  if (power.length > 0) {
+    io.say();
+    io.say("Power settings for a Mac that runs 24/7:");
+    for (const c of power) io.say(`     ${c.title}: ${c.detail}\n       ${c.hint ?? ""}`);
   }
 
   writeFileSync(paths.setupFile, JSON.stringify({ completedAt: ctx.clock.now().toISOString(), version: ctx.version }, null, 2) + "\n");

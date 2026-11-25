@@ -9,7 +9,7 @@ import { autostartEnabled, autostartOff, autostartOn } from "../cli/launchd.ts";
 import { pairRevoke } from "../cli/pair.ts";
 import { stopDaemon } from "../cli/daemonctl.ts";
 import { updateDaemon } from "../cli/update.ts";
-import type { CommandArgs, Pushback, WorkerProvider } from "../contract/index.ts";
+import type { CommandArgs, KeepAwakeMode, Pushback, ReadinessCheck, WorkerProvider } from "../contract/index.ts";
 import type { TokenRow } from "../store/index.ts";
 import { listDeviceRows } from "./admin.ts";
 import type { DaemonClient } from "./client.ts";
@@ -27,7 +27,7 @@ const WORKERS: { id: WorkerProvider; label: string }[] = [
 ];
 const PUSHBACK: Pushback[] = ["gentle", "balanced", "firm"];
 
-type Page = "menu" | "lead" | "keys" | "worker" | "max" | "pushback" | "push" | "devices" | "autostart" | "update";
+type Page = "menu" | "lead" | "keys" | "worker" | "max" | "pushback" | "push" | "devices" | "autostart" | "update" | "awake" | "readiness";
 
 export function Settings({ client, onBack }: { client: DaemonClient; onBack: () => void }) {
   const svc = useServices();
@@ -52,6 +52,8 @@ export function Settings({ client, onBack }: { client: DaemonClient; onBack: () 
         { id: "pushback" as const, label: "Pushback", value: s.pushback ?? "balanced" },
         { id: "rebase" as const, label: "Auto-rebase", value: s.auto_rebase === false ? "off" : "on" },
         { id: "push" as const, label: "Push notifications", value: pushLabel(s.push) },
+        { id: "awake" as const, label: "Keep awake", value: awakeLabel(s.keep_awake, s.keep_awake_on_battery, client.state.keepAwake?.held) },
+        { id: "readiness" as const, label: "Readiness", value: readinessSummary(client.state.readiness) },
         { id: "devices" as const, label: "Devices", value: "" },
         { id: "autostart" as const, label: "Autostart", value: autostartEnabled(svc.ctx) ? "on" : "off" },
         { id: "update" as const, label: "Update Oasis", value: "" },
@@ -62,7 +64,7 @@ export function Settings({ client, onBack }: { client: DaemonClient; onBack: () 
           <Title>Settings</Title>
           <Pick
             items={items}
-            height={11}
+            height={13}
             render={(i, sel) => <Text bold={sel}>{i.label.padEnd(20)}<Text dimColor>{i.value}</Text></Text>}
             onSelect={(i) => {
               setMsg(undefined);
@@ -103,6 +105,25 @@ export function Settings({ client, onBack }: { client: DaemonClient; onBack: () 
           <Pick items={PUSHBACK} render={(p) => <Text>{p}{p === s.pushback ? " (current)" : ""}</Text>} onSelect={(p) => void set({ pushback: p }, `pushback: ${p}`)} onCancel={back} />
         </Box>
       );
+    case "awake":
+      return (
+        <Box flexDirection="column">
+          <Title>Keep awake</Title>
+          <Pick
+            items={[...AWAKE_MODES.map((m) => ({ id: m.id as string, label: `${m.label}${m.id === (s.keep_awake ?? "while_working") ? " (current)" : ""}` })), { id: "battery", label: `Also on battery: ${s.keep_awake_on_battery ? "on" : "off"} (toggle)` }, { id: "back", label: "Back" }]}
+            render={(i) => <Text>{i.label}</Text>}
+            onSelect={(i) => {
+              if (i.id === "back") return back();
+              if (i.id === "battery") return void set({ keep_awake_on_battery: !s.keep_awake_on_battery }, `on battery: ${s.keep_awake_on_battery ? "off" : "on"}`);
+              void set({ keep_awake: i.id as KeepAwakeMode }, `keep awake: ${i.label.replace(" (current)", "")}`);
+            }}
+            onCancel={back}
+          />
+          <Text dimColor>{client.state.keepAwake ? `${client.state.keepAwake.held ? "Holding the Mac awake" : "Not holding"}: ${client.state.keepAwake.reason}` : "No keep-awake state from the daemon."}</Text>
+        </Box>
+      );
+    case "readiness":
+      return <Readiness client={client} onBack={back} />;
     case "push":
       return <Push client={client} onBack={back} />;
     case "devices":
@@ -114,6 +135,48 @@ export function Settings({ client, onBack }: { client: DaemonClient; onBack: () 
   }
   })();
   return <Fragment key={page}>{view}</Fragment>;
+}
+
+const AWAKE_MODES: { id: KeepAwakeMode; label: string }[] = [
+  { id: "off", label: "Off" },
+  { id: "while_working", label: "While working" },
+  { id: "always", label: "Always" },
+];
+const awakeLabel = (m: KeepAwakeMode | undefined, battery: boolean | undefined, held: boolean | undefined): string =>
+  `${AWAKE_MODES.find((x) => x.id === (m ?? "while_working"))?.label ?? "While working"}${battery ? " + battery" : ""}${held ? " · held" : ""}`;
+const readinessSummary = (cs: ReadinessCheck[]): string => {
+  if (cs.length === 0) return "";
+  const bad = cs.filter((c) => c.status !== "ok").length;
+  return bad === 0 ? "all ok" : `${bad} to fix`;
+};
+const MARK = { ok: "[ ok ]", warn: "[warn]", fail: "[fail]" } as const;
+
+function Readiness({ client, onBack }: { client: DaemonClient; onBack: () => void }) {
+  const [msg, setMsg] = useState<string>();
+  const checks = client.state.readiness;
+  return (
+    <Box flexDirection="column">
+      <Title>Readiness</Title>
+      {checks.length === 0 ? <Text dimColor>No checks yet.</Text> : null}
+      {checks.map((c) => (
+        <Box key={c.id} flexDirection="column">
+          <Text color={c.status === "ok" ? "green" : c.status === "warn" ? "yellow" : "red"}>{MARK[c.status]} <Text>{c.title.padEnd(26)}</Text><Text dimColor>{c.detail}</Text></Text>
+          {c.hint && c.status !== "ok" ? <Text dimColor>       {c.hint}</Text> : null}
+        </Box>
+      ))}
+      <Pick
+        items={["Check again", "Back"]}
+        render={(t) => <Text>{t}</Text>}
+        onSelect={async (t) => {
+          if (t === "Back") return onBack();
+          const a = await client.command("refresh", { what: ["readiness"] });
+          setMsg(a.ok ? "checked" : a.error ?? "failed");
+        }}
+        onCancel={onBack}
+      />
+      {msg ? <Text dimColor>{msg}</Text> : null}
+    </Box>
+  );
 }
 
 interface CredRow { id: string; kind: "key" | "sign-in" }

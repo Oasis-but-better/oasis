@@ -389,7 +389,11 @@ struct MacSettings: View {
             Row(icon: "tailscale", title: "Tailscale") { Text(store.machines.first?.address ?? "—").font(.mono(13)).foregroundStyle(T.ink2) }
             Hairline()
             Row(icon: "cpu", title: "Workers busy") { Text("\(store.busyWorkers) of \(store.maxWorkers)").font(.mono(13)).foregroundStyle(T.ink2) }
+            Hairline()
+            DaemonAddressRow()
         }
+        KeepAwakeSection()
+        ReadinessSection()
         SectionLabel(text: "Agents")
         Card {
             if let a = store.leadAccount {

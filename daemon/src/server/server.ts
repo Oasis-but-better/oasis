@@ -19,7 +19,7 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
 import type { RawData } from "ws";
 import type {
-  AckFrame, ClientFrame, CommandName, HelloFrame, LeadAccount, LeadCatalogProvider, ServerFrame, ToolStatus, WeekStats, WorkerCapabilities, WorkerCliStatus, WorkerProvider, StateFrame, TypedCommandFrame, UsageSummary,
+  AckFrame, ClientFrame, CommandName, HelloFrame, KeepAwakeState, LeadAccount, ReadinessCheck, LeadCatalogProvider, ServerFrame, ToolStatus, WeekStats, WorkerCapabilities, WorkerCliStatus, WorkerProvider, StateFrame, TypedCommandFrame, UsageSummary,
 } from "../contract/index.ts";
 import { parseClientFrame } from "../contract/index.ts";
 import { MAX_ATTACHMENT_BYTES } from "../agent/attachments.ts";
@@ -91,6 +91,10 @@ export interface ServerOptions {
   tools?: () => ToolStatus[];
   /** The last 7 days, for the snapshot. */
   stats?: () => WeekStats;
+  /** Readiness checks, for the snapshot. */
+  readiness?: () => ReadinessCheck[];
+  /** Keep-awake state, for the snapshot. */
+  keepAwake?: () => KeepAwakeState | undefined;
   /** The GitHub login of `gh`, for the snapshot. */
   githubLogin?: () => string | undefined;
   /** The lead's own sign-in for the snapshot (`lead_account`). */
@@ -187,7 +191,7 @@ export function createServer(opts: ServerOptions): OasisServer {
     const machine = self?.shortName
       ? { ...base, host: self.shortName, ...(self.hostName ? { name: self.hostName } : {}), ...(tailnetDomain ? { tailnet: tailnetDomain } : {}) }
       : base;
-    return buildSnapshot(store, machine, opts.usage, opts.leadCatalog, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.stats, opts.leadAccount?.(), opts.workerCaps);
+    return buildSnapshot(store, machine, opts.usage, opts.leadCatalog, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.stats, opts.leadAccount?.(), opts.workerCaps, opts.readiness, opts.keepAwake);
   };
 
   // ---- hello: snapshot, replay, then live (all synchronous, so no event slips between) ----

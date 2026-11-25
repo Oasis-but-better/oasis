@@ -41,3 +41,15 @@ describe("TUI client", () => {
     expect(statusText({ kind: "prReady", pr: 9 })).toBe("PR 9 ready");
   });
 });
+
+describe("readiness and keep awake frames", () => {
+  it("state frames update readiness and keep awake", async () => {
+    const { applyFrame, emptyState } = await import("./client.ts");
+    const s = emptyState();
+    const checks = [{ id: "sleep", title: "Sleep", status: "warn" as const, detail: "Sleeps after 1 min idle", hint: "sudo pmset -a sleep 0" }];
+    expect(applyFrame(s, { type: "state", entity: "readiness", id: "global", value: { checks } })).toBe(true);
+    expect(s.readiness).toEqual(checks);
+    applyFrame(s, { type: "state", entity: "keep_awake", id: "global", value: { held: true, reason: "Working", on_battery: false } });
+    expect(s.keepAwake?.held).toBe(true);
+  });
+});
