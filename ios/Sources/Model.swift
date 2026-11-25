@@ -17,6 +17,8 @@ enum Route: Hashable {
     case workspaceSettings(String)
     /// The decisions the agent recorded in a workspace.
     case decisions(String)
+    /// What a workspace's repos need to run; `focus` names the values to scroll to.
+    case environment(String, focus: [String])
     /// Every PR on a repo, from any author; `repo` is `owner/name`.
     case repoPRs(workspace: String, repo: String)
     /// A GitHub PR no Oasis task opened, by its GitHub number.
@@ -413,6 +415,8 @@ enum ChatKind {
     case planned(id: String)
     /// What the memory card left behind: the saved note, or a quiet row when it was discarded.
     case memory(saved: Bool, note: String)
+    /// The agent needs values from the environment; opens the Environment page at them.
+    case envRequest(names: [String], note: String)
 }
 
 /// One tool call in a `.tools` row: a verb ("Ran", "Read"), what it acted on, and the first lines of its result.
@@ -701,6 +705,12 @@ final class AppStore {
     var liveUsage: UsageSummary?
     /// API key status per provider id. Only status lives here, never a key.
     var apiKeys: [String: APIKeyStatus] = [:]
+    /// Each workspace's environment: names and status only, never a value.
+    var envs: [String: WorkspaceEnv] = [:]
+    /// A message the Mac refused as a secret, waiting in memory for your choice.
+    var secretPaste: SecretPaste?
+    /// Text handed back to a workspace's composer ("Edit message").
+    var restoredDraft: (workspace: String, text: String)?
     /// The lead's providers and models with real context windows, from the daemon's `lead_catalog`.
     var leadCatalog: [LeadProvider] = LeadProvider.demo { didSet { LeadProvider.all = leadCatalog } }
     /// The settings' `context_limit`: what a workspace with no limit of its own compacts at. Nil = the model's window.
@@ -892,7 +902,7 @@ final class AppStore {
         let sync = ensureLive()
         guard sync.hasPairedMachines else { return }
         waitingActions = []; demoPlaying = false; dismissedInbox = []
-        workspaces = []; tasks = []; prs = []; plans = [:]; startedPlans = []; picks = [:]; machines = []; otherLinks = [:]; apiKeys = [:]; liveUsage = nil; leadCatalog = LeadProvider.demo
+        workspaces = []; tasks = []; prs = []; plans = [:]; startedPlans = []; picks = [:]; machines = []; otherLinks = [:]; apiKeys = [:]; envs = [:]; secretPaste = nil; liveUsage = nil; leadCatalog = LeadProvider.demo
         mode = .live
         UserDefaults.standard.set("live", forKey: Self.modeKey)
         sync.start()
@@ -903,7 +913,7 @@ final class AppStore {
         if Self.demoAllowed { enterDemo(); return }
         live?.stop()
         waitingActions = []; dismissedInbox = []
-        workspaces = []; tasks = []; prs = []; plans = [:]; startedPlans = []; picks = [:]; machines = []; otherLinks = [:]; apiKeys = [:]; liveUsage = nil; leadCatalog = []
+        workspaces = []; tasks = []; prs = []; plans = [:]; startedPlans = []; picks = [:]; machines = []; otherLinks = [:]; apiKeys = [:]; envs = [:]; secretPaste = nil; liveUsage = nil; leadCatalog = []
         liveLinks = [:]; liveSynced = [:]; livePlanLimits = []; workerClis = [:]; workerCaps = [:]; githubLogin = nil; LiveActivities.shared.endAll()
         weekStats = nil; macTools = []; macStartedAt = nil; macTailnet = nil; macVersion = nil; readiness = []; keepAwakeState = nil
         applyingRemote = true; userName = ""; applyingRemote = false
@@ -939,6 +949,7 @@ final class AppStore {
                 ChatItem(kind: .user("The second onboarding screen says \"recieve\". Fix the copy everywhere.")),
                 ChatItem(kind: .lead("Small and clear, so no questions. I started one worker on it.")),
                 ChatItem(kind: .worker(31)),
+                ChatItem(kind: .envRequest(names: ["JWT_SECRET"], note: "The backend tests sign login tokens. I need a JWT secret to run them.")),
                 ChatItem(kind: .lead("Task 31 needs a command that auto mode keeps blocking, so it is asking you."))
             ], pendingAsk: Self.pebbleApproval),
             Workspace(id: "btw", name: "BTW ERP", repo: "you/btw-erp", chat: [
@@ -1033,6 +1044,7 @@ final class AppStore {
                                oasisCheck: "64/64 passed", actions: "1/1 green", files: [], state: .merged, repo: "you/btw-parsing-engine"))
         picks = [:]; startedPlans = []; plans = [:]
         apiKeys = APIKeyStatus.demo()
+        envs = WorkspaceEnv.demo()
         seedCadence()
         machines = [Machine(id: Self.home, model: "Mac mini", icon: "sf.macmini", address: "100.84.12.7", paired: "Connected Nov 21", version: "0.1.0"),
                     Machine(id: "macbook-pro", model: "MacBook Pro", icon: "sf.laptopcomputer", address: "100.77.30.5", paired: "Connected Nov 21", version: "0.1.0")]

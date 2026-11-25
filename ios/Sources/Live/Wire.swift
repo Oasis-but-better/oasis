@@ -111,7 +111,8 @@ enum ServerFrame {
                           id: json["id"]?.string ?? json["id"]?.int.map(String.init) ?? "",
                           value: json["value"])
         case "ack":
-            self = .ack(id: json["id"]?.string ?? "", ok: json["ok"]?.bool ?? false, error: json["error"]?.string, result: json["result"])
+            self = .ack(id: json["id"]?.string ?? "", ok: json["ok"]?.bool ?? false, error: json["error"]?.string ?? json["error"]?["code"]?.string,
+                          result: json["result"] ?? json["name_hint"].map { .obj(["name_hint": $0]) } ?? json["error"]?["name_hint"].map { .obj(["name_hint": $0]) })
         case "dictation":
             self = .dictation(json)
         case "delta":

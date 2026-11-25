@@ -375,6 +375,9 @@ final class LiveSync {
             s.settings["tools"] = .array(list)
         case "stats":
             s.settings["stats"] = v ?? .null
+        case "env":
+            // Names and status only; the Mac never sends a value. Kept in memory, not in the disk cache.
+            if let v { store.envs[id] = WorkspaceEnv(wire: v) } else { store.envs[id] = nil }
         case "readiness":
             s.settings["readiness"] = v?["checks"] ?? .null
         case "keep_awake":
@@ -631,8 +634,25 @@ final class LiveSync {
         outbox.removeAll { $0.id == id }
         cache.saveOutbox(outbox)
         inflight[id] = nil
+        let refused = pendingSends[id]
         pendingSends[id] = nil
         finishRefresh(id)
+        // The Mac refused a message that looks like a secret: keep its text in memory and offer to store it as a value.
+        if !ok, error == "looks_like_secret", let cmd, cmd.cmd == "chat.send" {
+            let ws = cmd.args["workspace"]?.string ?? refused?.workspace ?? ""
+            let text = refused?.text ?? cmd.args["text"]?.string ?? ""
+            store.secretPaste = SecretPaste(workspace: ws, text: text, nameHint: result?["name_hint"]?.string ?? "")
+            return
+        }
+        if ok, let cmd {
+            switch cmd.cmd {
+            case "env.set": store.flash("\(cmd.args["name"]?.string ?? "Value") saved on \(cmd.machine)")
+            case "env.remove": store.flash("\(cmd.args["name"]?.string ?? "Value") removed from \(cmd.machine)")
+            case "env.approve": store.flash("Approved")
+            case "env.check": store.flash("Environment checked")
+            default: break
+            }
+        }
         // `workspace.create` replies `{workspace: <slug of the name>}`; `createWorkspace` already navigates to that slug.
         // API key commands answer with status only; the app keeps that status, never the key.
         if ok, let cmd, let provider = cmd.args["provider"]?.string {

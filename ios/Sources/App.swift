@@ -146,6 +146,7 @@ struct ScreenStack: View {
         case "transcript": return Int(parts[1]).map { [.task($0), .transcript($0)] } ?? []
         case "workspaceSettings": return [.workspaceSettings(parts[1])]
         case "decisions": return [.decisions(parts[1])]
+        case "environment": return [.environment(parts[1], focus: [])]
         case "settings": return SettingsPage(rawValue: parts[1]).map { [.settings($0)] } ?? []
         default: return []
         }
@@ -173,6 +174,7 @@ struct ScreenStack: View {
                 case .workspace(let id): WorkspaceView(id: id)
                 case .workspaceSettings(let id): WorkspaceSettingsView(id: id)
                 case .decisions(let id): DecisionsView(id: id)
+                case .environment(let id, let focus): EnvironmentView(workspace: id, focus: focus)
                 case .repoPRs(let ws, let repo): RepoPRsView(workspace: ws, repo: repo)
                 case .ghPR(let ws, let repo, let n): GhPRDetailView(workspace: ws, repo: repo, number: n)
                 }
