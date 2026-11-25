@@ -76,7 +76,7 @@ export interface LeadDeps {
 }
 
 /** A limit-stopped turn whose error names when it runs again (`resume_at`), and the fallback model it switched to. */
-interface LimitPark {
+export interface LimitPark {
   seq: number;
   resumeAt: number;
   fallback?: string;
@@ -117,7 +117,7 @@ function outputHead(full: string, preview: string): { output?: string } {
 
 type ToolCallEv = Extract<AgentLogEvent, { type: "tool_call" }>;
 
-interface OpenPause {
+export interface OpenPause {
   call: string;
   tool: string;
   /** The tool's own id (ask, plan, approval or memory id), else the call id. */
@@ -126,7 +126,7 @@ interface OpenPause {
 
 type Job = () => Promise<void>;
 
-interface TurnState {
+export interface TurnState {
   tokensIn: number;
   tokensOut: number;
   cost: number;
@@ -150,11 +150,11 @@ const textOf = (content: readonly { type: string; text?: string }[]): string => 
 
 export class LeadAgent {
   readonly limits: TurnLimits;
-  private readonly tools = new Map<string, LeadTool>();
+  protected readonly tools = new Map<string, LeadTool>();
   private readonly byWire = new Map<string, LeadTool>();
   private readonly decls: Tool[];
   private readonly streamFn: StreamFn;
-  private billing: Billing;
+  protected billing: Billing;
   private readonly running = new Map<SessionId, Promise<void>>();
   private readonly queues = new Map<SessionId, Job[]>();
   /** Workspaces with a limit timer armed, by the `error` seq it resumes. */
@@ -162,7 +162,7 @@ export class LeadAgent {
   /** The resolved fallback, by spec: one retry wrapper each. */
   private fallbackCache?: { spec: string; model: Model<Api>; streamFn: StreamFn };
 
-  constructor(private readonly d: LeadDeps) {
+  constructor(protected readonly d: LeadDeps) {
     for (const t of d.tools) {
       this.tools.set(t.name, t);
       this.byWire.set(wireName(t.name), t);
@@ -296,7 +296,7 @@ export class LeadAgent {
 
   // ---- Queue: one worker per session; turns and compactions never overlap ----
 
-  private enqueue<T>(workspace: string, fn: () => Promise<T>): Promise<T> {
+  protected enqueue<T>(workspace: string, fn: () => Promise<T>): Promise<T> {
     const s = this.session(workspace);
     return new Promise<T>((resolve, reject) => {
       const q = this.queues.get(s) ?? [];
@@ -349,7 +349,7 @@ export class LeadAgent {
 
   // ---- Log helpers ----
 
-  private append(session: SessionId, body: Parameters<Store["appendEvent"]>[1]): LogEvent {
+  protected append(session: SessionId, body: Parameters<Store["appendEvent"]>[1]): LogEvent {
     const e = this.d.store.appendEvent(session, body);
     this.d.bus?.emit("event", e);
     this.d.recorder?.event(e);
@@ -370,18 +370,27 @@ export class LeadAgent {
     this.d.bus?.emit("state", { entity: "workspace", id, value });
   }
 
-  private events(session: SessionId): AgentLogEvent[] {
+  protected events(session: SessionId): AgentLogEvent[] {
     return this.d.store.readEvents(session) as AgentLogEvent[];
   }
 
-  private appendResult(session: SessionId, call: string, ok: boolean, output: string): void {
+  protected appendResult(session: SessionId, call: string, ok: boolean, output: string): void {
     const preview = output.length > PREVIEW_CHARS ? `${output.slice(0, 200)}…` : output;
     const spill = preview === output ? undefined : this.d.store.putBlob("tool-output", output);
     this.append(session, { type: "tool_result", call, ok, bytes: Buffer.byteLength(output), preview, ...outputHead(output, preview), ...(spill ? { spill } : {}) });
   }
 
+  /** A tool's result: the tool's own preview (else the output's head), with the full output spilled when it differs. */
+  protected appendToolResult(session: SessionId, call: string, ok: boolean, full: string, preview?: string): void {
+    const shown = preview ?? (full.length > PREVIEW_CHARS ? `${full.slice(0, 200)}…` : full);
+    const spill = shown === full ? undefined : this.d.store.putBlob("tool-output", full);
+    this.append(session, {
+      type: "tool_result", call, ok, bytes: Buffer.byteLength(full), preview: shown, ...outputHead(full, shown), ...(spill ? { spill } : {}),
+    });
+  }
+
   /** Calls waiting on the user: `turn_paused` was written and no result exists yet. */
-  private openPauses(evs: AgentLogEvent[]): OpenPause[] {
+  protected openPauses(evs: AgentLogEvent[]): OpenPause[] {
     const done = new Set<string>();
     const paused = new Set<string>();
     for (const e of evs) {
@@ -401,7 +410,7 @@ export class LeadAgent {
    * An approval card whose task no longer waits (answered through another path, or the worker moved on)
    * would block the lead forever: close it so worker reports wake the lead again.
    */
-  private closeStaleApprovals(session: SessionId, evs: AgentLogEvent[]): AgentLogEvent[] {
+  protected closeStaleApprovals(session: SessionId, evs: AgentLogEvent[]): AgentLogEvent[] {
     const calls = new Map(evs.flatMap((e) => (e.type === "tool_call" ? [[e.call, e] as const] : [])));
     const stale = this.openPauses(evs).filter((p) => {
       if (p.tool !== "oasis.request_approval") return false;
@@ -450,13 +459,13 @@ export class LeadAgent {
   // ---- Triggers ----
 
   /** Events after the latest `context` event: nothing in them has reached a request yet. */
-  private fresh(evs: AgentLogEvent[]): AgentLogEvent[] {
+  protected fresh(evs: AgentLogEvent[]): AgentLogEvent[] {
     let i = evs.length;
     while (i > 0 && evs[i - 1]!.type !== "context") i--;
     return evs.slice(i);
   }
 
-  private isTrigger(e: AgentLogEvent): boolean {
+  protected isTrigger(e: AgentLogEvent): boolean {
     return e.type === "user_message" || e.type === "worker_report" || (e.type === "user_action" && WAKE_ACTIONS.has(e.action));
   }
 
@@ -496,7 +505,7 @@ export class LeadAgent {
   }
 
   /** The model and stream for this workspace's next request: the fallback while a limit with one is in force. */
-  private active(workspace: string): { model: Model<Api>; streamFn: StreamFn } {
+  protected active(workspace: string): { model: Model<Api>; streamFn: StreamFn } {
     const e = this.limitError(this.events(this.session(workspace)));
     if (e?.fallback && e.resumeAt > this.d.clock.now().getTime()) {
       const fb = this.resolveFallback();
@@ -513,7 +522,7 @@ export class LeadAgent {
   }
 
   /** At the reset, run the stopped turn again, unless a turn already ran (a retry by hand). */
-  private armResume(workspace: string, park: LimitPark): void {
+  protected armResume(workspace: string, park: LimitPark): void {
     if (this.armed.get(workspace) === park.seq) return;
     this.armed.set(workspace, park.seq);
     const fire = (): void => {
@@ -531,7 +540,7 @@ export class LeadAgent {
 
   // ---- Request building ----
 
-  private pushback(): Pushback {
+  protected pushback(): Pushback {
     return this.d.pushback?.() ?? this.d.store.get<{ pushback?: Pushback }>("settings", "global")?.pushback ?? "balanced";
   }
 
@@ -566,7 +575,7 @@ export class LeadAgent {
   }
 
   /** Live state for the `context` event: tasks, PRs, plan, plan limits, and what waits on the user. */
-  private contextBody(workspace: string, evs: AgentLogEvent[]): ContextBody {
+  protected contextBody(workspace: string, evs: AgentLogEvent[]): ContextBody {
     const s = this.d.store;
     const plans = s.list<Plan>("plans", workspace);
     // The current plan is the one proposed last; versions count within one plan id, never across plans.
@@ -593,7 +602,7 @@ export class LeadAgent {
 
   // ---- A turn ----
 
-  private async runTurn(workspace: string): Promise<void> {
+  protected async runTurn(workspace: string): Promise<void> {
     const session = this.session(workspace);
     const st: TurnState = { tokensIn: 0, tokensOut: 0, cost: 0, priced: false, paused: false, limitFinal: false, requests: 0, args: new Map(), turn: 0 };
     let crash: string | undefined;
@@ -657,7 +666,7 @@ export class LeadAgent {
    * Logs the error (if any) and `turn_ended`. A usage limit with a known reset returns the park: the turn runs again
    * at `resume_at`, or now on the fallback model when one is set and this turn did not already use it.
    */
-  private closeTurn(session: SessionId, st: TurnState, failure: string | undefined, crashed: boolean): LimitPark | undefined {
+  protected closeTurn(session: SessionId, st: TurnState, failure: string | undefined, crashed: boolean, extra: { vendor_session?: string } = {}): LimitPark | undefined {
     for (const c of this.dangling(this.events(session))) this.appendResult(session, c.call, false, INTERRUPTED_TEXT);
     let park: LimitPark | undefined;
     if (failure !== undefined) {
@@ -678,7 +687,7 @@ export class LeadAgent {
       if (future) park = { seq: e.seq, resumeAt: Date.parse(future), ...(fb ? { fallback: fb.spec } : {}) };
     }
     this.append(session, {
-      type: "turn_ended", tokens_in: st.tokensIn, tokens_out: st.tokensOut, ...(st.priced ? { cost: st.cost } : {}),
+      type: "turn_ended", tokens_in: st.tokensIn, tokens_out: st.tokensOut, ...(st.priced ? { cost: st.cost } : {}), ...extra,
     });
     return park;
   }
@@ -746,12 +755,7 @@ export class LeadAgent {
         }
         const out = textOf((ev.result?.content ?? []) as { type: string; text?: string }[]);
         const preview = (ev.result?.details as { preview?: string } | undefined)?.preview;
-        const full = out;
-        const shown = preview ?? (full.length > PREVIEW_CHARS ? `${full.slice(0, 200)}…` : full);
-        const spill = shown === full ? undefined : this.d.store.putBlob("tool-output", full);
-        this.append(session, {
-          type: "tool_result", call: ev.toolCallId, ok: !ev.isError, bytes: Buffer.byteLength(full), preview: shown, ...outputHead(full, shown), ...(spill ? { spill } : {}),
-        });
+        this.appendToolResult(session, ev.toolCallId, !ev.isError, out, preview);
         break;
       }
     }

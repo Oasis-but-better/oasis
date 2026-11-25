@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildLeadCatalog } from "./catalog.ts";
+import type { WorkerCliStatus } from "../contract/index.ts";
+import { buildLeadCatalog, defaultLeadProvider, mergeLeadCatalogs, vendorLeadCatalog } from "./catalog.ts";
 import type { KeySource } from "./keys.ts";
 import type { Registry } from "../tui/registry.ts";
 
@@ -36,5 +37,26 @@ describe("buildLeadCatalog", () => {
   it("lists an extra provider once named, and a raw key bills by the token", async () => {
     const c = await buildLeadCatalog(reg, keys({ groq: "gsk_x" }), ["groq"]);
     expect(c[0]).toMatchObject({ id: "groq", billing: "api", ready: true });
+  });
+});
+
+describe("vendor leads", () => {
+  const cli = (provider: WorkerCliStatus["provider"], signed_in: boolean, installed = true): WorkerCliStatus =>
+    ({ provider, installed, signed_in, checked_at: "2026-11-25T00:00:00Z", ...(provider === "codex" ? { models: [{ id: "gpt-6", name: "GPT-6" }] } : {}) });
+
+  it("lists installed CLIs with a runtime, CLI default first, signed-in as ready", () => {
+    const v = vendorLeadCatalog([cli("codex", true), cli("claude-code", false), cli("gemini", true, false), cli("kimi", true)], (p) => p !== "kimi");
+    expect(v.map((p) => p.id)).toEqual(["claude-code", "codex"]);
+    expect(v[1]).toMatchObject({ name: "Codex", billing: "subscription", ready: true, runtime: "vendor" });
+    expect(v[1]!.models.map((m) => m.id)).toEqual(["default", "gpt-6"]);
+  });
+
+  it("defaults to Claude Code when signed in, else a ready vendor, else a ready API provider", async () => {
+    const pi = await buildLeadCatalog(reg, keys({ deepseek: "sk-x" }));
+    const all = (clis: WorkerCliStatus[]) => mergeLeadCatalogs(vendorLeadCatalog(clis, () => true), pi);
+    expect(defaultLeadProvider(all([cli("codex", true), cli("claude-code", true)]))).toBe("claude-code");
+    expect(defaultLeadProvider(all([cli("codex", true), cli("claude-code", false)]))).toBe("codex");
+    expect(defaultLeadProvider(all([cli("claude-code", false)]))).toBe("deepseek");
+    expect(defaultLeadProvider(mergeLeadCatalogs([], []))).toBeUndefined();
   });
 });

@@ -46,6 +46,8 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/workspace/handlers.ts` | `createWorkspaceHandlers`: `workspace.create/update/archive/restore/delete`, `repo.add/remove`; `WorkerControl` hook |
 | `src/workspace/workspace.test.ts` | Stream F tests for workspace handlers (real temp git repos) |
 | `src/agent/lead.ts` | `LeadAgent`: turn loop, steer/follow-up, pause/resume, crash recovery, compaction triggers, usage rows |
+| `src/agent/vendorLead.ts`, `vendorLead.test.ts` | `VendorLead` (a `LeadAgent`): the lead on a worker CLI's runtime and sign-in; input from the log, vendor events as lead events, read-only request policy, resume by `vendor_session` |
+| `src/agent/mcp.ts`, `mcpBridge.ts` | `LeadMcpHost`: Unix-socket MCP server for the lead's `oasis.*` and `browser_*` tools; the stdio bridge a vendor starts |
 | `src/agent/attachments.ts` | Attachment limits, classify (image, text, file), saved copy under `<workspace>/.oasis/attachments`, `.oasis/` git exclude, user-message rendering |
 | `src/agent/request.ts`, `view.ts` | Request builder (model input from the log only) and the compaction-aware log view |
 | `src/agent/prompt.ts` | System prompt layers, pushback levels, per-workspace prompt snapshot |
@@ -103,7 +105,7 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/workers/process.test.ts` | Process-group kill, SIGKILL escalation, env allowlist tests |
 | `src/workers/index.ts` | Re-exports of the stream |
 | `src/workers/*.test.ts`, `fakeAcpAgent.mjs` | Golden, mapper, adapter, runtime (`runtime.test.ts`: app-server, ACP, Claude SDK fakes), scheduler and manager tests; fake ACP agent (`--permission`, `--hang`, `--log`) |
-| `src/daemon/daemon.ts` | Composition root `startDaemon(opts)`: store, Bus (each log line once), workspace/GitHub/worker managers, lead per `agent_provider`, lead tools, every handler, reader, dictation host, server; wakes the lead from Bus events; recovery on start |
+| `src/daemon/daemon.ts` | Composition root `startDaemon(opts)`: store, Bus (each log line once), workspace/GitHub/worker managers, lead per `agent_provider` (pi loop, or `VendorLead` on a worker CLI id, with one `LeadMcpHost`), lead catalog with vendor entries and the new-install default, lead tools, every handler, reader, dictation host, server; wakes the lead from Bus events; recovery on start |
 | `src/daemon/handlers.ts` | `chat.send`, `ask.answer`, `plan.start`, `session.compact`, `settings.update`, `apikey.set/remove`; `provider.*` stubs (ack error); `forwardEvents` (log lines onto the Bus, `workspace.create` ack `{workspace}`); `createReader` for `pr.diff`, `task.transcript`, `evidence.get` |
 | `src/daemon/toolStatus.ts`, `stats.ts` | `probeTools`: git, gh, xcodebuild (simulator count), Tailscale for the snapshot `tools`; `weekStats`: Profile's last-7-days counts from the session log |
 | `src/daemon/profile.test.ts` | Tests for tools, week stats, usage cache split, prompt name |
