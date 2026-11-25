@@ -29,7 +29,9 @@ import { codexHome, workerHome, workerHomeEnv } from "../workers/homes.ts";
 import { SETTINGS_ID } from "../github/handlers.ts";
 import { createLeadHandlers, createReader, createUnimplemented, dedupEvents, forwardEvents, planKey } from "./handlers.ts";
 import { apiKeyOnly, keychainCredentialStore } from "./credentials.ts";
-import type { KeySource } from "./keys.ts";
+import { migrateLegacyKeys, vaultKeySource, type KeySource } from "./keys.ts";
+import { createMemoryVault, openVault, type Vault } from "./vault.ts";
+import { PUSH_KEY_ACCOUNT } from "../push/index.ts";
 import { createGithubLogin } from "./githubLogin.ts";
 import { piAiCatalog, piAiProviders, type ProviderResolver } from "./provider.ts";
 import { buildLeadCatalog, defaultLeadProvider, mergeLeadCatalogs, vendorLeadCatalog } from "./catalog.ts";
@@ -54,7 +56,12 @@ export interface DaemonOptions {
   tailnet?: Tailnet;
   /** Default 7878; 0 picks a free port. */
   port?: number;
+  /** The legacy Keychain source: its items move into the vault on start. Used directly only when no vault is open (tests). */
   keys: KeySource;
+  /** The vault. Default: opened at start (`oasis-vault`, else the Keychain fallback) when `cliRunner` is set, else none. */
+  vault?: Vault;
+  /** `oasis-vault` binary. Default `<dataDir>/../bin/oasis-vault`. */
+  vaultHelperPath?: string;
   clock?: Clock;
   /** The lead's model per provider id. Default: pi-ai's catalog. */
   providers?: ProviderResolver;
@@ -96,6 +103,8 @@ export interface Daemon {
   readonly bus: Bus;
   readonly server: OasisServer;
   readonly manager: WorkerManager;
+  /** Secrets at rest: Oasis's own keys (scope `oasis`) and workspace environment values. */
+  readonly vault: Vault;
   /** The lead serving a workspace. */
   lead(workspace: string): LeadAgent;
   /** Resolves when no worker run or lead turn is in progress. */
@@ -141,9 +150,18 @@ function withPlanRecord(tool: LeadTool, bus: Bus): LeadTool {
 
 export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   const clock = opts.clock ?? systemClock;
+  // The vault holds Oasis's own keys (scope `oasis`) and every workspace's environment values. Opened first: the
+  // daemon.pid must already name this process, because `oasis-vault` checks its parent against it.
+  const opened = opts.vault ?? (opts.cliRunner ? await openVault({ dataDir: opts.dataDir, runner: opts.cliRunner, helperPath: opts.vaultHelperPath ?? join(opts.dataDir, "..", "bin", "oasis-vault") }) : undefined);
+  const vault = opened ?? createMemoryVault();
+  // A vault that could not open its file is memory only: keep reading the Keychain then.
+  const useVault = opened !== undefined && (opts.vault !== undefined || opened.protection !== "memory");
+  const keys: KeySource = useVault ? vaultKeySource(vault) : opts.keys;
   // Key values are cached so the store can redact them and the balance poller can read them synchronously.
   const keyCache = new Map<string, string>();
-  const store = new Store({ dataDir: opts.dataDir, clock, knownSecrets: () => [...keyCache.values()] });
+  // Every value the daemon holds: the log scrubbers and the store's redaction both use this.
+  const secrets = (): string[] => [...keyCache.values(), ...vault.values()];
+  const store = new Store({ dataDir: opts.dataDir, clock, knownSecrets: secrets });
   const bus = dedupEvents(createBus<BusTopics>());
   const stops: (() => void)[] = [];
   const closers: (() => Promise<unknown>)[] = [];
@@ -151,8 +169,10 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   try {
     // The chosen lead provider's key is cached too (redaction).
     const chosen = store.get<Partial<Settings>>("settings", SETTINGS_ID)?.agent_provider;
+    // Keychain items from before the vault (or saved by `oasis setup`) move in; each is deleted after a verified copy.
+    if (useVault) await migrateLegacyKeys(opts.keys, vault, [...KEY_ACCOUNTS, PUSH_KEY_ACCOUNT, ...(chosen ? [chosen] : []), ...Object.keys(store.get<Partial<Settings>>("settings", SETTINGS_ID)?.api_keys ?? {})]);
     for (const a of new Set<string>([...KEY_ACCOUNTS, ...(chosen ? [chosen] : [])])) {
-      const k = apiKeyOnly(await opts.keys.get(a));
+      const k = apiKeyOnly(await keys.get(a));
       if (k) keyCache.set(a, k);
     }
 
@@ -167,7 +187,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     const workspaces = new WorkspaceManager(gh, opts.workspacesRoot);
     const rawDir = join(store.dataDir, "worker-raw");
     const run = opts.run ?? spawnRunner;
-    const adapterDeps = { run, rawDir, clock, secrets: () => [...keyCache.values()], putBlob: (kind: string, data: string) => store.putBlob(kind, data) };
+    const adapterDeps = { run, rawDir, clock, secrets, putBlob: (kind: string, data: string) => store.putBlob(kind, data) };
     const settingsNow = () => store.get<Partial<Settings>>("settings", SETTINGS_ID);
     // Live runtimes (daemon/workers.md, "Runtimes"). Claude: the Agent SDK unless `claude_runtime: "print"`. Codex:
     // app-server when the installed CLI has it (checked once at start), else `codex exec`. ACP agents: only when on PATH.
@@ -215,7 +235,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       return findOnPath(ACP_AGENTS[p].bin) ? new AcpRuntime(ACP_AGENTS[p], { run, putBlob: adapterDeps.putBlob }) : undefined;
     };
     const isVendor = (p: string): p is WorkerProvider => (WORKER_PROVIDERS as readonly string[]).includes(p);
-    const credentialStore = keychainCredentialStore(opts.keys);
+    const credentialStore = keychainCredentialStore(keys);
     const providers = opts.providers ?? piAiProviders(credentialStore);
     let leadTools: ReturnType<typeof createLeadTools>;
     const balance = opts.balanceFetch
@@ -235,7 +255,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         if (!runtime) throw new Error(`no lead runtime for ${provider} on this Mac`);
         const vl = new VendorLead({
           store, clock, bus, tools: leadTools.tools, provider, runtime, mcp: mcpHost, ...(model ? { model } : {}),
-          rawDir: join(store.dataDir, "lead-raw"), secrets: () => [...keyCache.values()],
+          rawDir: join(store.dataDir, "lead-raw"), secrets,
           env: () => workerHomeEnv(settingsNow(), provider, opts.userHome),
           onLimits: (limits) => manager.noteLimits(limits),
           // The vendor lead runs on the CLI's own account: the same plan windows its workers report.
@@ -261,7 +281,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         l = new LeadAgent({
           store, clock, bus, model: p.model, streamFn: p.streamFn, tools: leadTools.tools,
           // Oasis's own agent takes API keys only: usage is always by the token. Subscriptions run in the vendor CLIs.
-          getApiKey: async (provider) => apiKeyOnly(await opts.keys.get(provider)),
+          getApiKey: async (provider) => apiKeyOnly(await keys.get(provider)),
           // The workspace's own limit, else the settings' limit (`oasis` terminal setup).
           contextLimit: (w) => store.get<Workspace>("workspaces", w)?.context_limit ?? store.get<Partial<Settings>>("settings", SETTINGS_ID)?.context_limit,
           // `compact_model` names another provider/model to write summaries; unresolved: the lead's own.
@@ -304,7 +324,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       const s = store.get<Partial<Settings>>("settings", SETTINGS_ID);
       const extra = [s?.agent_provider, ...store.list<Workspace>("workspaces").map((w) => w.agent_provider), ...Object.keys(s?.api_keys ?? {})]
         .filter((x): x is string => typeof x === "string" && !isVendor(x));
-      if (!opts.providers) piCatalog = await buildLeadCatalog(piAiCatalog(), opts.keys, extra);
+      if (!opts.providers) piCatalog = await buildLeadCatalog(piAiCatalog(), keys, extra);
       catalog = mergeLeadCatalogs(vendors, piCatalog);
       bus.emit("state", { entity: "lead_catalog", id: "global", value: { providers: catalog } });
       // A new install has no lead chosen: Claude Code when signed in, else whatever is ready (daemon/agent-loop.md, "Vendor lead").
@@ -382,7 +402,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     // Push goes out only when set up and on; `server` is created below, so the connection check looks it up late.
     let serverRef: OasisServer | undefined;
     const push = new PushService({
-      store, bus, keys: opts.keys, clock, transport: opts.apns ?? http2Transport(), appConnected: () => serverRef?.appConnected ?? false,
+      store, bus, keys: keys, clock, transport: opts.apns ?? http2Transport(), appConnected: () => serverRef?.appConnected ?? false,
     });
     const pool = new KeyPool({ cooldownMinutes: 5, clock });
     const all = forwardEvents(
@@ -397,7 +417,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
           },
         }),
         ...createLeadHandlers({
-          store, keys: opts.keys, lead,
+          store, keys: keys, lead,
           setMaxWorkers: (n) => manager.setMaxWorkers(n),
           keyChanged: (provider, key) => {
             if (key) keyCache.set(provider, key);
@@ -405,7 +425,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
             void refreshCatalog().catch(() => undefined);
           },
         }),
-        ...createPushHandlers({ keys: opts.keys, changed: () => push.jwt.reset() }),
+        ...createPushHandlers({ keys: keys, changed: () => push.jwt.reset() }),
         createRefreshHandler(refresher),
         ...createUnimplemented(),
       ],
@@ -422,9 +442,9 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     const dictation: DictationHost = {
       async start(id, send) {
         // One Keychain entry may hold several Groq keys (space, comma or newline separated); the pool rotates them.
-        const keys = groqKeys(await opts.keys.get("groq"));
-        if (keys.length === 0) throw new Error("no Groq key stored: set one with apikey.set");
-        pool.setKeys(keys);
+        const groq = groqKeys(await keys.get("groq"));
+        if (groq.length === 0) throw new Error("no Groq key stored: set one with apikey.set");
+        pool.setKeys(groq);
         const vocabulary = [
           ...store.list<{ name: string }>("workspaces").map((w) => w.name),
           ...store.list<{ id: string }>("repos").map((r) => r.id.split("/").pop() ?? r.id),
@@ -456,13 +476,14 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         const next = await runReadiness({
           runner: opts.cliRunner,
           awakeHeld: () => awake?.state.held ?? false,
+          vaultProtection: () => vault.protection,
           leadCredential: async () => {
             const provider = settingsNow()?.agent_provider ?? "deepseek";
             const cli = workerClis.find((w) => w.provider === provider);
             if ((WORKER_PROVIDERS as readonly string[]).includes(provider)) {
               return { provider, vendor: VENDOR_LABEL[provider as WorkerProvider], present: Boolean(cli?.installed && cli.signed_in) };
             }
-            return { provider, present: Boolean(apiKeyOnly(await opts.keys.get(provider))) };
+            return { provider, present: Boolean(apiKeyOnly(await keys.get(provider))) };
           },
           autostart: () => existsSync(opts.plistPath ?? resolvePaths({ ...process.env, ...(opts.userHome ? { OASIS_USER_HOME: opts.userHome } : {}) }).plist),
         });
@@ -564,7 +585,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     if (!opts.gh) stops.push(startPrSync({ store, bus, gh }));
 
     return {
-      host, port, store, bus, server, manager, lead,
+      host, port, store, bus, server, manager, vault, lead,
       async idle() {
         await manager.idle();
         for (const w of store.list<{ id: string }>("workspaces")) for (const l of leads.values()) await l.whenIdle(w.id);

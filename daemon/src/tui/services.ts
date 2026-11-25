@@ -37,7 +37,8 @@ export function realServices(ctx: CliContext, exit: () => void): Services {
   return {
     ctx,
     models,
-    keys,
+    // A key lives in the daemon's vault: the daemon's status says it is set. The Keychain still answers for one `oasis setup` just saved.
+    keys: { has: async (p) => Boolean(client?.state.settings.api_keys?.[p]?.set) || keys.has(p) },
     fetch: globalThis.fetch,
     async connect() {
       if (client && !client.closed) return client;

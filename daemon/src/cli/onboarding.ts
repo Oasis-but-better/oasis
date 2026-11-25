@@ -10,6 +10,7 @@ import { daemonRunning, startDaemon, stopDaemon } from "./daemonctl.ts";
 import { hasKey, PROVIDER_KEYS, setKey } from "./keychain.ts";
 import { autostartOn } from "./launchd.ts";
 import { tailnetStep } from "./tailnetStep.ts";
+import { installVault, vaultDirOf } from "./vaultSetup.ts";
 import { powerWarnings } from "../daemon/readiness.ts";
 
 export const BANNER = String.raw`
@@ -52,6 +53,8 @@ export async function runOnboarding(ctx: CliContext): Promise<boolean> {
   for (const dir of [paths.root, paths.data, paths.logs, paths.workspaces]) mkdirSync(dir, { recursive: true });
   io.say(`     ${paths.root}  (data, database, logs)`);
   io.say(`     ${paths.workspaces}  (workspaces)`);
+  const vault = await installVault(ctx, vaultDirOf(ctx.entry));
+  io.say(`     vault: ${vault.message}`);
 
   io.say();
   io.say("3/5  Provider keys (macOS Keychain; input is hidden)");
