@@ -2,7 +2,7 @@
 
 The workspace agent (`agent:<workspace>`) is the one agent Oasis owns. Workers are vendor CLIs that change often; this loop does not. It is an orchestrator, not a coding agent: it reads, plans, asks, delegates, reviews and merges. It never edits code.
 
-The lead runs either on Oasis's own loop (pi-agent-core over a model API or sign-in, below) or on a worker CLI's own runtime and sign-in ("Vendor lead"). Both write the same session log.
+The lead runs either on Oasis's own loop (pi-agent-core over a model API key, below) or on a worker CLI's own runtime and sign-in ("Vendor lead"). Both write the same session log.
 
 
 ## Building blocks
@@ -149,10 +149,10 @@ A decision is something the user settled that the agent must keep to. The log is
 
 ## Cost and balance
 
-The lead can run on an API key or on a subscription, and the two are not comparable. Each lead provider is marked `billing: api` or `billing: subscription`:
+Oasis's own loop takes API keys only. It never signs in to a Claude, ChatGPT or other subscription plan, so its usage never counts against one. Subscriptions are used only through the vendor CLIs: the vendor lead and the workers. Each lead provider is marked `billing: api` or `billing: subscription`:
 
-- **API** (DeepSeek and similar): money is the measure. Show cost, balance and averages.
-- **Subscription** (pi-ai signs in by OAuth to ChatGPT Plus/Pro through its Codex provider, GitHub Copilot, and Kimi For Coding; its catalog lists no Claude subscription login): plan windows are the measure. Show each window's share used and reset time, like the worker plans. Tokens and cache ratios still show. No dollar figure, because a catalog price would be misleading.
+- **API** (every provider on Oasis's own loop): money is the measure. Show cost, balance and averages. A provider with no API-key login (sign-in only, such as `openai-codex`) is not offered. A stored sign-in left by an earlier version is ignored and not read; deleting the provider's key removes it.
+- **Subscription** (a vendor lead, `runtime: "vendor"`): plan windows are the measure. They are the CLI's own windows, shown in its row like the worker plans. Tokens and cache ratios still show. No dollar figure, because a catalog price would be misleading.
 
 For both:
 
@@ -168,7 +168,7 @@ For both:
 
 - Provider errors retry with backoff (3 tries) at the step boundary, never mid-tool.
 - After that the agent stops: an error row in the chat and a system inbox item, with Retry. It never switches model silently.
-- **Usage limits wait for the reset.** When the failure is a limit (`rate_limited` or `quota_exceeded`) and its reset is known, the `error` event also carries `resume_at`. The reset comes from the error text (`resets_at`, `retry-after`), else, for a Claude plan, from the lead's own plan windows in the LimitBook (the lead's own `source: "lead"` row, the earliest reset of a window at 95% or more; only when the lead signs in with a subscription; a response with `anthropic-ratelimit-unified-status: rejected` marks its window full). The lead then makes no call for that workspace: new messages wait in the log. At `resume_at` the daemon runs the stopped turn again, which reads everything that arrived. With an API key a limit error that names no reset waits 5 minutes. A park whose reset has passed never holds back a new message. A restart reads the same from the log (an `error` with `resume_at` and no `turn_started` after it) and arms the timer again, or resumes at once when the reset has passed. Retry by hand runs a turn at once, which ends the wait.
+- **Usage limits wait for the reset.** When the failure is a limit (`rate_limited` or `quota_exceeded`) and its reset is known, the `error` event also carries `resume_at`. The reset comes from the error text (`resets_at`, `retry-after`), else, for a vendor lead, from the CLI's own plan windows in the LimitBook (the earliest reset of a window at 95% or more). The lead then makes no call for that workspace: new messages wait in the log. At `resume_at` the daemon runs the stopped turn again, which reads everything that arrived. With an API key a limit error that names no reset waits 5 minutes. A park whose reset has passed never holds back a new message. A restart reads the same from the log (an `error` with `resume_at` and no `turn_started` after it) and arms the timer again, or resumes at once when the reset has passed. Retry by hand runs a turn at once, which ends the wait.
 - **`lead_fallback_model`** (setting, `provider/model`, default none): at a limit with a known reset the lead switches to this model instead of waiting. The `error` event names it in `fallback_model`, the turn runs again at once on it, and every turn uses it until `resume_at`; then the lead's own model is back. A limit hit on the fallback itself waits for its reset. This is the one model switch the lead makes, and the chat shows it. The fallback keeps the lead's billing label and context limit setting; compaction still uses the lead's own (or `compact_model`).
 
 ## App changes this needs

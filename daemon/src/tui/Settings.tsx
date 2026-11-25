@@ -1,4 +1,4 @@
-// Settings: lead, keys and sign-ins (status only), worker CLI, max workers, pushback, auto-rebase, push notifications, devices, autostart, update.
+// Settings: lead, keys (status only), worker CLI, max workers, pushback, auto-rebase, push notifications, devices, autostart, update.
 
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -13,7 +13,7 @@ import type { CommandArgs, KeepAwakeMode, Pushback, ReadinessCheck, WorkerProvid
 import type { TokenRow } from "../store/index.ts";
 import { listDeviceRows } from "./admin.ts";
 import type { DaemonClient } from "./client.ts";
-import { LeadSetup, OAuthStep } from "./LeadSetup.tsx";
+import { LeadSetup } from "./LeadSetup.tsx";
 import { saveKey } from "./leadChoice.ts";
 import { mintCode } from "./localPair.ts";
 import { buildProviderRows, formatTokens, type ProviderRow } from "./registry.ts";
@@ -46,7 +46,7 @@ export function Settings({ client, onBack }: { client: DaemonClient; onBack: () 
     case "menu": {
       const items = [
         { id: "lead" as const, label: "Lead agent", value: `${s.agent_provider ?? "-"}/${s.agent_model ?? "default"} · compact at ${s.context_limit ? formatTokens(s.context_limit) : "model window"}` },
-        { id: "keys" as const, label: "Keys and sign-ins", value: "" },
+        { id: "keys" as const, label: "Keys", value: "" },
         { id: "worker" as const, label: "Default worker CLI", value: s.worker_provider ?? "antigravity" },
         { id: "max" as const, label: "Max workers", value: String(s.max_workers ?? 3) },
         { id: "pushback" as const, label: "Pushback", value: s.pushback ?? "balanced" },
@@ -179,12 +179,12 @@ function Readiness({ client, onBack }: { client: DaemonClient; onBack: () => voi
   );
 }
 
-interface CredRow { id: string; kind: "key" | "sign-in" }
+interface CredRow { id: string; kind: "key" }
 
 function Keys({ client, onBack }: { client: DaemonClient; onBack: () => void }) {
   const svc = useServices();
   const [rows, setRows] = useState<CredRow[]>();
-  const [mode, setMode] = useState<{ m: "list" } | { m: "act"; row: CredRow } | { m: "key"; id: string } | { m: "add" } | { m: "oauth"; p: ProviderRow }>({ m: "list" });
+  const [mode, setMode] = useState<{ m: "list" } | { m: "act"; row: CredRow } | { m: "key"; id: string } | { m: "add" }>({ m: "list" });
   const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
   const [tick, setTick] = useState(0);
   const providers = buildProviderRows(svc.models);
@@ -192,11 +192,8 @@ function Keys({ client, onBack }: { client: DaemonClient; onBack: () => void }) 
 
   useEffect(() => {
     let live = true;
-    (async () => {
-      const out: CredRow[] = keyed.map((id) => ({ id, kind: "key" }));
-      for (const p of providers) if (p.oauth && !keyed.includes(p.id) && (await svc.keys.has(p.id))) out.push({ id: p.id, kind: "sign-in" });
-      if (live) setRows(out.sort((a, b) => a.id.localeCompare(b.id)));
-    })();
+    const out: CredRow[] = keyed.map((id) => ({ id, kind: "key" }));
+    if (live) setRows(out.sort((a, b) => a.id.localeCompare(b.id)));
     return () => void (live = false);
   }, [tick, keyed.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -218,17 +215,16 @@ function Keys({ client, onBack }: { client: DaemonClient; onBack: () => void }) 
       </Box>
     );
   }
-  if (mode.m === "oauth") return <OAuthStep provider={mode.p} onBack={() => setMode({ m: "list" })} onDone={() => done(true, `signed in to ${mode.p.name}`)} />;
   if (mode.m === "add") {
     return (
       <Box key="add" flexDirection="column">
-        <Title>Add a key or sign-in</Title>
+        <Title>Add a key</Title>
         <Pick
-          items={providers.filter((p) => p.key || p.oauth)}
+          items={providers.filter((p) => p.key)}
           match={(p) => `${p.name} ${p.id}`}
           height={14}
           render={(p) => <Text>{p.name.padEnd(28)}<Text dimColor>{p.auth}</Text></Text>}
-          onSelect={(p) => setMode(p.key ? { m: "key", id: p.id } : { m: "oauth", p })}
+          onSelect={(p) => setMode({ m: "key", id: p.id })}
           onCancel={() => setMode({ m: "list" })}
         />
       </Box>
@@ -236,7 +232,7 @@ function Keys({ client, onBack }: { client: DaemonClient; onBack: () => void }) 
   }
   if (mode.m === "act") {
     const row = mode.row;
-    const items = row.kind === "key" ? ["Replace the key", "Remove", "Back"] : ["Remove the sign-in", "Back"];
+    const items = ["Replace the key", "Remove", "Back"];
     return (
       <Box key="act" flexDirection="column">
         <Title>{row.id} ({row.kind})</Title>
@@ -246,16 +242,8 @@ function Keys({ client, onBack }: { client: DaemonClient; onBack: () => void }) 
           onSelect={async (t) => {
             if (t === "Replace the key") return setMode({ m: "key", id: row.id });
             if (t === "Back") return setMode({ m: "list" });
-            if (row.kind === "key") {
-              const a = await client.command("apikey.remove", { provider: row.id });
-              return done(a.ok, a.ok ? `${row.id} key removed` : a.error ?? "failed");
-            }
-            try {
-              await svc.models.logout(row.id);
-              done(true, `${row.id} signed out`);
-            } catch (e) {
-              done(false, (e as Error).message);
-            }
+            const a = await client.command("apikey.remove", { provider: row.id });
+            done(a.ok, a.ok ? `${row.id} key removed` : a.error ?? "failed");
           }}
           onCancel={() => setMode({ m: "list" })}
         />
@@ -265,12 +253,12 @@ function Keys({ client, onBack }: { client: DaemonClient; onBack: () => void }) 
   const items: (CredRow | "add")[] = [...(rows ?? []), "add"];
   return (
     <Box key="list" flexDirection="column">
-      <Title>Keys and sign-ins</Title>
+      <Title>Keys</Title>
       <Text dimColor>Status only. A value is never shown.</Text>
       {rows === undefined ? <Text dimColor>checking the Keychain…</Text> : null}
       <Pick
         items={items}
-        render={(r, sel) => (r === "add" ? <Text bold={sel}>+ Add a key or sign-in</Text> : <Text bold={sel}>{r.id.padEnd(28)}<Text color="green">{r.kind === "key" ? "key set" : "signed in"}</Text></Text>)}
+        render={(r, sel) => (r === "add" ? <Text bold={sel}>+ Add a key</Text> : <Text bold={sel}>{r.id.padEnd(28)}<Text color="green">key set</Text></Text>)}
         onSelect={(r) => (r === "add" ? setMode({ m: "add" }) : setMode({ m: "act", row: r }))}
         onCancel={onBack}
       />

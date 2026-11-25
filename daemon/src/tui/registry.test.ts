@@ -9,9 +9,9 @@ const model = (id: string, contextWindow: number, cost = { input: 1, output: 4, 
 const fake: Registry = {
   getProviders: () => [
     { id: "deepseek", name: "DeepSeek", auth: { apiKey: { name: "DeepSeek key", login: () => 0 } } },
-    { id: "anthropic", name: "Anthropic", auth: { apiKey: { name: "key", login: () => 0 }, oauth: { name: "Claude Pro/Max", isSubscription: true } } },
-    { id: "openai-codex", name: "OpenAI Codex", auth: { oauth: { name: "ChatGPT Plus/Pro", isSubscription: true } } },
-    { id: "openrouter", name: "OpenRouter", auth: { apiKey: { name: "key", login: () => 0 }, oauth: { name: "OpenRouter OAuth" } } },
+    { id: "anthropic", name: "Anthropic", auth: { apiKey: { name: "key", login: () => 0 } } },
+    { id: "openai-codex", name: "OpenAI Codex", auth: {} },
+    { id: "openrouter", name: "OpenRouter", auth: { apiKey: { name: "key", login: () => 0 } } },
     { id: "amazon-bedrock", name: "Amazon Bedrock", auth: { apiKey: { name: "ambient" } } },
     { id: "typesafe", name: "TypeSafe", auth: { apiKey: { name: "key", login: () => 0 } } },
   ],
@@ -28,19 +28,17 @@ const fake: Registry = {
 
 describe("provider rows", () => {
   const rows = buildProviderRows(fake);
-  it("lists every provider that has models, sorted by name, with its auth column", () => {
-    expect(rows.map((r) => r.id)).toEqual(["amazon-bedrock", "anthropic", "deepseek", "openai-codex", "openrouter"]);
+  it("lists every provider that has models and takes a key (a sign-in-only provider is left out), sorted by name, with its auth column", () => {
+    expect(rows.map((r) => r.id)).toEqual(["amazon-bedrock", "anthropic", "deepseek", "openrouter"]);
     const by = Object.fromEntries(rows.map((r) => [r.id, r.auth]));
     expect(by.deepseek).toBe("key");
-    expect(by.anthropic).toBe("key · sign in (Claude Pro/Max)");
-    expect(by["openai-codex"]).toBe("sign in (ChatGPT Plus/Pro)");
-    expect(by.openrouter).toBe("key · sign in");
+    expect(by.anthropic).toBe("key");
+    expect(by.openrouter).toBe("key");
     expect(by["amazon-bedrock"]).toBe("env");
   });
   it("marks which auth a provider takes", () => {
-    const codex = rows.find((r) => r.id === "openai-codex")!;
-    expect(codex.key).toBe(false);
-    expect(codex.oauth?.name).toBe("ChatGPT Plus/Pro");
+    expect(rows.some((r) => r.id === "openai-codex")).toBe(false);
+    expect(rows.find((r) => r.id === "deepseek")!.key).toBe(true);
     expect(rows.find((r) => r.id === "amazon-bedrock")!.key).toBe(false);
   });
   it("authLabel handles a provider with neither flag", () => {
@@ -52,7 +50,7 @@ describe("filter", () => {
   const rows = buildProviderRows(fake);
   it("matches name or id, ignoring case", () => {
     expect(filterRows(rows, "deep").map((r) => r.id)).toEqual(["deepseek"]);
-    expect(filterRows(rows, "CODEX").map((r) => r.id)).toEqual(["openai-codex"]);
+    expect(filterRows(rows, "ROUTER").map((r) => r.id)).toEqual(["openrouter"]);
     expect(filterRows(rows, "bedrock").map((r) => r.id)).toEqual(["amazon-bedrock"]);
   });
   it("an empty query keeps everything; no match gives nothing", () => {

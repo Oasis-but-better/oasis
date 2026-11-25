@@ -459,13 +459,6 @@ struct MacSettings: View {
         ReadinessSection()
         SectionLabel(text: "Agents")
         Card {
-            if let a = store.leadAccount {
-                let line = [a.email, a.plan].compactMap { $0 }.joined(separator: " · ")
-                Row(icon: "sparks", title: "Lead agent", detail: line.isEmpty ? "Signed in" : line) {
-                    Text(a.provider).font(.mono(13)).foregroundStyle(T.ink2)
-                }
-                Hairline()
-            }
             ForEach(Array(store.listedProviders.enumerated()), id: \.element) { i, p in
                 if i > 0 { Hairline() }
                 Row(icon: p.icon, title: p.title, detail: store.isConnected(p) ? "\(p.version) · \(p.plan)" : (p == .claude ? "Run claude login on the Mac" : "\(p.version) · not signed in")) {

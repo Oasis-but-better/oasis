@@ -14,7 +14,7 @@ export interface ProviderKey {
 
 export const PROVIDER_KEYS: readonly ProviderKey[] = [
   { account: "deepseek", label: "DeepSeek API key (the lead agent)" },
-  { account: "groq", label: "Groq API key (dictation)" },
+  { account: "groq", label: "Groq API keys (dictation; several, space separated)" },
 ];
 
 export async function hasKey(runner: Runner, account: string): Promise<boolean> {

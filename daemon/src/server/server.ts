@@ -19,7 +19,7 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
 import type { RawData } from "ws";
 import type {
-  AckFrame, ClientFrame, CommandName, HelloFrame, KeepAwakeState, LeadAccount, ReadinessCheck, LeadCatalogProvider, ServerFrame, ToolStatus, WeekStats, WorkerCapabilities, WorkerCliStatus, WorkerProvider, StateFrame, TypedCommandFrame, UsageSummary,
+  AckFrame, ClientFrame, CommandName, HelloFrame, KeepAwakeState, ReadinessCheck, LeadCatalogProvider, ServerFrame, ToolStatus, WeekStats, WorkerCapabilities, WorkerCliStatus, WorkerProvider, StateFrame, TypedCommandFrame, UsageSummary,
 } from "../contract/index.ts";
 import { parseClientFrame } from "../contract/index.ts";
 import { MAX_ATTACHMENT_BYTES } from "../agent/attachments.ts";
@@ -97,8 +97,6 @@ export interface ServerOptions {
   keepAwake?: () => KeepAwakeState | undefined;
   /** The GitHub login of `gh`, for the snapshot. */
   githubLogin?: () => string | undefined;
-  /** The lead's own sign-in for the snapshot (`lead_account`). */
-  leadAccount?: () => LeadAccount | undefined;
   /** Handles `dictation.start` / `dictation.stop` and the binary frames between them. */
   dictation?: DictationHost;
   /** Tailscale identity. Without it there is no tailnet listener and the snapshot has no peers. */
@@ -191,7 +189,7 @@ export function createServer(opts: ServerOptions): OasisServer {
     const machine = self?.shortName
       ? { ...base, host: self.shortName, ...(self.hostName ? { name: self.hostName } : {}), ...(tailnetDomain ? { tailnet: tailnetDomain } : {}) }
       : base;
-    return buildSnapshot(store, machine, opts.usage, opts.leadCatalog, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.stats, opts.leadAccount?.(), opts.workerCaps, opts.readiness, opts.keepAwake);
+    return buildSnapshot(store, machine, opts.usage, opts.leadCatalog, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.stats, opts.workerCaps, opts.readiness, opts.keepAwake);
   };
 
   // ---- hello: snapshot, replay, then live (all synchronous, so no event slips between) ----

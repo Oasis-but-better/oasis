@@ -4,7 +4,7 @@ import type { LogEvent } from "./events.ts";
 import type { Command } from "./commands.ts";
 import type { WorkerProvider } from "./common.ts";
 import type {
-  EntityName, LeadAccount, LeadCatalogProvider, Machine, KeepAwakeState, ReadinessCheck, ToolStatus, WeekStats, WorkerCapabilities, WorkerCliStatus, Plan, PlanLimit, PullRequest, Settings, Task, UsageSummary, Workspace,
+  EntityName, LeadCatalogProvider, Machine, KeepAwakeState, ReadinessCheck, ToolStatus, WeekStats, WorkerCapabilities, WorkerCliStatus, Plan, PlanLimit, PullRequest, Settings, Task, UsageSummary, Workspace,
 } from "./entities.ts";
 
 // ---- From the app ----
@@ -51,8 +51,6 @@ export interface SnapshotFrame {
   worker_clis?: WorkerCliStatus[];
   /** What Oasis can do with each worker CLI. Fixed per daemon version. */
   worker_capabilities: Record<WorkerProvider, WorkerCapabilities>;
-  /** The lead's own sign-in (a Claude plan: plan and email). Absent for an API key or when unknown. */
-  lead_account?: LeadAccount;
   /** git, gh, xcodebuild and Tailscale on this Mac, as the tools report them. */
   tools?: ToolStatus[];
   /** The last 7 days from the session log, for Profile. */

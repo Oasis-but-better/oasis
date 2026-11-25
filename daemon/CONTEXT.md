@@ -69,7 +69,7 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/cli/logs.ts`, `pair.ts` | `oasis logs` JSONL from the events table; `oasis pair` code, `--list`, `--revoke` |
 | `src/cli/cli.test.ts` | CLI tests with a fake Runner and temp dirs only |
 | `src/tui/run.tsx`, `App.tsx` | Ink TUI entry (`oasis` with no args, `oasis setup`): `runTui`, App shell, Home menu, workspace picker |
-| `src/tui/Setup.tsx`, `LeadSetup.tsx`, `leadChoice.ts`, `signin.ts` | 6-step setup; lead provider/model/key-or-OAuth/live check/compaction; `saveLead`, `saveKey`, `liveCheck`; OAuth `signIn` |
+| `src/tui/Setup.tsx`, `LeadSetup.tsx`, `leadChoice.ts` | 6-step setup; lead provider/model/API key/live check/compaction; `saveLead`, `saveKey`, `liveCheck` |
 | `src/tui/Settings.tsx`, `Workspaces.tsx`, `TasksLogs.tsx`, `Chat.tsx` | Screens; Chat answers ask/approval/memory/plan cards by keyboard |
 | `src/tui/client.ts`, `localPair.ts`, `chatView.ts`, `format.ts`, `admin.ts` | WebSocket client + frame reducer, auto-pair (`~/.oasis/tui-token`, 0600), chat view model, text formatters, device rows |
 | `src/tui/registry.ts`, `services.ts`, `ui.tsx` | Provider/model rows, filter, compaction default; injected Services; TextField/Pick widgets |
@@ -97,7 +97,7 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/workers/jsonrpc.ts` | `RpcClient`: JSON-RPC lines over a child's stdio (server requests, notifications, raw log) |
 | `src/workers/claude.ts` `codex.ts` `antigravity.ts` | Fallback adapters and line mappers (Claude `-p` stream-json + sandbox settings; Codex exec + rollout limits); Antigravity = ACP runtime + `/usage` quota |
 | `src/workers/streamAdapter.ts` `process.ts` `channel.ts` `util.ts` `types.ts` | Shared adapter base, injectable process runner, event queue, raw log (redacted), types |
-| `src/workers/scheduler.ts` `worktree.ts` | Slot and plan-limit picking (`LimitBook`, `leadLimitReset`); worktree and commit helpers |
+| `src/workers/scheduler.ts` `worktree.ts` | Slot and plan-limit picking (`LimitBook`); worktree and commit helpers |
 | `src/workers/checkpoint.ts` | Hidden per-run refs `refs/oasis/task-N/run-M` (uncommitted work included), run diff, revert with a before-revert ref |
 | `src/workers/homes.ts` | `worker_homes`: per-CLI config folder env (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) |
 | `src/workers/capabilities.ts` | Capability sets per runtime (`CLAUDE_SDK_CAPS`, `CODEX_APP_SERVER_CAPS`, `acpCaps`, …), `workerCapabilities(adapters)` for the snapshot, `CONFIG_DIR_PROVIDERS` |
@@ -109,9 +109,9 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/daemon/handlers.ts` | `chat.send`, `ask.answer`, `plan.start`, `session.compact`, `settings.update`, `apikey.set/remove`; `provider.*` stubs (ack error); `forwardEvents` (log lines onto the Bus, `workspace.create` ack `{workspace}`); `createReader` for `pr.diff`, `task.transcript`, `evidence.get` |
 | `src/daemon/toolStatus.ts`, `stats.ts` | `probeTools`: git, gh, xcodebuild (simulator count), Tailscale for the snapshot `tools`; `weekStats`: Profile's last-7-days counts from the session log |
 | `src/daemon/profile.test.ts` | Tests for tools, week stats, usage cache split, prompt name |
-| `src/daemon/claudeProfile.ts`, `githubLogin.ts` | Lead's Claude plan and email from the OAuth profile endpoint (1 h cache); `gh api user` login for the snapshot (1 h cache) |
+| `src/daemon/githubLogin.ts` | `gh api user` login for the snapshot (1 h cache) |
 | `src/daemon/keys.ts`, `provider.ts`, `usage.ts` | `KeySource` (Keychain, in-memory for tests); lead model per provider (pi-ai catalog); snapshot `usage` from usage rows |
 | `src/daemon/keepAwake.ts`, `keepAwake.test.ts` | `KeepAwake`: holds `caffeinate -i -w <pid>` per `keep_awake` / `keep_awake_on_battery` (`pmset -g batt` every 60 s, 2 min grace after work); injected spawner, runner and clock |
 | `src/daemon/readiness.ts`, `readiness.test.ts` | `runReadiness`: sleep, autorestart, Tailscale, Keychain credential, autostart checks with hints; `powerWarnings` for `oasis setup` |
-| `src/daemon/credentials.ts`, `credentials.test.ts` | pi-ai `CredentialStore` over the Keychain: raw key as api_key, OAuth JSON chunked under `<provider>.oauth.<i>` with an `oasis-oauth:<n>` marker; `apiKeyOnly` hides the marker from `getApiKey` |
+| `src/daemon/credentials.ts`, `credentials.test.ts` | pi-ai `CredentialStore` over the Keychain: API keys only: a raw key as api_key; a leftover OAuth marker reads as nothing, writing an OAuth credential throws, `delete` still cleans old chunks; `apiKeyOnly` hides the marker from `getApiKey` |
 | `src/daemon/daemon.test.ts` | End to end over a real socket: pair, hello, workspace, chat deltas, plan, fake worker |

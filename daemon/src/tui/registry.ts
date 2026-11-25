@@ -7,7 +7,7 @@ export interface Registry {
   getProviders(): readonly {
     id: string;
     name: string;
-    auth: { apiKey?: { name: string; login?: unknown }; oauth?: { name: string; isSubscription?: boolean } };
+    auth: { apiKey?: { name: string; login?: unknown } };
   }[];
   getModels(provider?: string): readonly {
     id: string;
@@ -21,11 +21,10 @@ export interface Registry {
 export interface ProviderRow {
   id: string;
   name: string;
-  /** `key`, `env` (ambient credentials only), `sign in (<plan>)`, or both joined by ` · `. */
+  /** `key` or `env` (ambient credentials only). */
   auth: string;
   /** The provider takes a typed API key. */
   key: boolean;
-  oauth: { name: string } | undefined;
   models: number;
 }
 
@@ -42,19 +41,19 @@ export interface ModelRow {
 export function authLabel(p: ReturnType<Registry["getProviders"]>[number]): string {
   const parts: string[] = [];
   if (p.auth.apiKey) parts.push(p.auth.apiKey.login ? "key" : "env");
-  if (p.auth.oauth) parts.push(p.auth.oauth.isSubscription ? `sign in (${p.auth.oauth.name})` : "sign in");
   return parts.join(" · ");
 }
 
 export function buildProviderRows(reg: Registry): ProviderRow[] {
   return reg
     .getProviders()
+    // Oasis's own agent takes API keys only: a provider with no key auth (sign-in only) is not listed.
+    .filter((p) => p.auth.apiKey)
     .map((p) => ({
       id: p.id,
       name: p.name,
       auth: authLabel(p),
       key: Boolean(p.auth.apiKey?.login),
-      oauth: p.auth.oauth ? { name: p.auth.oauth.name } : undefined,
       models: reg.getModels(p.id).length,
     }))
     .filter((r) => r.models > 0)

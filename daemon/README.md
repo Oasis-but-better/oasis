@@ -54,7 +54,7 @@ Settled with the user on 2026-11-21.
    - A command writes its id, its events and its state change in one transaction, so a command resent after the app was offline applies once.
    - Large items are files referenced by id: full tool output, attachments, raw vendor logs, and opaque thinking replay data.
    - `oasis logs <session>` prints the log as JSONL; `-f` follows it. The wire format stays JSONL lines as in the example log.
-4. **Model API for the agent loop.** Any provider, through the public `@earendil-works/pi-ai` npm library, with `@earendil-works/pi-agent-core` for the loop (both MIT, exact pinned versions). DeepSeek is the first provider, on `deepseek-flash` in pi-ai's catalog. Usage is tracked as money for API providers and as plan windows for subscription providers. Details in [agent-loop.md](agent-loop.md).
+4. **Model API for the agent loop.** Any provider, through the public `@earendil-works/pi-ai` npm library, with `@earendil-works/pi-agent-core` for the loop (both MIT, exact pinned versions). DeepSeek is the first provider, on `deepseek-flash` in pi-ai's catalog. Oasis's own loop takes API keys only; subscriptions run only in their vendor CLIs. Usage is tracked as money for API providers and as plan windows for vendor leads. Details in [agent-loop.md](agent-loop.md).
 5. **WebSocket format.** JSON text frames.
    - The app opens with `hello {token, cursors: {<session>: <seq>}}`. The daemon replays newer events, then streams. An event frame is a log line exactly as stored.
    - Commands are `{id, cmd, args}`, with a UUID made on the phone. The daemon de-duplicates by `id` and answers `ack {id, ok, error}`.

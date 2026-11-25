@@ -153,15 +153,12 @@ struct PlanLimits: Identifiable {
     let windows: [LimitWindow]
     /// When the daemon last read the numbers.
     let updated: Date
-    /// Read from the lead's own provider replies (`source: "lead"`), not from the worker CLI: its plan is the lead's, not the CLI's.
-    var fromLead = false
 }
 
 extension AppStore {
-    /// "Claude · Max 20x". A row the lead's replies made has its own plan only; a worker CLI row falls back to the
-    /// CLI's plan.
+    /// "Claude · Max 20x". The row's own plan, else the CLI's plan.
     func limitTitle(_ l: PlanLimits) -> String {
-        let plan = l.plan ?? (l.fromLead || mode != .live ? nil : workerClis[l.provider]?.plan)
+        let plan = l.plan ?? (mode != .live ? nil : workerClis[l.provider]?.plan)
         guard let plan, !plan.isEmpty else { return l.provider.limitVendor }
         return "\(l.provider.limitVendor) · \(plan)"
     }

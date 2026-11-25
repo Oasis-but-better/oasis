@@ -276,7 +276,7 @@ export function parseClientFrame(input: unknown): Result<ClientFrame> {
   }
 }
 
-const isEntity = oneOf("workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "lead_account", "tool", "stats", "repo_overview", "repo_prs", "gh_pr");
+const isEntity = oneOf("workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "tool", "stats", "repo_overview", "repo_prs", "gh_pr");
 
 /** Parse a frame the daemon sent. Snapshot bodies are checked for their top-level keys only. */
 export function parseServerFrame(input: unknown): Result<ServerFrame> {

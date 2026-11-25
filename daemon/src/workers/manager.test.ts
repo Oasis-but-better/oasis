@@ -504,14 +504,13 @@ describe("slots and plan limits", () => {
 
   it("with no reset named, a limit stop waits for a full window of the worker CLI's rows, else 15 minutes", async () => {
     setWorkspace(null);
-    const row = (used: number, source?: "lead"): PlanLimit => ({
-      provider: "claude-code", ...(source ? { source } : {}), windows: [{ window: "5h", used, resets_at: "2999-02-01T00:00:00.000Z" }], read_at: "2026-11-21T00:00:00Z",
+    const row = (used: number): PlanLimit => ({
+      provider: "claude-code", windows: [{ window: "5h", used, resets_at: "2999-02-01T00:00:00.000Z" }], read_at: "2026-11-21T00:00:00Z",
     });
-    // The window fills while the run goes on; the lead's own row (another account) is full too, with a later reset.
+    // The window fills while the run goes on.
     claude.scripts.push({
       effect: () => {
         h.store.upsert("limits", "claude-code", row(1));
-        h.store.upsert("limits", "lead:claude-code", { ...row(1, "lead"), windows: [{ window: "5h", used: 1, resets_at: "2999-03-01T00:00:00.000Z" }] });
       },
       outcome: { finished: false, failed: true, failure: "rate_limit" },
     });
@@ -520,7 +519,6 @@ describe("slots and plan limits", () => {
     expect(task().status).toEqual({ kind: "waitingLimit", resume_at: "2999-02-01T00:00:00.000Z" });
     // A window that is not full says nothing about when the limit lifts: the 15 minute default.
     h.store.upsert("limits", "claude-code", row(0.3));
-    h.store.remove("limits", "lead:claude-code");
     claude.scripts.push({ outcome: { finished: false, failed: true, failure: "rate_limit" } });
     m.retry(1);
     await m.idle();

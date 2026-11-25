@@ -260,8 +260,6 @@ export interface PlanLimit {
   plan?: string;
   /** The account's email, when known. */
   account?: string;
-  /** `lead` when read from the lead's own provider replies (the `claude-code` row of a Claude subscription lead). Such a row is not replaced by the worker CLI's own account. Absent = read from the worker CLI. */
-  source?: "lead";
   windows: PlanLimitWindow[];
   /** When the daemon read it. */
   read_at: string;
@@ -366,8 +364,8 @@ export interface LeadCatalogModel {
 }
 
 /**
- * A provider the lead can run on, with its models. `billing` is `subscription` when the stored credential is a
- * sign-in (OAuth), else `api`. `ready` is true when a key or sign-in is stored on the Mac.
+ * A provider the lead can run on, with its models. Oasis's own loop takes API keys only, so its providers are `api`;
+ * a vendor CLI (`runtime: "vendor"`) is `subscription`. `ready` is true when a key is stored on the Mac (a vendor: signed in).
  */
 export interface LeadCatalogProvider {
   id: string;
@@ -450,14 +448,6 @@ export interface RunDiff {
   files: FileChange[];
 }
 
-/** The account the lead itself signs in with (a Claude plan's OAuth profile). Absent for an API key. */
-export interface LeadAccount {
-  /** pi-ai provider id, e.g. `anthropic`. */
-  provider: string;
-  plan?: string;
-  email?: string;
-}
-
 /** A dev tool on this Mac, read from the tool itself (daemon/src/daemon/toolStatus.ts). */
 export interface ToolStatus {
   name: "git" | "gh" | "xcodebuild" | "tailscale";
@@ -517,12 +507,10 @@ export interface EntityMap {
   evidence: { pr: number; items: unknown[] };
   /** Reply to `task.run_diff`, id `<task>:<run>`: the run's checkpoint against the one before (or the branch base). */
   run_diff: RunDiff;
-  /** The lead's provider and model choices, id `global`. Sent again when a key or sign-in changes. */
+  /** The lead's provider and model choices, id `global`. Sent again when a key or a CLI's sign-in changes. */
   lead_catalog: { providers: LeadCatalogProvider[] };
   /** One worker CLI's status, id = its provider. */
   worker_cli: WorkerCliStatus;
-  /** The lead's own sign-in, id `global`; `value: null` when there is none. */
-  lead_account: LeadAccount;
   /** One dev tool's status, id = its name. */
   tool: ToolStatus;
   /** The last 7 days, id `week`. Sent again on `refresh`. */
@@ -540,5 +528,5 @@ export interface EntityMap {
 export type EntityName = keyof EntityMap;
 
 export const ENTITY_NAMES = [
-  "workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "lead_account", "tool", "stats", "readiness", "keep_awake", "repo_overview", "repo_prs", "gh_pr",
+  "workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "tool", "stats", "readiness", "keep_awake", "repo_overview", "repo_prs", "gh_pr",
 ] as const satisfies readonly EntityName[];

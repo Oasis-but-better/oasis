@@ -103,9 +103,9 @@ function OtherKeys({ onNext, onBack }: { onNext: () => void; onBack: () => void 
   return (
     <Box flexDirection="column">
       <Title>Groq (dictation, optional)</Title>
-      <Text dimColor>Stored in the macOS Keychain. Input is hidden. Enter alone skips.</Text>
+      <Text dimColor>Stored in the macOS Keychain. Input is hidden. Enter alone skips. Paste 3–5 keys separated by spaces or commas; dictation rotates them so a rate limit on one key does not stop it.</Text>
       <TextField
-        label="Groq API key:"
+        label="Groq API keys:"
         hidden
         onCancel={onBack}
         onSubmit={async (v) => {

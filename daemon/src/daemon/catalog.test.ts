@@ -7,9 +7,9 @@ import type { Registry } from "../tui/registry.ts";
 const model = (id: string, contextWindow: number) => ({ id, contextWindow, maxTokens: 1, cost: { input: 0, output: 0, cacheRead: 0 } });
 const reg: Registry = {
   getProviders: () => [
-    { id: "anthropic", name: "Anthropic", auth: { apiKey: { name: "key", login: {} }, oauth: { name: "Claude", isSubscription: true } } },
+    { id: "anthropic", name: "Anthropic", auth: { apiKey: { name: "key", login: {} } } },
     { id: "deepseek", name: "DeepSeek", auth: { apiKey: { name: "key", login: {} } } },
-    { id: "openai-codex", name: "ChatGPT", auth: { oauth: { name: "ChatGPT", isSubscription: true } } },
+    { id: "openai-codex", name: "ChatGPT", auth: {} },
     { id: "groq", name: "Groq", auth: { apiKey: { name: "key", login: {} } } },
   ],
   getModels: (p?: string) =>
@@ -23,15 +23,21 @@ const keys = (stored: Record<string, string>): KeySource => ({
 });
 
 describe("buildLeadCatalog", () => {
-  it("gives real windows, sign-in billing, readiness, and drops dated ids", async () => {
-    const c = await buildLeadCatalog(reg, keys({ anthropic: "oasis-oauth:1" }));
+  it("gives real windows, api billing, readiness, and drops dated ids", async () => {
+    const c = await buildLeadCatalog(reg, keys({ anthropic: "sk-ant-x" }));
     expect(c[0]).toEqual({
-      id: "anthropic", name: "Anthropic", billing: "subscription", ready: true,
+      id: "anthropic", name: "Anthropic", billing: "api", ready: true,
       models: [{ id: "claude-opus-5-5", name: "claude-opus-5-5", window: 1_000_000 }, { id: "claude-haiku-4-5", name: "claude-haiku-4-5", window: 200_000 }],
     });
     expect(c.find((p) => p.id === "deepseek")).toMatchObject({ billing: "api", ready: false });
-    expect(c.find((p) => p.id === "openai-codex")).toMatchObject({ billing: "subscription", ready: false });
+    // A sign-in-only provider is not listed: Oasis's own agent takes API keys only.
+    expect(c.some((p) => p.id === "openai-codex")).toBe(false);
     expect(c.some((p) => p.id === "groq")).toBe(false);
+  });
+
+  it("a leftover OAuth marker is not a key: the provider is not ready", async () => {
+    const c = await buildLeadCatalog(reg, keys({ anthropic: "oasis-oauth:1" }));
+    expect(c.find((p) => p.id === "anthropic")).toMatchObject({ billing: "api", ready: false });
   });
 
   it("lists an extra provider once named, and a raw key bills by the token", async () => {

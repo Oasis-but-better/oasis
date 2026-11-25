@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { BalancePoller, LeadAgent, type RetryOptions } from "../agent/index.ts";
 import { LeadMcpHost } from "../agent/mcp.ts";
 import { VendorLead } from "../agent/vendorLead.ts";
-import { WORKER_PROVIDERS, type KeepAwakeState, type LeadAccount, type LeadCatalogProvider, type ReadinessCheck, type Task, type ToolStatus, type WorkerCliStatus, type LogEvent, type Plan, type Settings, type UsageSummary, type WorkerProvider, type Workspace } from "../contract/index.ts";
+import { WORKER_PROVIDERS, type KeepAwakeState, type LeadCatalogProvider, type ReadinessCheck, type Task, type ToolStatus, type WorkerCliStatus, type LogEvent, type Plan, type Settings, type UsageSummary, type WorkerProvider, type Workspace } from "../contract/index.ts";
 import { createBus } from "../core/bus.ts";
 import { systemClock } from "../core/clock.ts";
 import type { Bus, BusTopics, Clock, LeadTool } from "../core/index.ts";
@@ -24,14 +24,13 @@ import {
 import type { AgentRuntime } from "../workers/runtime.ts";
 import { workerCapabilities } from "../workers/capabilities.ts";
 import { WorkspaceManager, createWorkspaceHandlers } from "../workspace/index.ts";
-import { NEAR_LIMIT, leadLimitReset, nextReset } from "../workers/scheduler.ts";
+import { nextReset } from "../workers/scheduler.ts";
 import { codexHome, workerHome, workerHomeEnv } from "../workers/homes.ts";
 import { SETTINGS_ID } from "../github/handlers.ts";
 import { createLeadHandlers, createReader, createUnimplemented, dedupEvents, forwardEvents, planKey } from "./handlers.ts";
-import { apiKeyOnly, isOAuthMarker, keychainCredentialStore } from "./credentials.ts";
+import { apiKeyOnly, keychainCredentialStore } from "./credentials.ts";
 import type { KeySource } from "./keys.ts";
 import { createGithubLogin } from "./githubLogin.ts";
-import { createClaudeProfile } from "./claudeProfile.ts";
 import { piAiCatalog, piAiProviders, type ProviderResolver } from "./provider.ts";
 import { buildLeadCatalog, defaultLeadProvider, mergeLeadCatalogs, vendorLeadCatalog } from "./catalog.ts";
 import { probeWorkerClis } from "./workerStatus.ts";
@@ -105,6 +104,12 @@ export interface Daemon {
 }
 
 const KEY_ACCOUNTS = ["deepseek", "groq"] as const;
+
+/** The Groq keys in one stored value: split on spaces, commas or newlines, duplicates dropped. */
+export function groqKeys(stored: string | undefined | null): { id: string; key: string }[] {
+  const keys = [...new Set((stored ?? "").split(/[\s,]+/).filter(Boolean))];
+  return keys.map((key, i) => ({ id: `groq.${i + 1}`, key }));
+}
 const PAUSE_TOOLS = new Set(["oasis.propose_plan"]);
 
 /** `oasis.propose_plan` also records the plan entity, so `plan.start` and `oasis.start_task` have one to find. */
@@ -143,7 +148,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   const closers: (() => Promise<unknown>)[] = [];
 
   try {
-    // The chosen lead provider's key is cached too (redaction); an OAuth sign-in is not a raw key.
+    // The chosen lead provider's key is cached too (redaction).
     const chosen = store.get<Partial<Settings>>("settings", SETTINGS_ID)?.agent_provider;
     for (const a of new Set<string>([...KEY_ACCOUNTS, ...(chosen ? [chosen] : [])])) {
       const k = apiKeyOnly(await opts.keys.get(a));
@@ -189,6 +194,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       adapters,
     });
     const service = createWorkerService({ manager, store });
+    // An earlier version stored the lead's own Claude plan windows under this id. The lead no longer signs in to a plan.
+    store.remove("limits", "lead:claude-code");
 
     // ---- Command handlers ----
     const leads = new Map<string, LeadAgent>();
@@ -203,17 +210,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       return findOnPath(ACP_AGENTS[p].bin) ? new AcpRuntime(ACP_AGENTS[p], { run, putBlob: adapterDeps.putBlob }) : undefined;
     };
     const isVendor = (p: string): p is WorkerProvider => (WORKER_PROVIDERS as readonly string[]).includes(p);
-    // At most one write a minute: every lead request carries the headers.
-    let lastClaudeLimit = 0;
     const credentialStore = keychainCredentialStore(opts.keys);
-    const oauthProfile = createClaudeProfile(credentialStore);
-    const providers = opts.providers ?? piAiProviders(credentialStore, (l) => {
-      const now = clock.now().getTime();
-      // Near or at the limit every reading counts: the lead's resume time comes from it.
-      if (now - lastClaudeLimit < 60_000 && !l.windows.some((w) => w.used >= NEAR_LIMIT)) return;
-      lastClaudeLimit = now;
-      manager.noteLimits([l]);
-    }, oauthProfile);
+    const providers = opts.providers ?? piAiProviders(credentialStore);
     let leadTools: ReturnType<typeof createLeadTools>;
     const balance = opts.balanceFetch
       ? new BalancePoller({ fetch: opts.balanceFetch, getKey: () => keyCache.get("deepseek"), store, clock })
@@ -257,10 +255,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         const p = providers(ws.agent_provider, model);
         l = new LeadAgent({
           store, clock, bus, model: p.model, streamFn: p.streamFn, tools: leadTools.tools,
-          // A raw key wins; with an OAuth sign-in stored there is none and pi-ai uses the stored credential.
+          // Oasis's own agent takes API keys only: usage is always by the token. Subscriptions run in the vendor CLIs.
           getApiKey: async (provider) => apiKeyOnly(await opts.keys.get(provider)),
-          // An OAuth sign-in (e.g. a Claude plan) is a subscription: usage shows plan windows, not money.
-          getBilling: async () => (isOAuthMarker(await opts.keys.get(ws.agent_provider)) ? "subscription" : "api"),
           // The workspace's own limit, else the settings' limit (`oasis` terminal setup).
           contextLimit: (w) => store.get<Workspace>("workspaces", w)?.context_limit ?? store.get<Partial<Settings>>("settings", SETTINGS_ID)?.context_limit,
           // `compact_model` names another provider/model to write summaries; unresolved: the lead's own.
@@ -283,8 +279,6 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
               return undefined;
             }
           },
-          // A Claude plan's 429 names no reset: the lead's own windows (its own LimitBook row) do. An API key has none.
-          limitResetAt: (billing) => (p.model.provider === "anthropic" && billing === "subscription" ? leadLimitReset(manager.limits(), clock.now()) : undefined),
           ...(opts.retry ? { retry: opts.retry } : {}),
           ...(balance ? { balance } : {}),
         });
@@ -346,17 +340,6 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     };
     let tools: ToolStatus[] = [];
 
-    // The lead's own sign-in (a Claude plan's OAuth profile): plan and email for Profile. Nothing when it is an API key.
-    let leadAccount: LeadAccount | undefined;
-    const checkLeadAccount = async (): Promise<void> => {
-      const p = await oauthProfile();
-      const next: LeadAccount | undefined = p.plan || p.account
-        ? { provider: "anthropic", ...(p.plan ? { plan: p.plan } : {}), ...(p.account ? { email: p.account } : {}) }
-        : undefined;
-      if (JSON.stringify(next) === JSON.stringify(leadAccount)) return;
-      leadAccount = next;
-      bus.emit("state", { entity: "lead_account", id: "global", value: next ?? null });
-    };
     // A new config folder means another account: read the CLIs again now.
     let homesKey = JSON.stringify(settingsNow()?.worker_homes ?? {});
     stops.push(bus.on("state", (f) => {
@@ -375,7 +358,6 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       limits: () => manager.refreshLimits(),
       worker_clis: async () => {
         await checkClis();
-        await checkLeadAccount();
       },
       stats: async () => bus.emit("state", { entity: "stats", id: "week", value: weekStats(store, clock) }),
       readiness: async () => {
@@ -430,9 +412,10 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     // ---- Dictation ----
     const dictation: DictationHost = {
       async start(id, send) {
-        const key = await opts.keys.get("groq");
-        if (!key) throw new Error("no Groq key stored: set one with apikey.set");
-        pool.setKeys([{ id: "groq", key }]);
+        // One Keychain entry may hold several Groq keys (space, comma or newline separated); the pool rotates them.
+        const keys = groqKeys(await opts.keys.get("groq"));
+        if (keys.length === 0) throw new Error("no Groq key stored: set one with apikey.set");
+        pool.setKeys(keys);
         const vocabulary = [
           ...store.list<{ name: string }>("workspaces").map((w) => w.name),
           ...store.list<{ id: string }>("repos").map((r) => r.id.split("/").pop() ?? r.id),
@@ -507,14 +490,10 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       const timer = setInterval(() => void checkClis().catch(() => undefined), 15 * 60_000);
       stops.push(() => clearInterval(timer));
     }
-    void checkLeadAccount().catch(() => undefined);
-    const accountTimer = setInterval(() => void checkLeadAccount().catch(() => undefined), 15 * 60_000);
-    accountTimer.unref();
-    stops.push(() => clearInterval(accountTimer));
     const server = createServer({
       store, bus, clock, machine: opts.machine, port: opts.port ?? 7878,
       tailnet: opts.tailnet ?? (opts.cliRunner ? createTailnet({ runner: opts.cliRunner, port: opts.port || 7878 }) : undefined),
-      handlers: all, reader: createReader({ store, gh, repos, runDiff: (t, r) => manager.runDiff(t, r) }), usage, dictation, leadCatalog: () => catalog, workerClis: () => workerClis, workerCaps: () => workerCapabilities(adapters), readiness: () => readiness, keepAwake: () => awake?.state, leadAccount: () => leadAccount, tools: () => tools, stats: () => weekStats(store, clock),
+      handlers: all, reader: createReader({ store, gh, repos, runDiff: (t, r) => manager.runDiff(t, r) }), usage, dictation, leadCatalog: () => catalog, workerClis: () => workerClis, workerCaps: () => workerCapabilities(adapters), readiness: () => readiness, keepAwake: () => awake?.state, tools: () => tools, stats: () => weekStats(store, clock),
       ...(opts.cliRunner ? { githubLogin: createGithubLogin(opts.cliRunner, clock).get } : {}),
     });
 

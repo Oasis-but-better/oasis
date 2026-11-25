@@ -142,11 +142,8 @@ enum Mapper {
     static func planLimits(_ all: [JSON]) -> [PlanLimits] {
         var out: [PlanLimits] = []
         for p in Provider.allCases {
-            var rows = all.filter { Provider(wire: $0["provider"]?.string) == p }
+            let rows = all.filter { Provider(wire: $0["provider"]?.string) == p }
             guard !rows.isEmpty else { continue }
-            // The lead's own row (`source: "lead"`) is another account than the worker CLI's: shown only when the CLI has none.
-            let fromLead = rows.allSatisfy { $0["source"]?.string == "lead" }
-            if !fromLead { rows.removeAll { $0["source"]?.string == "lead" } }
             var windows: [LimitWindow] = []
             var updated = Date.distantPast
             let plan = rows.compactMap { $0["plan"]?.string }.first { !$0.isEmpty }
@@ -160,7 +157,7 @@ enum Mapper {
                                                resets: w["resets_at"]?.string.flatMap(Wire.date) ?? .now))
                 }
             }
-            out.append(PlanLimits(provider: p, plan: plan, windows: windows, updated: updated == .distantPast ? .now : updated, fromLead: fromLead))
+            out.append(PlanLimits(provider: p, plan: plan, windows: windows, updated: updated == .distantPast ? .now : updated))
         }
         return out
     }

@@ -1,37 +1,21 @@
 // pi-ai credentials in the Keychain, through the same `KeySource` as plain API keys.
-// An API key is stored raw under the provider id. An OAuth credential is JSON, split in chunks because
-// `security -i` takes one line of about 4 KB: the provider account holds a marker, the chunks sit under
-// `<provider>.oauth.<i>`. Nothing here logs a value.
+// Oasis's own agent takes API keys only: a key is stored raw under the provider id. Subscriptions run in their own
+// vendor CLI, never here. An OAuth sign-in stored by an earlier version leaves a marker under the provider id and
+// chunks under `<provider>.oauth.<i>`: `read` ignores it, `modify` refuses to write one, `delete` still cleans it.
+// Nothing here logs a value.
 
 import type { Credential, CredentialInfo, CredentialStore } from "@earendil-works/pi-ai";
 import type { KeySource } from "./keys.ts";
 
 const MARKER = "oasis-oauth:";
-const CHUNK = 2000;
+const OAUTH_REFUSED = "Oasis's own agent takes API keys only; subscriptions run in their own CLI";
 const chunkAccount = (provider: string, i: number) => `${provider}.oauth.${i}`;
 
 /** True for the marker an OAuth credential leaves under the provider id. */
 export const isOAuthMarker = (v: string | undefined): boolean => v !== undefined && v.startsWith(MARKER);
 
-/** The raw API key, or undefined when the account holds an OAuth credential or nothing. */
+/** The raw API key, or undefined when the account holds a leftover OAuth marker or nothing. */
 export const apiKeyOnly = (v: string | undefined): string | undefined => (v === undefined || isOAuthMarker(v) ? undefined : v);
-
-async function readOAuth(keys: KeySource, provider: string, marker: string): Promise<Credential | undefined> {
-  const n = Number(marker.slice(MARKER.length));
-  if (!Number.isInteger(n) || n < 1) return undefined;
-  let json = "";
-  for (let i = 0; i < n; i++) {
-    const part = await keys.get(chunkAccount(provider, i));
-    if (part === undefined) return undefined;
-    json += part;
-  }
-  try {
-    const c = JSON.parse(json) as Credential;
-    return c.type === "oauth" ? c : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 async function dropOAuth(keys: KeySource, provider: string, marker: string | undefined): Promise<void> {
   const n = marker && isOAuthMarker(marker) ? Number(marker.slice(MARKER.length)) : 0;
@@ -49,7 +33,7 @@ export function keychainCredentialStore(keys: KeySource, known: () => readonly s
   const read = async (id: string): Promise<Credential | undefined> => {
     const raw = await keys.get(id);
     if (raw === undefined) return undefined;
-    if (isOAuthMarker(raw)) return readOAuth(keys, id, raw);
+    if (isOAuthMarker(raw)) return undefined;
     return { type: "api_key", key: raw };
   };
   return {
@@ -68,19 +52,9 @@ export function keychainCredentialStore(keys: KeySource, known: () => readonly s
         const next = await fn(current);
         if (!next) return current;
         const old = await keys.get(id);
-        if (next.type === "api_key") {
-          if (next.key === undefined || !(await keys.set(id, next.key))) throw new Error(`could not store the ${id} key in the Keychain`);
-          await dropOAuth(keys, id, old);
-          return next;
-        }
-        const json = JSON.stringify(next);
-        const parts = Math.ceil(json.length / CHUNK);
-        for (let i = 0; i < parts; i++) {
-          if (!(await keys.set(chunkAccount(id, i), json.slice(i * CHUNK, (i + 1) * CHUNK)))) throw new Error(`could not store the ${id} sign-in in the Keychain`);
-        }
-        if (!(await keys.set(id, `${MARKER}${parts}`))) throw new Error(`could not store the ${id} sign-in in the Keychain`);
-        // Chunks of a longer earlier credential are now unused.
-        for (let i = parts; old && isOAuthMarker(old) && i < Number(old.slice(MARKER.length)); i++) await keys.remove(chunkAccount(id, i));
+        if (next.type !== "api_key") throw new Error(OAUTH_REFUSED);
+        if (next.key === undefined || !(await keys.set(id, next.key))) throw new Error(`could not store the ${id} key in the Keychain`);
+        await dropOAuth(keys, id, old);
         return next;
       }),
     delete: (id) =>

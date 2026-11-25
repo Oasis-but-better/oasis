@@ -55,7 +55,7 @@ The agent itself bills the API, so its cost is tracked separately and does not u
 
 ## Dictation
 
-- The iPhone records 16 kHz mono audio and streams it to the Mac. The daemon sends it to Groq Whisper `whisper-large-v3-turbo` through the round-robin key pool from `oasis-plugins/groq-voice`. Keys stay in the Oasis credential store on the Mac and never reach the phone.
+- The iPhone records 16 kHz mono audio and streams it to the Mac. The daemon sends it to Groq Whisper `whisper-large-v3-turbo` through the round-robin key pool from `oasis-plugins/groq-voice`. The one `groq` credential may hold several keys separated by spaces, commas or newlines (3–5 keep dictation clear of the per-key rate limit); the pool rotates them and rests a key that hits its limit. Keys stay in the Oasis credential store on the Mac and never reach the phone.
 - The prompt hint is the workspace's vocabulary: repo names, branch and file names from recent diffs, and task titles. That is how `EventChips.swift` comes back spelled right.
 - While recording, a draft of the latest 10 s arrives about every 1.5 s, shown in italics. Stop sends the whole recording once for the final text. Recordings stop at 2 minutes.
 - The transcript lands in the field for editing; dictation never sends.

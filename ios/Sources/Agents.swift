@@ -5,7 +5,7 @@ import SwiftUI
 
 // MARK: - Lead models
 
-/// One model of an API (or sign-in) provider the lead can run on.
+/// One model of an API provider (or a vendor CLI) the lead can run on.
 struct LeadModelInfo: Hashable {
     let id: String
     /// Full context window in tokens, from pi-ai's catalog.
@@ -14,8 +14,8 @@ struct LeadModelInfo: Hashable {
     var name: String? = nil
 }
 
-/// A provider the lead can run on. `api` providers bill by the token and need a key on the Mac;
-/// `subscription` providers sign in by OAuth and report plan windows instead of money.
+/// A provider the lead can run on. `api` providers bill by the token and need a key on the Mac (Oasis's own agent
+/// takes API keys only); `subscription` providers are vendor CLIs on their own sign-in and report plan windows.
 struct LeadProvider: Hashable, Identifiable {
     let id: String
     let title: String
@@ -23,7 +23,7 @@ struct LeadProvider: Hashable, Identifiable {
     /// True when the provider has a balance API the daemon can read.
     let hasBalance: Bool
     let models: [LeadModelInfo]
-    /// From the daemon's catalog: a key or sign-in is stored on the Mac. Nil in demo mode.
+    /// From the daemon's catalog: a key is stored on the Mac (a vendor CLI: signed in). Nil in demo mode.
     var ready: Bool? = nil
     /// A worker CLI (Claude Code, Codex, ...) runs the lead on its own sign-in (`runtime: "vendor"` in `lead_catalog`).
     var vendor = false
@@ -49,8 +49,6 @@ struct LeadProvider: Hashable, Identifiable {
                      models: [LeadModelInfo(id: "gpt-5", window: 400_000), LeadModelInfo(id: "gpt-5-mini", window: 400_000)]),
         LeadProvider(id: "google", title: "Google AI API", billing: .api, hasBalance: false,
                      models: [LeadModelInfo(id: "gemini-2.5-pro", window: 1_000_000), LeadModelInfo(id: "gemini-2.5-flash", window: 1_000_000)]),
-        LeadProvider(id: "openai-codex", title: "ChatGPT sign-in", billing: .subscription, hasBalance: false,
-                     models: [LeadModelInfo(id: "gpt-5-codex", window: 400_000)]),
     ]
 
     /// Providers that need an API key on the Mac.
@@ -239,9 +237,9 @@ extension AppStore {
         let lead = ws?.agentModel ?? leadModel
         guard mode == .live else { return UsageSummary.demo(for: lead) }
         var u = liveUsage ?? UsageSummary(billing: lead.billing, balance: nil, costToday: 0, cost7dAvg: 0, cachedIn: 0, uncachedIn: 0, out: 0)
-        // A subscription lead's plan windows are its vendor's plan limits (the daemon reads them from the lead's own replies).
-        if u.billing == .subscription, u.windows.isEmpty, lead.provider == "anthropic" {
-            u.windows = planLimits.first { $0.provider == .claude }?.windows ?? []
+        // A vendor lead's plan windows are its CLI's plan limits (the same row its workers report).
+        if u.billing == .subscription, u.windows.isEmpty, let p = Provider(wire: lead.provider) {
+            u.windows = planLimits.first { $0.provider == p }?.windows ?? []
         }
         return u
     }

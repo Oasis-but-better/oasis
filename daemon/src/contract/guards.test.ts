@@ -70,7 +70,7 @@ describe("frame guards", () => {
     expect(parseServerFrame({ type: "state", entity: "task", id: "44", value: null }).ok).toBe(true);
     expect(parseServerFrame({ type: "dictation", id: "d1", draft: "hel" }).ok).toBe(true);
     expect(parseServerFrame({ type: "event", event: lines[0] }).ok).toBe(true);
-    for (const entity of ["lead_account", "tool", "stats", "lead_catalog", "worker_cli"]) {
+    for (const entity of ["tool", "stats", "lead_catalog", "worker_cli"]) {
       expect(parseServerFrame({ type: "state", entity, id: "x", value: null }).ok).toBe(true);
     }
     expect(parseServerFrame({ type: "state", entity: "bogus", id: "1", value: 1 }).ok).toBe(false);

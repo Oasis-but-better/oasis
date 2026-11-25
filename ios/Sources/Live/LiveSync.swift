@@ -289,7 +289,6 @@ final class LiveSync {
             if let c = j["lead_catalog"] { s.settings["lead_catalog"] = c } // kept with the settings so the cache holds it
             if let w = j["worker_clis"] { s.settings["worker_clis"] = w }
             if let c = j["worker_capabilities"] { s.settings["worker_capabilities"] = c }
-            s.settings["lead_account"] = j["lead_account"] ?? .null
             if let t = j["tools"] { s.settings["tools"] = t }
             s.settings["stats"] = j["stats"] ?? .null
             s.settings["readiness"] = j["readiness"] ?? .null
@@ -333,10 +332,9 @@ final class LiveSync {
         return out
     }
 
-    /// The daemon's id of a plan limit row: `lead:<provider>` for the lead's own row, `<provider>:<group>`, else the provider.
+    /// The daemon's id of a plan limit row: `<provider>:<group>`, else the provider.
     static func limitKey(_ l: JSON) -> String? {
         guard let p = l["provider"]?.string else { return nil }
-        if l["source"]?.string == "lead" { return "lead:\(p)" }
         if let g = l["group"]?.string, !g.isEmpty { return "\(p):\(g)" }
         return p
     }
@@ -367,8 +365,6 @@ final class LiveSync {
             } else { s.settings[id] = v }
         case "lead_catalog":
             if let p = v?["providers"] { s.settings["lead_catalog"] = p }
-        case "lead_account":
-            s.settings["lead_account"] = v ?? .null
         case "worker_cli":
             var list = (s.settings["worker_clis"]?.array ?? []).filter { $0["provider"]?.string != id }
             if let v { list.append(v) }
@@ -901,11 +897,6 @@ final class LiveSync {
             for (k, v) in caps { if let p = Provider(wire: k) { map[p] = WorkerCaps(wire: v) } }
             if map != store.workerCaps { store.workerCaps = map }
         }
-        let la = s["lead_account"].flatMap { j -> LeadAccount? in
-            guard let p = j["provider"]?.string else { return nil }
-            return LeadAccount(provider: p, plan: j["plan"]?.string, email: j["email"]?.string)
-        }
-        if la != store.leadAccount { store.leadAccount = la }
         let tools = (s["tools"]?.array ?? []).compactMap(MacTool.init(wire:))
         if tools != store.macTools { store.macTools = tools }
         let checks = (s["readiness"]?.array ?? []).compactMap(ReadinessCheck.init(wire:))

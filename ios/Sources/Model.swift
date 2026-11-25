@@ -153,13 +153,6 @@ struct WorkerCaps: Equatable {
     }
 }
 
-/// The account the lead agent bills to (`lead_account`).
-struct LeadAccount: Equatable {
-    var provider: String
-    var plan: String?
-    var email: String?
-}
-
 enum CompactIdleMode: String, CaseIterable {
     case beforeCacheExpiry = "before_cache_expiry", onReturn = "on_return", never
     var title: String {
@@ -778,7 +771,6 @@ final class AppStore {
     var listedProviders: [Provider] {
         Provider.allCases.filter { ![.kimi, .gemini].contains($0) || (mode == .live && workerClis[$0]?.installed == true) }
     }
-    var leadAccount: LeadAccount?
     /// Sets (or with "" clears) the config folder a worker CLI runs with.
     func setWorkerHome(_ p: Provider, _ dir: String) {
         guard mode == .live else { return }
@@ -912,7 +904,7 @@ final class AppStore {
         live?.stop()
         waitingActions = []; dismissedInbox = []
         workspaces = []; tasks = []; prs = []; plans = [:]; startedPlans = []; picks = [:]; machines = []; otherLinks = [:]; apiKeys = [:]; liveUsage = nil; leadCatalog = []
-        liveLinks = [:]; liveSynced = [:]; livePlanLimits = []; workerClis = [:]; workerCaps = [:]; leadAccount = nil; githubLogin = nil; LiveActivities.shared.endAll()
+        liveLinks = [:]; liveSynced = [:]; livePlanLimits = []; workerClis = [:]; workerCaps = [:]; githubLogin = nil; LiveActivities.shared.endAll()
         weekStats = nil; macTools = []; macStartedAt = nil; macTailnet = nil; macVersion = nil; readiness = []; keepAwakeState = nil
         applyingRemote = true; userName = ""; applyingRemote = false
         link = .live
@@ -923,7 +915,7 @@ final class AppStore {
         live?.stop()
         mode = .demo
         UserDefaults.standard.set("demo", forKey: Self.modeKey)
-        liveLinks = [:]; liveSynced = [:]; livePlanLimits = []; workerClis = [:]; workerCaps = [:]; leadAccount = nil; githubLogin = nil; LiveActivities.shared.endAll()
+        liveLinks = [:]; liveSynced = [:]; livePlanLimits = []; workerClis = [:]; workerCaps = [:]; githubLogin = nil; LiveActivities.shared.endAll()
         weekStats = nil; macTools = []; macStartedAt = nil; macTailnet = nil; macVersion = nil; readiness = []; keepAwakeState = nil
         link = .live
         reset()

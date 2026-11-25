@@ -51,13 +51,11 @@ describe("snapshot github_login", () => {
       const m = { id: "m", name: "M", model: "x", version: "0" };
       expect(buildSnapshot(store, m, undefined, undefined, undefined, [], "octo-cat").github_login).toBe("octo-cat");
       expect("github_login" in buildSnapshot(store, m)).toBe(false);
-      // Capabilities always ride the snapshot; the lead's account only when known.
-      const snap = buildSnapshot(store, m, undefined, undefined, undefined, [], undefined, undefined, undefined, { provider: "anthropic", plan: "Max 20x", email: "me@example.com" }, () => workerCapabilities({ codex: { capabilities: () => CODEX_EXEC_CAPS }, antigravity: new AntigravityAdapter({ run: spawnRunner, rawDir: dir }) }));
+      // Capabilities always ride the snapshot.
+      const snap = buildSnapshot(store, m, undefined, undefined, undefined, [], undefined, undefined, undefined, () => workerCapabilities({ codex: { capabilities: () => CODEX_EXEC_CAPS }, antigravity: new AntigravityAdapter({ run: spawnRunner, rawDir: dir }) }));
       expect(snap.worker_capabilities.codex).toMatchObject({ resume: true, model_choice: true, config_dir: true, approvals: false });
       expect(snap.worker_capabilities.antigravity).toMatchObject({ config_dir: false, approvals: true, steer: false, runtime: "acp" });
       expect(snap.worker_capabilities.kimi.runtime).toBe("none");
-      expect(snap.lead_account).toEqual({ provider: "anthropic", plan: "Max 20x", email: "me@example.com" });
-      expect("lead_account" in buildSnapshot(store, m)).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

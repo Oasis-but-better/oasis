@@ -1,4 +1,4 @@
-// What the screens need from outside: the pi-ai registry, key status, the daemon connection, fetch, the browser.
+// What the screens need from outside: the pi-ai registry, key status, the daemon connection, fetch.
 // Tests pass fakes; `realServices` wires the real ones.
 
 import { createContext, useContext, useEffect, useState } from "react";
@@ -9,15 +9,13 @@ import type { KeySource } from "../daemon/index.ts";
 import type { DaemonClient } from "./client.ts";
 import { connectLocal } from "./localPair.ts";
 import type { Registry } from "./registry.ts";
-import type { AuthModels } from "./signin.ts";
 
 export interface Services {
   ctx: CliContext;
-  models: Registry & AuthModels & { logout(provider: string): Promise<void> };
+  models: Registry;
   /** Key status only: the UI never reads a key value. */
   keys: Pick<KeySource, "has">;
   fetch: typeof globalThis.fetch;
-  openUrl(url: string): void;
   /** Starts the daemon when it is down, then connects (cached while the socket is open). */
   connect(): Promise<DaemonClient>;
   /** Called when the user quits. */
@@ -41,10 +39,6 @@ export function realServices(ctx: CliContext, exit: () => void): Services {
     models,
     keys,
     fetch: globalThis.fetch,
-    openUrl(url) {
-      // Only web URLs, and the argument list keeps the URL one argument (no shell).
-      if (/^https?:\/\//i.test(url)) void ctx.runner.run("open", [url]);
-    },
     async connect() {
       if (client && !client.closed) return client;
       if (!daemonRunning(ctx)) {

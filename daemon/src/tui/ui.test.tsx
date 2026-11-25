@@ -37,10 +37,9 @@ const registry: Registry = {
 function services(fetchFn: typeof fetch): Services {
   return {
     ctx: { clock: { now: () => new Date("2026-11-21T10:00:00Z") } } as unknown as CliContext,
-    models: { ...registry, login: async () => ({ type: "oauth", access: "", refresh: "", expires: 0 }), getAuth: async () => undefined, logout: async () => {} },
+    models: registry,
     keys: { has: async () => false },
     fetch: fetchFn,
-    openUrl: () => {},
     connect: async () => { throw new Error("not used"); },
     exit: () => {},
   };

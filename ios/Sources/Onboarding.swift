@@ -168,7 +168,7 @@ struct OnboardingView: View {
     private var leadDetail: String {
         guard synced else { return "Waiting for the Mac…" }
         guard let p = leadProvider else { return "No agent chosen · run oasis on the Mac" }
-        return p.ready == true ? "\(p.title) · \(store.leadModel.model)" : "\(p.title) · no key or sign-in on the Mac"
+        return p.ready == true ? "\(p.title) · \(store.leadModel.model)" : "\(p.title) · \(p.vendor ? "not signed in" : "no key") on the Mac"
     }
 
     private func cliReady(_ p: Provider) -> Bool? {

@@ -188,9 +188,9 @@ export class WorkerManager {
     while (this.drives.size > 0) await Promise.allSettled([...this.drives]);
   }
 
-  /** Plan windows read outside a worker run, e.g. from the lead's Claude responses. */
+  /** Plan windows read outside a worker run: the vendor lead's stream, on the CLI's own account. */
   noteLimits(limits: PlanLimit[]): void {
-    this.limitBook.putLead(limits);
+    this.limitBook.put(limits);
   }
 
   /** The stored plan limits. */
@@ -665,7 +665,7 @@ export class WorkerManager {
     if (rt.resetAt && Date.parse(rt.resetAt) > now.getTime()) return new Date(rt.resetAt).toISOString();
     let soonest: number | undefined;
     for (const l of this.limitBook.all()) {
-      if (l.provider !== rt.provider || l.source === "lead") continue;
+      if (l.provider !== rt.provider) continue;
       for (const w of l.windows) {
         const t = Date.parse(w.resets_at);
         if (w.used >= FULL_WINDOW && t > now.getTime() && (soonest === undefined || t < soonest)) soonest = t;

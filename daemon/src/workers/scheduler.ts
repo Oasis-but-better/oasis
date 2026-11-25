@@ -13,10 +13,10 @@ export interface Queued {
   provider: WorkerProvider;
 }
 
-/** False when any window of the provider is at 95% or more and has not reset yet. Rows from the lead's own replies are another account: not counted. */
+/** False when any window of the provider is at 95% or more and has not reset yet. */
 export function hasHeadroom(limits: readonly PlanLimit[], provider: WorkerProvider, now: Date): boolean {
   for (const l of limits) {
-    if (l.provider !== provider || l.source === "lead") continue;
+    if (l.provider !== provider) continue;
     for (const w of l.windows) if (w.used >= NEAR_LIMIT && new Date(w.resets_at).getTime() > now.getTime()) return false;
   }
   return true;
@@ -26,26 +26,13 @@ export function hasHeadroom(limits: readonly PlanLimit[], provider: WorkerProvid
 export function nextReset(limits: readonly PlanLimit[], provider: WorkerProvider, now: Date): Date | null {
   let best: Date | null = null;
   for (const l of limits) {
-    if (l.provider !== provider || l.source === "lead") continue;
+    if (l.provider !== provider) continue;
     for (const w of l.windows) {
       const at = new Date(w.resets_at);
       if (w.used >= NEAR_LIMIT && at.getTime() > now.getTime() && (!best || at < best)) best = at;
     }
   }
   return best;
-}
-
-/** When the lead's own Claude plan frees up: the earliest future reset of a full window (95% or more) of the lead's own row (`source: "lead"`). */
-export function leadLimitReset(limits: readonly PlanLimit[], now: Date): string | undefined {
-  let best: Date | null = null;
-  for (const l of limits) {
-    if (l.provider !== "claude-code" || l.source !== "lead" || l.group) continue;
-    for (const w of l.windows) {
-      const at = new Date(w.resets_at);
-      if (w.used >= NEAR_LIMIT && at.getTime() > now.getTime() && (!best || at < best)) best = at;
-    }
-  }
-  return best?.toISOString();
 }
 
 /** First-in first-out, as many as free slots allow, skipping providers with no headroom. */
@@ -59,8 +46,8 @@ export function pickNext(queued: readonly Queued[], running: number, max: number
   return out;
 }
 
-/** The lead's row has its own key: the worker CLI may be signed in to another account and keeps the plain `claude-code` row. */
-export const limitId = (l: PlanLimit): string => (l.source === "lead" ? `lead:${l.provider}` : l.group ? `${l.provider}:${l.group}` : l.provider);
+/** The state id of a limit row: `<provider>`, or `<provider>:<group>` for a group. */
+export const limitId = (l: PlanLimit): string => (l.group ? `${l.provider}:${l.group}` : l.provider);
 
 /** Reads each provider account's windows, keeps them in the `limits` table and announces them. */
 export class LimitBook {
@@ -86,11 +73,6 @@ export class LimitBook {
     }
     this.put(fresh);
     return this.all();
-  }
-
-  /** Store limits read from the lead's own provider responses. They are tagged `source: "lead"` and kept in their own row: worker headroom and resume times never use it. */
-  putLead(fresh: readonly PlanLimit[]): void {
-    this.put(fresh.map((l) => ({ ...l, source: "lead" as const })));
   }
 
   /** Store limits and announce them. */
