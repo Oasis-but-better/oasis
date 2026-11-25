@@ -1048,7 +1048,7 @@ final class AppStore {
         macTools = [MacTool(name: "git", installed: true, version: "2.47.1"), MacTool(name: "gh", installed: true, version: "2.63.0"),
                     MacTool(name: "xcodebuild", installed: true, version: "27.0", simulators: 3), MacTool(name: "tailscale", installed: true, version: "1.80.2")]
         keepAwake = .whileWorking; keepAwakeOnBattery = false
-        keepAwakeState = KeepAwakeState(held: true, reason: "Working", onBattery: false)
+        keepAwakeState = KeepAwakeState(held: false, reason: "Nothing running", onBattery: false)
         readiness = ReadinessCheck.demo
         macStartedAt = Date.now.addingTimeInterval(-6 * 86_400 - 3 * 3600)
         macVersion = "0.1.0"

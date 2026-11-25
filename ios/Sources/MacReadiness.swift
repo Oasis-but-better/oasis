@@ -49,7 +49,7 @@ struct ReadinessCheck: Equatable, Identifiable {
 
     /// A Mac that is nearly ready: it stays down after a power cut.
     static let demo: [ReadinessCheck] = [
-        ReadinessCheck(id: "sleep", title: "Sleep", status: .ok, detail: "Oasis holds the Mac awake"),
+        ReadinessCheck(id: "sleep", title: "Sleep", status: .ok, detail: "System sleep is off"),
         ReadinessCheck(id: "autorestart", title: "Restart after power loss", status: .warn, detail: "Off: stays down after a power cut", hint: "sudo pmset -a autorestart 1"),
         ReadinessCheck(id: "tailscale", title: "Tailscale", status: .ok, detail: "Signed in as mac-mini"),
         ReadinessCheck(id: "keychain", title: "Lead credential", status: .ok, detail: "deepseek stored in the Keychain"),
@@ -69,7 +69,7 @@ struct KeepAwakeSection: View {
 
     var body: some View {
         @Bindable var store = store
-        SectionLabel(text: "Keep awake")
+        SectionLabel(text: "Power")
         Card {
             Menu {
                 ForEach(KeepAwakeMode.allCases, id: \.self) { m in Button(m.title) { store.keepAwake = m } }
