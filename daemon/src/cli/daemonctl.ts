@@ -68,6 +68,8 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
       ? `${ctx.clock.now().toISOString()} browser tools on (Chrome at ${browserPaths.chromeDir})`
       : `${ctx.clock.now().toISOString()} browser tools off: no Chrome at ${browserPaths.chromeDir}; run \`oasis setup\``,
   );
+  // Before startDaemon: it opens the vault, and `oasis-vault` releases the key only to the pid in this file.
+  writeFileSync(ctx.paths.pidFile, `${process.pid}\n`);
   const daemon = await startDaemonProcess({
     dataDir: ctx.paths.data,
     workspacesRoot: ctx.paths.workspaces,
@@ -77,9 +79,11 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
     balanceFetch: globalThis.fetch,
     cliRunner: realRunner,
     ...(browser ? { browser: playwrightLauncher(browserPaths) } : {}),
+  }).catch((e: unknown) => {
+    rmSync(ctx.paths.pidFile, { force: true });
+    throw e;
   });
   const { port } = daemon;
-  writeFileSync(ctx.paths.pidFile, `${process.pid}\n`);
   ctx.io.say(`${ctx.clock.now().toISOString()} oasis daemon ${ctx.version} listening on 127.0.0.1:${port} (pid ${process.pid})`);
   const tail = daemon.server.tailnetAddress;
   ctx.io.say(`${ctx.clock.now().toISOString()} ${tail ? `tailnet: listening on ${tail.host}:${tail.port}` : "tailnet: waiting for Tailscale"}`);

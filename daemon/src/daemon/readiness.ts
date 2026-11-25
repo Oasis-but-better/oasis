@@ -20,6 +20,17 @@ export interface ReadinessDeps {
   leadCredential: () => Promise<{ provider: string; present: boolean; vendor?: string }>;
   /** The LaunchAgent that starts the daemon is installed. */
   autostart: () => boolean;
+  /** How the vault is protected: "helper", "keychain-fallback" or "memory". Omitted: no vault check. */
+  vaultProtection?: () => string;
+}
+
+export const HINT_VAULT = "Run: oasis setup (needs an Apple Development signing identity in Xcode)";
+
+export function vaultCheck(protection: string): ReadinessCheck {
+  const title = "Vault";
+  if (protection === "helper") return { id: "vault", title, status: "ok", detail: "Locked by oasis-vault" };
+  if (protection === "keychain-fallback") return { id: "vault", title, status: "warn", detail: "Keychain fallback: no signing identity", hint: HINT_VAULT };
+  return { id: "vault", title, status: "warn", detail: "Not persisted: the vault file could not be opened", hint: HINT_VAULT };
 }
 
 /** One value from `pmset -g` output (`sleep 0`, `autorestart 1`). The word must stand alone: `displaysleep` is another key. */
@@ -72,7 +83,7 @@ export async function runReadiness(d: ReadinessDeps): Promise<ReadinessCheck[]> 
   const autostart: ReadinessCheck = d.autostart()
     ? { id: "autostart", title: "Autostart", status: "ok", detail: "LaunchAgent installed" }
     : { id: "autostart", title: "Autostart", status: "warn", detail: "Not set", hint: HINT_AUTOSTART };
-  return [sleepCheck(power, d.awakeHeld()), autorestartCheck(power), tailscale, keychain, autostart];
+  return [sleepCheck(power, d.awakeHeld()), autorestartCheck(power), tailscale, keychain, ...(d.vaultProtection ? [vaultCheck(d.vaultProtection())] : []), autostart];
 }
 
 /** Power checks only, for `oasis setup` before the daemon runs. Returns the warnings with their hints. */
