@@ -208,7 +208,7 @@ extension String {
 enum LimitText {
     /// "Resets 4:12 PM · in 2 h 10 min" within five hours, then "Resets Monday 9:00 AM", then the date.
     static func resets(_ d: Date, now: Date = .now) -> String {
-        if d <= now { return "Reset · waiting for new reading" }
+        if d <= now { return "Window reset" }
         let cal = Calendar.current
         let minutes = max(0, Int((d.timeIntervalSince(now) / 60).rounded(.up)))
         let time = d.formatted(date: .omitted, time: .shortened)
@@ -219,6 +219,17 @@ enum LimitText {
         if cal.isDateInTomorrow(d) { return "Resets tomorrow \(time)" }
         if minutes < 6 * 24 * 60 { return "Resets \(d.formatted(.dateTime.weekday(.wide))) \(time)" }
         return "Resets \(d.formatted(.dateTime.day().month(.abbreviated))) \(time)"
+    }
+
+    /// "in 2 h 10 min" within five hours, "tomorrow", then the short weekday ("Fri"), then the date. For one-line notices.
+    static func resetsShort(_ d: Date, now: Date = .now) -> String {
+        let cal = Calendar.current
+        let minutes = max(0, Int((d.timeIntervalSince(now) / 60).rounded(.up)))
+        if minutes < 5 * 60 { return "in \(duration(minutes))" }
+        if cal.isDateInToday(d) { return "today" }
+        if cal.isDateInTomorrow(d) { return "tomorrow" }
+        if minutes < 6 * 24 * 60 { return d.formatted(.dateTime.weekday(.abbreviated)) }
+        return d.formatted(.dateTime.day().month(.abbreviated))
     }
 
     static func duration(_ minutes: Int) -> String {
@@ -248,8 +259,12 @@ struct PlanLimitsBlock: View {
                         .lineLimit(1).layoutPriority(1)
                 }
                 Spacer(minLength: 0)
-                Text(store.link == .live ? "Updated \(LimitText.ago(limits.updated))" : store.syncedLabel)
-                    .font(.sans(13)).foregroundStyle(T.ink3).multilineTextAlignment(.trailing)
+                // Fresh readings say nothing; only an old one (or a link that is down) needs a note.
+                if store.link != .live {
+                    Text(store.syncedLabel).font(.sans(13)).foregroundStyle(T.ink3).multilineTextAlignment(.trailing)
+                } else if Date.now.timeIntervalSince(limits.updated) > 3600 {
+                    Text("Updated \(LimitText.ago(limits.updated))").font(.sans(13)).foregroundStyle(T.ink3).multilineTextAlignment(.trailing)
+                }
             }
             ForEach(Array(windows.enumerated()), id: \.element.id) { i, w in
                 if groupCount > 1, let g = w.group, i == 0 || windows[i - 1].group != g {
@@ -267,10 +282,103 @@ struct PlanLimitsBlock: View {
                         }
                     }
                     Meter(value: w.used, color: w.isStale() ? T.ink3 : usageTint(w.used)).opacity(w.isStale() ? 0.35 : 1)
-                    Text(LimitText.resets(w.resets)).font(.sans(14)).foregroundStyle(T.ink2)
+                    if !w.isStale() { Text(LimitText.resets(w.resets)).font(.sans(14)).foregroundStyle(T.ink2) }
                 }
             }
         }
+    }
+}
+
+extension AppStore {
+    /// The most-used live window of one provider; a window already reset counts only when nothing else is left.
+    func busiestWindow(_ l: PlanLimits) -> LimitWindow? {
+        l.windows.filter { !$0.isStale() }.max { $0.used < $1.used } ?? l.windows.first
+    }
+
+    /// A one-line warning for the busiest window at 80% or more, from the real readings. Nil below that.
+    /// The Mac queues a provider's tasks at 95%, so only then does the line say new tasks wait.
+    var limitNotice: String? {
+        let hot = planLimits.compactMap { l in busiestWindow(l).flatMap { $0.isStale() || $0.used < 0.8 ? nil : (l.provider, $0) } }
+        guard let (p, w) = hot.max(by: { $0.1.used < $1.1.used }) else { return nil }
+        let head = "\(p.shortName) \(w.label.lowercased()) \(Int((w.used * 100).rounded()))% · resets \(LimitText.resetsShort(w.resets))"
+        return w.used >= 0.95 ? head + " · new tasks wait" : head
+    }
+
+    /// True when a queued task of the workspace waits on a provider whose window is nearly full.
+    func waitingForLimit(_ ws: Workspace) -> Bool {
+        tasks(in: ws.id).contains { t in
+            guard case .queued = t.status, let l = planLimits.first(where: { $0.provider == t.provider }) else { return false }
+            return l.windows.contains { !$0.isStale() && $0.used >= 0.8 }
+        }
+    }
+}
+
+/// Home's limit warning: one line, shown only above 80%. Opens the Usage sheet.
+struct LimitNotice: View {
+    @Environment(AppStore.self) private var store
+    @State private var open = false
+
+    var body: some View {
+        if let text = store.limitNotice {
+            Button { open = true } label: {
+                HStack(spacing: 10) {
+                    Icon("warning-triangle", size: 18, color: T.warning)
+                    Text(text).font(.sans(14, relativeTo: .footnote)).foregroundStyle(T.ink).lineLimit(2).multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                    Chevron()
+                }
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(T.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .sheet(isPresented: $open) { UsageSheet() }
+        }
+    }
+}
+
+/// Profile's plan limits: one row per provider with its busiest window and a thin bar. Opens the Usage sheet for the rest.
+struct PlanLimitsSummary: View {
+    @Environment(AppStore.self) private var store
+    @State private var open = false
+
+    var body: some View {
+        Button { open = true } label: {
+            Card {
+                if store.planLimits.isEmpty {
+                    Text("No signed-in plan reports its limits.").font(.sans(15)).foregroundStyle(T.ink2).padding(16)
+                }
+                ForEach(Array(store.planLimits.enumerated()), id: \.element.id) { i, l in
+                    if i > 0 { Hairline() }
+                    row(l)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: $open) { UsageSheet() }
+    }
+
+    private func row(_ l: PlanLimits) -> some View {
+        let w = store.busiestWindow(l)
+        let stale = w?.isStale() ?? true
+        let used = stale ? 0 : (w?.used ?? 0)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Icon(l.provider.icon, size: 20, color: T.ink2).frame(width: 22)
+                ViewThatFits(in: .horizontal) {
+                    Text(w.map { "\(l.provider.shortName) · \($0.label.lowercased())" } ?? l.provider.shortName).lineLimit(1)
+                    Text(l.provider.shortName).lineLimit(1)
+                }
+                .font(.sans(16, relativeTo: .body)).foregroundStyle(T.ink)
+                Spacer(minLength: 8)
+                Text(stale ? "—" : "\(Int((used * 100).rounded()))%").font(.sans(15)).monospacedDigit()
+                    .foregroundStyle(!stale && used >= 0.7 ? usageTint(used) : T.ink2)
+                Chevron()
+            }
+            Meter(value: used, color: stale ? T.ink3 : usageTint(used), height: 3).padding(.leading, 32)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 13)
     }
 }
 

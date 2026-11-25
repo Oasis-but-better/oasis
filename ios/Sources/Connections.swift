@@ -17,14 +17,12 @@ extension Connection {
         }
     }
 
-    /// What the row says under the title: the account when connected, the vendor otherwise.
-    @MainActor func detail(_ store: AppStore) -> String {
+    /// What the row says after the title: the account when connected. Nothing otherwise.
+    @MainActor func detail(_ store: AppStore) -> String? {
         switch self {
-        case .agent(let p): return store.planLabel(p).map { "\(p.vendor) · \($0)" } ?? p.vendor
-        case .github:
-            let n = store.repoCount
-            return store.githubConnected ? [store.githubHandle.map { "@\($0)" }, n > 0 ? "\(n) \(n == 1 ? "repo" : "repos")" : nil].compactMap { $0 }.joined(separator: " · ") : "Pull requests and checks"
-        case .tailscale: return store.tailscaleConnected ? (store.macTailnet ?? "Reach the Mac from anywhere") : "Reach the Mac from anywhere"
+        case .agent(let p): store.planLabel(p)
+        case .github: store.githubConnected ? store.githubHandle.map { "@\($0)" } : nil
+        case .tailscale: store.tailscaleConnected ? store.macTailnet : nil
         }
     }
 }
@@ -35,19 +33,25 @@ struct ConnectionRow: View {
     @Environment(AppStore.self) private var store
     @Environment(\.push) private var push
     let connection: Connection
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         let on = store.isConnected(connection)
         Button { push(.connection(connection)) } label: {
-            Row(icon: connection.icon, title: connection.title, detail: connection.detail(store)) {
-                HStack(spacing: 10) {
-                    HStack(spacing: 6) {
-                        StatusDot(color: on ? T.success : T.ink3)
-                        Text(on ? "Connected" : "Not connected").font(.sans(13)).foregroundStyle(on ? T.ink2 : T.ink3)
-                    }
-                    Chevron()
+            HStack(spacing: 14) {
+                Icon(connection.icon, size: 20, color: T.ink2).frame(width: 22)
+                Text(connection.title).font(.sans(16, relativeTo: .body)).foregroundStyle(T.ink).lineLimit(1).layoutPriority(1)
+                Spacer(minLength: 8)
+                let note = on ? (connection.detail(store) ?? "") : "Not connected"
+                if !type.isAccessibilitySize {
+                    Text(note).font(.sans(13, relativeTo: .footnote)).foregroundStyle(on ? T.ink2 : T.ink3)
+                        .lineLimit(1).truncationMode(.middle)
                 }
+                StatusDot(color: on ? T.success : T.ink3)
+                Chevron()
             }
+            .padding(.horizontal, 16).padding(.vertical, 13)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

@@ -48,7 +48,7 @@ extension AppStore {
     func detail(of m: Machine) -> String {
         if mode == .live {
             switch link(of: m.id) {
-            case .live: return "Oasis \(m.version) · \(m.address)"
+            case .live: return "Oasis \(m.version)"
             case .reconnecting: return "Reconnecting · \(syncedLabel(of: m.id).lowercasedFirst)"
             case .unavailable: return "Not answering · \(syncedLabel(of: m.id).lowercasedFirst)"
             case .offline: return "This iPhone is offline"
@@ -56,7 +56,7 @@ extension AppStore {
         }
         if m.id == Self.home { return link == .live ? "Oasis \(m.version)" + (macUptime.map { " · up \($0)" } ?? "") : macDetail }
         switch link(of: m.id) {
-        case .live: return "Oasis \(m.version) · \(m.address)"
+        case .live: return "Oasis \(m.version)"
         case .unavailable: return "Not answering · lid closed since 8:40 AM"
         case .reconnecting: return "Reconnecting"
         case .offline: return "This iPhone is offline"
