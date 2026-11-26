@@ -13,7 +13,7 @@ How the session log on the Mac becomes what the app shows. These rules were writ
 |---|---|---|
 | `user_message` | Your bubble. Its `attachments` show above it: a photo as a thumbnail, any other file as a chip with its name. An upload still running shows a progress ring on its tile; a message may have only attachments | Your words. The iPhone that sent the files knows their names and thumbnails; another device shows a plain "Attachment" chip |
 | `turn_started`, `turn_ended` | Nothing; "Thinking" shows between them | Token counts go to the usage ring. `turn_started.runtime` is `oasis` (Oasis's own loop) or a worker CLI id (a vendor lead); a vendor lead's `turn_ended` (and a resuming `turn_started`) carry `vendor_session` |
-| `thinking` | One collapsed "Thought process" row, held until the next thing the agent says or does (or the end of the turn), so reads keep folding into one tools row. Opens to the whole text | The model's reasoning, one tap away. Its fields are under "Thinking" below |
+| `thinking` | One collapsed "Thought process" row (none when the run has no text: hidden thinking), held until the next thing the agent says or does (or the end of the turn), so reads keep folding into one tools row. Opens to the whole text | The model's reasoning, one tap away. Its fields are under "Thinking" below |
 | `tool_call` + `tool_result`, read-only (`Read`, `Bash`, `Grep`, `oasis.read_task`, `oasis.list_prs`, `oasis.read_evidence`) | Back-to-back calls fold into one tools row. A lone call is its own step: verb in sans, target in mono ("Ran `gh pr view 8`", "Read task 1"). Several read as a summary ("Ran 3 commands · read task 1") that opens to each call. Each call opens to its result: the event's `output` (the first 1,200 characters), else the preview's outcome ("5 matches in 1 files"). A failed call carries a "Failed" tag | Shows what the agent looked at and what came back, without a wall of output |
 | `assistant_text` | Agent text, streamed | The answer |
 | `oasis.ask_user` | Ask card above the composer: 1 to 3 questions, one page each, with Back, Skip and Next; Send on the last page | Blocks the turn. Leaves the chat when you answer. Pushback on a plan is also an `ask_user` |
@@ -67,7 +67,7 @@ thinking   visibility: full | summary | hidden | none
 - **The agent chat shows one "Thought process" row per run of thinking,** as in the table above. While the lead works, its live line reads "Thinking".
 - **The task transcript shows thinking as a "Thought process" row, except between two commands of one group,** where it goes inside the group under the command before it (see "Worker transcript rows"):
   - Text present: a collapsed "Thought process" row that opens to the text, marked "Summary" when `visibility` is `summary`.
-  - Tokens or time only: the same row, which does not open.
+  - Tokens or time only (hidden thinking): no row; it has nothing to open.
   - `none`: no row.
   - While a run of thinking has not ended, the live line at the bottom reads "Thinking".
 - **Nothing depends on thinking.** When a vendor starts sending text, only its adapter changes. When it stops, the row goes away.

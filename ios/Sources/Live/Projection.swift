@@ -292,7 +292,9 @@ struct AgentProjector {
     private mutating func flushThought(_ date: Date?) {
         guard let t = thought else { return }
         thought = nil
-        append(.action(icon: "brain", title: "Thought process", detail: t.isEmpty ? nil : t), date)
+        // Hidden thinking (a vendor that sends only a token count) has nothing to open: no row.
+        guard !t.isEmpty else { return }
+        append(.action(icon: "brain", title: "Thought process", detail: t), date)
     }
 
     private mutating func append(_ kind: ChatKind, _ date: Date?, attachments: [Attachment] = []) {
@@ -638,7 +640,9 @@ struct WorkerProjector {
     private mutating func flushThought() {
         guard let p = pending else { return }
         pending = nil
-        activity.append(Activity(phase: phase, icon: "brain", title: "Thought process", output: p.text.isEmpty ? nil : p.text, at: now))
+        // Hidden thinking has nothing to open: no row.
+        guard !p.text.isEmpty else { return }
+        activity.append(Activity(phase: phase, icon: "brain", title: "Thought process", output: p.text, at: now))
     }
 
     /// Thinking that has not ended yet: the transcript's live line reads "Thinking".
