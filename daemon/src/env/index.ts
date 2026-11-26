@@ -2,7 +2,7 @@ export { createEnvHandlers } from "./handlers.ts";
 export { looksLikeSecret, looksProduction } from "./guard.ts";
 export { MANIFEST_PATH, NAME_RE, loadRepoManifest, parseManifest, profileHash, setupHash, unionManifests } from "./manifest.ts";
 export type { Manifest, ManifestProfile, ManifestVar, Union } from "./manifest.ts";
-export { makeRedactor, redact, valueForms } from "./redact.ts";
+export { makeRedactor, makeStreamRedactor, MIN_SECRET_LEN, redact, valueForms } from "./redact.ts";
 export type { EnvEntry } from "./redact.ts";
 export { ProfileRunner, ENV_LOCAL, excludeLocal, ownerKeyOf } from "./run.ts";
 export type { RunArgs, RunResult } from "./run.ts";

@@ -5,8 +5,8 @@
 // never overwrites the file. Reads and writes are synchronous over an in-memory copy. Nothing here logs a value.
 
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { deleteKey, getKey, setKey } from "../cli/keychain.ts";
 import type { Runner } from "../cli/runner.ts";
 
@@ -17,10 +17,14 @@ export interface Vault {
   remove(scope: string, name: string): void;
   /** Names and metadata only. */
   list(scope: string): { name: string; set_at: string; tier?: string }[];
-  /** Every stored value, for log scrubbing. */
+  /** Every stored value. */
   values(): string[];
+  /** Scopes that hold at least one value. */
+  scopes(): string[];
   /** "helper" | "keychain-fallback" | "memory" */
   readonly protection: string;
+  /** Re-open the file on disk and decrypt it: the stored value as it reads from the file, not from memory. Undefined for a memory vault. */
+  readBack?(scope: string, name: string): string | undefined;
 }
 
 interface Entry {
@@ -36,9 +40,10 @@ export const FALLBACK_SERVICE = "dev.oasis.vault";
 export const FALLBACK_ACCOUNT = "master-fallback";
 const MAGIC = Buffer.from("OVLT\x01");
 
-function makeVault(data: Data, protection: string, persist: (d: Data) => void): Vault {
+function makeVault(data: Data, protection: string, persist: (d: Data) => void, readFile?: () => Data | undefined): Vault {
   return {
     protection,
+    ...(readFile ? { readBack: (scope: string, name: string) => readFile()?.[scope]?.[name]?.value } : {}),
     get: (scope, name) => data[scope]?.[name]?.value,
     set(scope, name, value, meta) {
       (data[scope] ??= {})[name] = { value, set_at: new Date().toISOString(), ...(meta?.tier ? { tier: meta.tier } : {}), ...(meta?.by ? { by: meta.by } : {}) };
@@ -52,6 +57,7 @@ function makeVault(data: Data, protection: string, persist: (d: Data) => void): 
     },
     list: (scope) => Object.entries(data[scope] ?? {}).map(([name, e]) => ({ name, set_at: e.set_at, ...(e.tier ? { tier: e.tier } : {}) })),
     values: () => Object.values(data).flatMap((s) => Object.values(s).map((e) => e.value)),
+    scopes: () => Object.keys(data),
   };
 }
 
@@ -82,12 +88,25 @@ export function decryptVault(file: Buffer, key: Buffer): Data | undefined {
   }
 }
 
-/** tmp + rename, so a crash leaves the old file or the new one, never half of one. */
-function writeAtomic(path: string, bytes: Buffer): void {
+/** tmp + fsync + rename + fsync of the folder, so a crash or power loss leaves the old file or the new one, never half of one. */
+export function writeAtomic(path: string, bytes: Buffer): void {
   const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, bytes, { mode: 0o600 });
+  const fd = openSync(tmp, "w", 0o600);
+  try {
+    let off = 0;
+    while (off < bytes.length) off += writeSync(fd, bytes, off, bytes.length - off);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
   chmodSync(tmp, 0o600);
   renameSync(tmp, path);
+  const dir = openSync(dirname(path), "r");
+  try {
+    fsyncSync(dir);
+  } finally {
+    closeSync(dir);
+  }
 }
 
 /** The master key from `oasis-vault release`, or undefined (helper missing, unsigned, or it refused the caller). */
@@ -118,6 +137,7 @@ export async function openVault(opts: { dataDir: string; runner: Runner; helperP
   const path = join(opts.dataDir, VAULT_FILE);
   const file = existsSync(path) ? readFileSync(path) : undefined;
   const persistWith = (key: Buffer) => (d: Data) => writeAtomic(path, encryptVault(d, key));
+  const readWith = (key: Buffer) => (): Data | undefined => (existsSync(path) ? decryptVault(readFileSync(path), key) : undefined);
 
   const helper = await helperKey(opts.runner, opts.helperPath);
   if (helper) {
@@ -131,12 +151,12 @@ export async function openVault(opts: { dataDir: string; runner: Runner; helperP
         await deleteKey(opts.runner, FALLBACK_ACCOUNT, FALLBACK_SERVICE);
       }
     }
-    if (data) return makeVault(data, "helper", persistWith(helper));
+    if (data) return makeVault(data, "helper", persistWith(helper), readWith(helper));
     return createMemoryVault();
   }
 
   const fb = await fallbackKey(opts.runner, true);
   if (!fb) return createMemoryVault();
   const data = file ? decryptVault(file, fb) : {};
-  return data ? makeVault(data, "keychain-fallback", persistWith(fb)) : createMemoryVault();
+  return data ? makeVault(data, "keychain-fallback", persistWith(fb), readWith(fb)) : createMemoryVault();
 }

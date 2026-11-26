@@ -86,6 +86,14 @@ describe("oasis run", () => {
     expect(k.sent[0]!.args).toMatchObject({ profile: "dev", stop: true });
   });
 
+  it("an empty task token fails: never the device link or local pairing", async () => {
+    const k = kit({ env: { OASIS_TASK_TOKEN: "" } });
+    expect(await runCli(["run", "dev"], k.ctx)).toBe(1);
+    expect(k.tokens).toEqual([]);
+    expect(k.sent).toEqual([]);
+    expect(k.said.join("\n")).toContain("OASIS_TASK_TOKEN is set but empty");
+  });
+
   it("prints the error when the daemon refuses", async () => {
     const k = kit({ reply: () => ({ ok: false, error: "profile dev is not approved" }) });
     expect(await runCli(["run", "dev"], k.ctx)).toBe(1);

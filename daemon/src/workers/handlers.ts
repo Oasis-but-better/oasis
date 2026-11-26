@@ -4,6 +4,7 @@
 
 import type { CommandArgs, CommandName, LineComment, PullRequest } from "../contract/index.ts";
 import type { CommandHandler } from "../core/index.ts";
+import { CommandRefused } from "../core/refusal.ts";
 import type { WorkerManager } from "./manager.ts";
 import { checkModel } from "./model.ts";
 import { truncate } from "./util.ts";
@@ -24,8 +25,16 @@ export function createWorkerHandlers(deps: {
   manager: WorkerManager;
   /** After an approval is answered: lets the lead close its paused `request_approval` card. */
   onApprovalAnswered?: (task: number, text: string, ok: boolean) => void;
+  /** Paste guard (daemon/environment.md): user text that looks like a secret never reaches a worker or the log. */
+  guard?: (text: string) => { name_hint: string } | null;
 }): CommandHandler<CommandName, never>[] {
   const m = deps.manager;
+  const guard = (...texts: (string | undefined)[]) => {
+    for (const t of texts) {
+      const hit = t ? deps.guard?.(t) : null;
+      if (hit) throw new CommandRefused("looks_like_secret", { name_hint: hit.name_hint });
+    }
+  };
 
   const allow: CommandHandler<"approval.allow", Ran & { call: string }> = {
     cmd: "approval.allow",
@@ -54,6 +63,7 @@ export function createWorkerHandlers(deps: {
   const deny: CommandHandler<"approval.deny", string> = {
     cmd: "approval.deny",
     async prepare(args: CommandArgs<"approval.deny">) {
+      guard(args.note);
       return m.approvalCommand(args.task, m.resolveApproval(args.task, args.call));
     },
     apply(tx, args, command) {
@@ -69,6 +79,7 @@ export function createWorkerHandlers(deps: {
   const note: CommandHandler<"task.note", undefined> = {
     cmd: "task.note",
     apply(tx, args) {
+      guard(args.text);
       tx.appendEvent(`worker:${args.task}`, { type: "message", role: "user", text: args.text });
       tx.afterCommit(() => m.resume(args.task, args.text));
       return { ok: true };
@@ -79,6 +90,7 @@ export function createWorkerHandlers(deps: {
     cmd: "task.retry",
     apply(tx, args) {
       if (args.model !== undefined) checkModel(args.model); // refuse a bad id before anything is written
+      guard(args.note);
       if (args.note) tx.appendEvent(`worker:${args.task}`, { type: "message", role: "user", text: args.note });
       tx.afterCommit(() => m.retry(args.task, args.note, args.model, args.permission));
       return { ok: true };
@@ -98,6 +110,7 @@ export function createWorkerHandlers(deps: {
   const requestChanges: CommandHandler<"pr.request_changes", undefined> = {
     cmd: "pr.request_changes",
     apply(tx, args) {
+      guard(args.note, ...(args.line_comments ?? []).map((c) => c.text));
       const pr = tx.get<PullRequest>("prs", String(args.pr));
       if (!pr) throw new Error(`unknown pr: ${args.pr}`);
       if (pr.state !== "open") throw new Error(`pr ${pr.id} is ${pr.state}, not open`);
@@ -131,6 +144,7 @@ export function createWorkerHandlers(deps: {
   const denyRequest: CommandHandler<"task.deny", undefined> = {
     cmd: "task.deny",
     async prepare(args: CommandArgs<"task.deny">) {
+      guard(args.note);
       await m.deny(args.task, args.request, args.note);
     },
     apply() {
@@ -142,6 +156,7 @@ export function createWorkerHandlers(deps: {
     cmd: "task.steer",
     async prepare(args: CommandArgs<"task.steer">) {
       if (!args.text.trim()) throw new Error("task.steer needs text");
+      guard(args.text);
       return m.steer(args.task, args.text);
     },
     apply(_tx, _args, live) {

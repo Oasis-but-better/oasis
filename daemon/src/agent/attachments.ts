@@ -130,6 +130,24 @@ export function loadAttachment(dir: string, folder: string | undefined, id: stri
   return { meta, kind: c.kind, ...(c.kind === "image" ? { data } : {}), ...(path ? { path } : {}) };
 }
 
+/**
+ * The text of an attachment for the paste guard: text/*, JSON, or any file that decodes as UTF-8 (what the lead would
+ * inline). Undefined for images and binary files.
+ */
+export function attachmentText(dir: string, id: string): string | undefined {
+  const meta = readMeta(dir, id);
+  if (!meta || IMAGE_TYPES.has(meta.type.toLowerCase())) return undefined;
+  let data: Buffer;
+  try {
+    data = readFileSync(join(dir, id));
+  } catch {
+    return undefined;
+  }
+  const type = meta.type.toLowerCase();
+  if (type.startsWith("text/") || type === "application/json" || type.endsWith("+json")) return data.toString("utf8");
+  return utf8(data);
+}
+
 /** `chat.send` check: at most 10, each uploaded and at most 20 MB. Throws a message the app shows. */
 export function checkAttachments(dir: string, ids: string[]): void {
   if (ids.length > MAX_ATTACHMENTS) throw new Error(`too many attachments (max ${MAX_ATTACHMENTS} per message)`);

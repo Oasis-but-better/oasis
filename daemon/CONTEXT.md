@@ -67,10 +67,10 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/cli/launchd.ts` | LaunchAgent plist writer, `autostartOn` / `autostartOff` |
 | `src/cli/slots.ts`, `update.ts` | Two-slot layout (`app/slots/a|b`, `current` symlink, `state.json`); `oasis update` stage, verify, swap, rollback |
 | `src/cli/env.ts`, `env.test.ts` | `oasis env list|set|remove|approve` (value from a hidden prompt or stdin, never argv) and `oasis run <profile>` (task token from `OASIS_TASK_TOKEN`, streamed output); fake-link tests |
-| `src/env/manifest.ts` | Parse and validate `.oasis/env.yml` (`yaml`), hashes bound to command text, union across repos |
-| `src/env/redact.ts`, `guard.ts` | `valueForms`/`makeRedactor` (`[NAME]` for raw, base64, base64url, URL, hex); paste guard `looksLikeSecret`, `looksProduction` |
+| `src/env/manifest.ts` | Parse and validate `.oasis/env.yml` (`yaml`), hashes bound to command text and var declarations, union across repo folders (the source of truth) |
+| `src/env/redact.ts`, `guard.ts` | `valueForms`/`makeRedactor`/`makeStreamRedactor` (`[NAME]` for raw, per-line, JSON-escaped, base64 at 3 offsets, base64url, URL, hex; stream carry-over); paste guard `looksLikeSecret`, `looksProduction` |
 | `src/env/service.ts`, `handlers.ts` | `EnvService` (state, vault status, approvals in `env_approvals`) and the `env.list/set/remove/approve/check` handlers; `env.set` never logs the value |
-| `src/env/tokens.ts`, `run.ts`, `host.ts` | Per-task tokens; `ProfileRunner` (profiles, setup, services, `.oasis/.env.local`); `env.run` host for the server |
+| `src/env/tokens.ts`, `run.ts`, `host.ts` | Per-task tokens; `ProfileRunner` (profiles and setup from the union, services, `.oasis/.env.local`, setup markers in the data dir); `env.run` host for the server |
 | `src/env/env.test.ts`, `env.e2e.test.ts` | Manifest, hashes, redaction, guard, tokens; end to end over a socket with a fake process |
 | `src/core/refusal.ts` | `CommandRefused`: a failed command that returns a structured result (`looks_like_secret`, `needs_confirm`) |
 | `src/daemon/vault.ts` | `Vault` interface and the in-memory vault; the encrypted vault replaces it |
@@ -121,7 +121,7 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/daemon/keys.ts`, `provider.ts`, `usage.ts` | `KeySource` (Keychain, in-memory for tests); lead model per provider (pi-ai catalog); snapshot `usage` from usage rows |
 | `src/daemon/keepAwake.ts`, `keepAwake.test.ts` | `KeepAwake`: holds `caffeinate -i -w <pid>` per `keep_awake` / `keep_awake_on_battery` (`pmset -g batt` every 60 s, 2 min grace after work); injected spawner, runner and clock |
 | `src/daemon/readiness.ts`, `readiness.test.ts` | `runReadiness`: sleep, autorestart, Tailscale, Keychain credential, autostart checks with hints; `powerWarnings` for `oasis setup` |
-| `src/daemon/vault.ts`, `vault.test.ts` | `Vault` (`openVault`, `createMemoryVault`): `vault.enc` AES-256-GCM, atomic 0600 writes; key from `oasis-vault release`, else Keychain fallback item, else memory; `keys.ts` adds `vaultKeySource` (scope `oasis`) and `migrateLegacyKeys` |
+| `src/daemon/vault.ts`, `vault.test.ts` | `Vault` (`openVault`, `createMemoryVault`): `vault.enc` AES-256-GCM, atomic fsynced 0600 writes; key from `oasis-vault release`, else Keychain fallback item, else memory; `keys.ts` adds `vaultKeySource` (scope `oasis`) and `migrateLegacyKeys` |
 | `vault/oasis-vault.swift`, `vault/build.sh` | Swift helper: master key in a Keychain item trusting only itself; `release` only to the daemon pid, node path and start argv recorded in `~/.oasis/vault.json`; `build.sh <identity-sha1> <out>` builds and codesigns |
 | `src/cli/vaultSetup.ts`, `vaultSetup.test.ts` | `installVault`: find the codesigning identity, build, `init`, write `vault.json`; used by `oasis setup` and `oasis update` |
 | `src/daemon/credentials.ts`, `credentials.test.ts` | pi-ai `CredentialStore` over the Keychain: API keys only: a raw key as api_key; a leftover OAuth marker reads as nothing, writing an OAuth credential throws, `delete` still cleans old chunks; `apiKeyOnly` hides the marker from `getApiKey` |

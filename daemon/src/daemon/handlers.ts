@@ -3,7 +3,7 @@
 
 import type { LeadAgent } from "../agent/index.ts";
 import { decisionsFrom } from "../agent/decisions.ts";
-import { attachmentsDir, checkAttachments, saveForMessage } from "../agent/attachments.ts";
+import { attachmentText, attachmentsDir, checkAttachments, saveForMessage } from "../agent/attachments.ts";
 import type {
   AgentLogEvent, ApiKeyStatus, CommandArgs, CommandName, LogEvent, Plan, PullRequest, Repo, RunDiff, Settings, Task, WorkerProvider, Workspace,
 } from "../contract/index.ts";
@@ -147,6 +147,12 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
       if (hit) throw new CommandRefused("looks_like_secret", { name_hint: hit.name_hint });
       const dir = attachmentsDir(store.dataDir);
       checkAttachments(dir, files);
+      // A text attachment (text/*, JSON, or any UTF-8 file the lead would inline) is checked the same way.
+      for (const id of files) {
+        const t = deps.env ? attachmentText(dir, id) : undefined;
+        const found = t !== undefined ? deps.env?.guard(t) : null;
+        if (found) throw new CommandRefused("looks_like_secret", { name_hint: found.name_hint, attachment: id });
+      }
       // Save the copies a worker will need next to the workspace; the lead's request builder does the same if one is missing.
       if (files.length) tx.afterCommit(() => { try { saveForMessage(dir, ws.folder, files); } catch { /* the request builder retries */ } });
       // The bus subscriber in `startDaemon` wakes the lead from this line.
@@ -166,7 +172,8 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
       const envProposal = openProposal<{ repo: string; manifest: string }>(tx, args.workspace, args.call, "oasis.env_propose");
       const envRequest = openProposal<{ names: string[] }>(tx, args.workspace, args.call, "oasis.env_request");
       for (const a of args.answers ?? []) {
-        const hit = a.text && !envProposal ? deps.env?.guard(a.text) : null;
+        // Every answer, an edited manifest too: a manifest holds names only.
+        const hit = a.text ? deps.env?.guard(a.text) : null;
         if (hit) throw new CommandRefused("looks_like_secret", { name_hint: hit.name_hint });
       }
       let text = answerText(args);
@@ -261,6 +268,8 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
       const d = decisionsFrom(tx.readEvents(session) as AgentLogEvent[]).find((x) => x.id === args.id);
       if (!d) throw new Error(`unknown decision: ${args.id}`);
       const note = args.note?.trim();
+      const hit = note ? deps.env?.guard(note) : null;
+      if (hit) throw new CommandRefused("looks_like_secret", { name_hint: hit.name_hint });
       if (d.status === args.status && !note) return { ok: true };
       tx.appendEvent(session, { type: "decision_updated", id: args.id, status: args.status, ...(note ? { note } : {}), source: ctx.source ?? "ios" });
       return { ok: true };

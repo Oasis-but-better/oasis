@@ -5,8 +5,9 @@ import { describe, expect, it } from "vitest";
 import { looksLikeSecret, looksProduction } from "./guard.ts";
 import { parseManifest, profileHash, setupHash, unionManifests } from "./manifest.ts";
 import type { Manifest } from "./manifest.ts";
-import { makeRedactor, redact, valueForms } from "./redact.ts";
+import { makeRedactor, makeStreamRedactor, redact, valueForms } from "./redact.ts";
 import { TaskTokens, leadKey, taskKey } from "./tokens.ts";
+import { redact as storeRedact } from "../store/redact.ts";
 
 const YAML = `version: 1
 vars:
@@ -71,6 +72,11 @@ describe("hashes", () => {
   });
   it("ignores the order of needs", () => {
     expect(profileHash({ ...p, needs: ["A", "B"] })).toBe(profileHash({ ...p, needs: ["B", "A"] }));
+    // The declarations of what it gets are part of the hash: a secret flipped to config is a new command.
+    const d = { name: "A", kind: "secret" as const, tier: "test" as const };
+    expect(profileHash(p, [d])).not.toBe(profileHash(p, [{ ...d, kind: "config" }]));
+    expect(profileHash(p, [d])).not.toBe(profileHash(p, [{ ...d, tier: "production" }]));
+    expect(setupHash(["npm ci"], [d])).not.toBe(setupHash(["npm ci"], [d, { ...d, name: "B" }]));
   });
 });
 
@@ -109,6 +115,41 @@ describe("redaction", () => {
   it("leaves unrelated text and short values alone", () => {
     expect(redact("nothing here", entries)).toBe("nothing here");
     expect(redact("abc", [{ name: "S", value: "abc" }])).toBe("abc");
+  });
+  it("catches a value inside a longer base64 stream at each byte offset, and its JSON-escaped form", () => {
+    for (const prefix of ["", "x", "x:", "ab:"]) {
+      const blob = Buffer.from(`${prefix}${value}!tail`).toString("base64");
+      expect(redact(blob, entries), prefix).toContain("[MY_KEY]");
+    }
+    const multi = "line-one-secret\nline-two-secret";
+    expect(redact(JSON.stringify({ v: multi }), [{ name: "M", value: multi }])).toBe('{"v":"[M]"}');
+  });
+  it("redacts each line of a multi-line value (a PEM split across log lines)", () => {
+    const pem = ["-----BEGIN PRIVATE KEY-----", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", "BKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj", "-----END PRIVATE KEY-----"].join("\n");
+    const f = makeRedactor([{ name: "PEM", value: pem }]);
+    for (const line of pem.split("\n")) expect(f(`> ${line}`)).toBe("> [PEM]");
+  });
+  it("a stream scrubber catches a value split across chunks and holds back only a short tail", () => {
+    const pem = ["-----BEGIN PRIVATE KEY-----", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", "-----END PRIVATE KEY-----"].join("\n");
+    const s = makeStreamRedactor([{ name: "MY_KEY", value }, { name: "PEM", value: pem }]);
+    const input = `start ${value} middle ${pem} end of output\n`;
+    let out = "";
+    for (let i = 0; i < input.length; i += 3) out += s.push(input.slice(i, i + 3));
+    out += s.end();
+    expect(out).toBe("start [MY_KEY] middle [PEM] end of output\n");
+    const t = makeStreamRedactor([{ name: "MY_KEY", value }]);
+    const first = t.push("x".repeat(100));
+    expect(first.length).toBeGreaterThan(100 - 64);
+    expect(first + t.end()).toBe("x".repeat(100));
+  });
+  it("the store scrubber (RawLog, events) gets the same forms: a multi-line value in a JSON line", () => {
+    const multi = "line-one-secret\nline-two-secret";
+    const line = JSON.stringify({ type: "tool_result", output: `got ${multi}` });
+    expect(storeRedact(line, valueForms(multi))).not.toContain("line-one-secret");
+    expect(storeRedact("line-two-secret alone", valueForms(multi))).toBe("[redacted] alone");
+  });
+  it("never scrubs values shorter than 8 (they are refused as secrets)", () => {
+    expect(redact("a test run", [{ name: "S", value: "test" }])).toBe("a test run");
   });
   it("replaces the longest form first", () => {
     const f = makeRedactor([{ name: "A", value: "abcd1234" }, { name: "B", value: "abcd12345678" }]);
