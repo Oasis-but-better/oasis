@@ -666,7 +666,7 @@ final class LiveSync {
         }
         if !ok {
             answered = answered.filter { $0.value != id }
-            store.flash(error ?? "\(cmd?.cmd ?? "Command") failed")
+            store.flash(error ?? "\(cmd?.cmd ?? "Command") failed", error: true)
         }
     }
 

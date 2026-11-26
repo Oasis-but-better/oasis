@@ -89,7 +89,7 @@ struct Composer<Leading: View, Caption: View>: View {
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): addFiles(urls)
-            case .failure(let error): store.flash(error.localizedDescription)
+            case .failure(let error): store.flash(error.localizedDescription, error: true)
             }
         }
         .fullScreenCover(isPresented: $showCamera) {
@@ -308,7 +308,7 @@ struct Composer<Leading: View, Caption: View>: View {
     private func handle(_ pick: AddSheet.Pick) {
         switch pick {
         case .camera:
-            if CameraPicker.available { showCamera = true } else { store.flash("The camera is not available on this device") }
+            if CameraPicker.available { showCamera = true } else { store.flash("The camera is not available on this device", error: true) }
         case .files: showFiles = true
         case .mention: insert("@")
         case .command: insert("/")
@@ -320,7 +320,7 @@ struct Composer<Leading: View, Caption: View>: View {
         for data in datas {
             Task {
                 do { attach(try await Task.detached { try AttachmentPrep.photo(data) }.value) }
-                catch { store.flash(error.localizedDescription) }
+                catch { store.flash(error.localizedDescription, error: true) }
             }
         }
     }
@@ -329,7 +329,7 @@ struct Composer<Leading: View, Caption: View>: View {
         for url in urls {
             Task {
                 do { attach(try await Task.detached { try AttachmentPrep.file(url) }.value) }
-                catch { store.flash(error.localizedDescription) }
+                catch { store.flash(error.localizedDescription, error: true) }
             }
         }
     }

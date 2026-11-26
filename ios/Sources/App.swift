@@ -70,7 +70,7 @@ struct RootView: View {
         .overlay(alignment: .top) {
             if let toast = store.toast {
                 HStack(spacing: 8) {
-                    Icon("check-circle", size: 18, color: T.success)
+                    Icon(store.toastIsError ? "warning-triangle" : "check-circle", size: 18, color: store.toastIsError ? T.danger : T.success)
                     Text(toast).font(.sans(14, .semibold)).foregroundStyle(T.ink)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 11)

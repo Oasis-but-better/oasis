@@ -675,6 +675,8 @@ final class AppStore {
     var tasks: [WorkerTask] = []
     var prs: [PullRequest] = []
     var toast: String?
+    /** The toast reports a failure: a warning icon, not a check. */
+    var toastIsError = false
     var dismissedInbox: Set<String> = []
 
     // Simulated conditions, switched from the Mac tab.
@@ -1168,8 +1170,8 @@ final class AppStore {
 
     // MARK: Mutations
 
-    func flash(_ text: String) {
-        withAnimation(.snappy) { toast = text }
+    func flash(_ text: String, error: Bool = false) {
+        withAnimation(.snappy) { toast = text; toastIsError = error }
         toastTask?.cancel()
         toastTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2.4))
