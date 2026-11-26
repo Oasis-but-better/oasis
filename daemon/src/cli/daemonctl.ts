@@ -5,6 +5,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { keychainKeySource, startDaemon as startDaemonProcess } from "../daemon/index.ts";
 import { openVault } from "../daemon/vault.ts";
+import { advertise, createTailnet } from "../server/index.ts";
 import { Store } from "../store/index.ts";
 import { defaultBrowserPaths, playwrightLauncher } from "../tools/index.ts";
 import type { CliContext } from "./context.ts";
@@ -103,10 +104,11 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
       ? `${ctx.clock.now().toISOString()} browser tools on (Chrome at ${browserPaths.chromeDir})`
       : `${ctx.clock.now().toISOString()} browser tools off: no Chrome at ${browserPaths.chromeDir}; run \`oasis setup\``,
   );
+  const machineId = host.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
   const daemon = await startDaemonProcess({
     dataDir: ctx.paths.data,
     workspacesRoot: ctx.paths.workspaces,
-    machine: { id: host.toLowerCase().replace(/[^a-z0-9-]+/g, "-"), name: host, host: host.toLowerCase(), model: "Mac", version: ctx.version },
+    machine: { id: machineId, name: host, host: host.toLowerCase(), model: "Mac", version: ctx.version },
     port: portOf(ctx),
     keys: keychainKeySource(ctx.runner),
     balanceFetch: globalThis.fetch,
@@ -121,11 +123,14 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
   ctx.io.say(`${ctx.clock.now().toISOString()} oasis daemon ${ctx.version} listening on 127.0.0.1:${port} (pid ${process.pid})`);
   const tail = daemon.server.tailnetAddress;
   ctx.io.say(`${ctx.clock.now().toISOString()} ${tail ? `tailnet: listening on ${tail.host}:${tail.port}` : "tailnet: waiting for Tailscale"}`);
+  // The app lists Macs that run Oasis from this announcement, then connects over the tailnet.
+  const unadvertise = advertise({ tailnet: createTailnet({ runner: realRunner, port }), port, id: machineId });
   await new Promise<void>((resolve) => {
     const stop = () => resolve();
     process.once("SIGTERM", stop);
     process.once("SIGINT", stop);
   });
+  unadvertise();
   await daemon.close();
   releasePid();
   ctx.io.say(`${ctx.clock.now().toISOString()} oasis daemon stopped`);

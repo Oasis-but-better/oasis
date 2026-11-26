@@ -27,14 +27,40 @@ final class LivePairModel {
     }
 }
 
-/// Mac-name field and the error line. The caller owns the Connect button.
+/// The Macs found nearby to pick from, the Mac-name field and the error line. The caller owns the Connect button.
 struct LivePairForm: View {
     @Bindable var model: LivePairModel
+    @Environment(AppStore.self) private var store
+    @State private var browser = MacBrowser()
+
+    /// Found Macs this iPhone does not have yet.
+    private var nearby: [NearbyMac] {
+        let known = Set(store.machines.map(\.id))
+        return browser.macs.filter { !known.contains($0.id) }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Mac name").font(.sans(13, .semibold)).foregroundStyle(T.ink3)
+                Text("Macs with Oasis nearby").font(.sans(13, .semibold)).foregroundStyle(T.ink3)
+                Card {
+                    if nearby.isEmpty {
+                        Row(icon: nil, title: "Looking on this Wi-Fi…", detail: "A Mac on another network: type its name below")
+                    }
+                    ForEach(Array(nearby.enumerated()), id: \.element.id) { i, mac in
+                        if i > 0 { Hairline(inset: 16) }
+                        Button { model.host = mac.dns } label: {
+                            Row(icon: "sf.laptopcomputer", title: mac.name, detail: mac.host) {
+                                if model.host == mac.dns { Icon("check", size: 18, color: T.accent) }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(model.host == mac.dns ? .isSelected : [])
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(nearby.isEmpty ? "Mac name" : "Or type a name").font(.sans(13, .semibold)).foregroundStyle(T.ink3)
                 TextField("macbook-pro", text: $model.host)
                     .font(.mono(16)).foregroundStyle(T.ink)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -44,6 +70,10 @@ struct LivePairForm: View {
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(model.error != nil ? T.danger : T.hairline, lineWidth: 0.5))
                     .onChange(of: model.host) { model.error = nil }
             }
+            .onAppear { browser.start() }
+            .onDisappear { browser.stop() }
+            // One Mac found and nothing typed: pick it, so Connect is one tap.
+            .onChange(of: nearby) { if model.host.isEmpty, nearby.count == 1, let m = nearby.first { model.host = m.dns } }
             if let error = model.error {
                 HStack(alignment: .top, spacing: 8) {
                     Icon("warning-triangle", size: 16, color: T.danger)

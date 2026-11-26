@@ -10,7 +10,8 @@ How the iPhone reaches each Mac, what it shows when it cannot, how plan limits a
 
 ## More than one machine
 
-- Each machine runs its own daemon. The user types one Mac's name once; every other Mac on the tailnet that runs Oasis joins from that Mac's `peers`. Profile → Devices lists them, and "Forget this Mac" drops one from the phone.
+- **Finding the first Mac.** Each daemon announces itself over Bonjour as `_oasis._tcp` on the Mac's local networks (`dns-sd -R`, from `daemon/src/server/bonjour.ts`), once Tailscale knows the Mac's name. TXT: `v=1`, `id` (the snapshot's machine id), `host` (short MagicDNS name) and `dns` (full MagicDNS name). The service name is the Mac's name as Tailscale shows it. Nothing is served on the local network: the app lists these Macs on the Connect page and connects to `dns` over the tailnet. Bonjour does not cross the tailnet, so the list fills only when the iPhone and the Mac share a network; away from it, the user types the name (`MacBook Pro` or `macbook-pro`). The app asks for local-network access for this.
+- Each machine runs its own daemon. The user picks or types one Mac once; every other Mac on the tailnet that runs Oasis joins from that Mac's `peers`. Profile → Devices lists them, and "Forget this Mac" drops one from the phone.
 - A workspace lives on one machine. Its folder, worktrees and workers stay there. The sidebar groups workspaces by machine, with each machine's link state.
 - Link state, cache and sync time are per machine. One machine away does not dim another machine's workspaces. The iPhone offline makes every machine `offline`.
 - Plan limits belong to the provider account, not the machine. Every machine signed in to that account draws from the same windows, so the app shows them once.

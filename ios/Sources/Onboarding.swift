@@ -134,7 +134,7 @@ struct OnboardingView: View {
 
     private var connectView: some View {
         VStack(alignment: .leading, spacing: 22) {
-            title("Connect your Mac", "Type the Mac's name once. Any other Mac with Oasis on your tailnet joins on its own.")
+            title("Connect your Mac", "Pick your Mac, or type its name. Any other Mac with Oasis on your tailnet joins on its own.")
             LivePairForm(model: connectModel)
         }
     }

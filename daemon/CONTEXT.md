@@ -32,6 +32,7 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/server/snapshot.ts` | `buildSnapshot` from store state tables; `MachineInfo`, default settings and usage |
 | `src/server/tailnet.ts` | `createTailnet(runner)`: `selfInfo`, `whois` (60 s cache), `peers` (probe :7878); injectable `Tailnet` interface |
 | `src/server/tailnet.test.ts` | Tailnet module tests with a fake Runner and probe |
+| `src/server/bonjour.ts`, `bonjour.test.ts` | `advertise`: `dns-sd -R _oasis._tcp` with the tailnet name in TXT, so the app can list Macs; retries until Tailscale is up |
 | `src/server/server.test.ts` | Real-socket tests on an ephemeral port, incl. tailnet login with a fake `Tailnet` |
 | `src/github/exec.ts` | `Runner` (injectable `gh`/`git` process runner), `execRunner`, `CommandError` |
 | `src/github/git.ts` | Local git helpers: origin slug, default branch, worktrees, unpushed-work check |

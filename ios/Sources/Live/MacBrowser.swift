@@ -1,0 +1,46 @@
+import Foundation
+import Network
+import Observation
+
+/// One Mac that announces Oasis on this network (`_oasis._tcp`, see daemon/src/server/bonjour.ts).
+/// The record only names the Mac: the app still connects over the tailnet, to `dns`.
+struct NearbyMac: Identifiable, Equatable {
+    var id: String
+    /// The Mac's name as Tailscale shows it ("MacBook Pro").
+    var name: String
+    /// Short and full MagicDNS names.
+    var host: String
+    var dns: String
+}
+
+/// Lists the Macs that run Oasis on the networks this iPhone is on. Bonjour does not cross the tailnet, so a Mac
+/// shows up when both are on the same Wi-Fi; away from it, the user types the name.
+@MainActor
+@Observable
+final class MacBrowser {
+    private(set) var macs: [NearbyMac] = []
+    private var browser: NWBrowser?
+
+    func start() {
+        guard browser == nil else { return }
+        let b = NWBrowser(for: .bonjourWithTXTRecord(type: "_oasis._tcp", domain: nil), using: .tcp)
+        b.browseResultsChangedHandler = { [weak self] results, _ in
+            let found = results.compactMap(Self.mac(from:)).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            Task { @MainActor in self?.macs = found }
+        }
+        b.start(queue: .main)
+        browser = b
+    }
+
+    func stop() {
+        browser?.cancel()
+        browser = nil
+    }
+
+    nonisolated private static func mac(from r: NWBrowser.Result) -> NearbyMac? {
+        guard case let .service(name, _, _, _) = r.endpoint, case let .bonjour(txt) = r.metadata else { return nil }
+        guard let dns = txt["dns"], !dns.isEmpty else { return nil }
+        let host = txt["host"] ?? String(dns.split(separator: ".").first ?? "")
+        return NearbyMac(id: txt["id"] ?? host, name: name, host: host, dns: dns)
+    }
+}

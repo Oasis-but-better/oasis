@@ -102,7 +102,8 @@ xcrun simctl launch booted dev.oasis.app -start workspace:cadence -link unavaila
 | `Sources/Live/DaemonConnection.swift` | WebSocket client: pair, hello with cursors, backoff, link states |
 | `Sources/Live/Projection.swift` | Wire entities and session events into the app's model types |
 | `Sources/Live/LiveSync.swift` | Connections, reducer, outbox, optimistic sends; writes into `AppStore` |
-| `Sources/Live/LivePairing.swift` | Pairing screen (address, 6-digit code), Demo or Live Mac switch |
+| `Sources/Live/LivePairing.swift` | Connect screen: Macs found nearby to pick, or a typed tailnet name; Demo or Live Mac switch |
+| `Sources/Live/MacBrowser.swift` | Bonjour browser for `_oasis._tcp`: the Macs that run Oasis on this network, with their tailnet names |
 | `Sources/Live/LiveActivities.swift` | Starts, updates and ends a Live Activity per active task from live sync (local, no push token) |
 | `Shared/TaskActivity.swift` | `TaskActivityAttributes`, shared by the app and the widget extension |
 | `Widget/TaskActivityWidget.swift` | `OasisWidgets` extension: the task Live Activity (Lock Screen, Dynamic Island) |
