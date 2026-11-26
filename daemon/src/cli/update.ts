@@ -7,7 +7,6 @@ import { dirname, join } from "node:path";
 import type { CliContext } from "./context.ts";
 import type { RunResult } from "./runner.ts";
 import { installVault } from "./vaultSetup.ts";
-import { ensureSkillsLink } from "../skills/skills.ts";
 import { idleSlot, liveSlot, pointCurrent, readState, writeState } from "./slots.ts";
 import type { Slot } from "./slots.ts";
 
@@ -140,8 +139,6 @@ async function updateLocked(ctx: CliContext, opts: UpdateOptions): Promise<Updat
   const wasRunning = opts.isRunning();
   const before = readState(paths);
   pointCurrent(paths, slot);
-  // ~/.oasis/skills follows the new build even when no daemon restarts (the daemon also links it at start).
-  appendFileSync(log, `\n[skills] ${ensureSkillsLink(paths.userHome, join(daemonDir, "oasis-skills")).message}\n`);
   writeState(paths, { ...before, source, live: slot, commit, previous: live, updatedAt: ctx.clock.now().toISOString() });
 
   if (!wasRunning) return { ok: true, outcome: "updated", message: `updated to ${commit.slice(0, 7)} (daemon was not running)`, slot, commit };

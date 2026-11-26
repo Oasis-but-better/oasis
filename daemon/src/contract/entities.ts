@@ -229,7 +229,7 @@ export interface GhPrDetail extends GhPrRow {
 export interface PlanTask {
   title: string;
   repo: string;
-  /** The playbook the worker follows (daemon/playbooks.md): an id from `~/.oasis/skills/INDEX.md`. Absent = `feature`. */
+  /** The playbook the worker follows (daemon/playbooks.md): a playbook folder name in `~/.agents/skills` (agent-kit repo). Absent = `feature`. */
   playbook?: string;
   criteria: string[];
   check?: string;

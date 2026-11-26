@@ -43,7 +43,7 @@ No tab bar. The sidebar (top-left button) switches between Home, Inbox, each wor
 
 ```sh
 xcrun simctl launch booted dev.oasis.app -start home        # or inbox, settings, profile, workspace:fulcrum, or an onboarding step: how, mac, connect, checks, notify, done
-xcrun simctl launch booted dev.oasis.app -start workspace:btw -push task:7   # also pr:52, settings:lead, workspaceSettings:btw, decisions:cadence, files:pebble/pebble, file:pebble/pebble/README.md, graph:pebble/you/pebble
+xcrun simctl launch booted dev.oasis.app -start workspace:btw -push task:7   # also pr:52, settings:lead, workspaceSettings:btw, decisions:cadence, files:pebble/pebble, file:pebble/pebble/README.md, graph:pebble/you/pebble, machine (the machine pane)
 xcrun simctl launch booted dev.oasis.app -start home -sidebar 1
 xcrun simctl launch booted dev.oasis.app -start home -hour 23   # preview the Home greeting for another hour
 xcrun simctl launch booted dev.oasis.app -start workspace:cadence -demo 1 -demoSpeed 1.25   # play the scripted Cadence run (also: ⋯ menu > Play the run-through)
@@ -52,7 +52,7 @@ xcrun simctl launch booted dev.oasis.app -start workspace:cadence -link unavaila
 
 ## Design
 
-- Type: Plus Jakarta Sans and DM Mono (converted from `apps/web/public/fonts`), Anthropic Serif Display for greetings and empty states only.
+- Type: Plus Jakarta Sans and DM Mono (converted from `apps/web/public/fonts`), Bitter for greetings and empty states only.
 - Icons: Iconoir (`Sources/Icons.xcassets`, from the repo's `iconoir@7.12.2`), grey by default.
 - Accent: marine in light mode, butter in dark mode. Tokens in `Sources/Theme.swift`.
 - Floating glass header with no navigation bar, adapted from `apps/ios/Sources/FloatingHeader.swift`.

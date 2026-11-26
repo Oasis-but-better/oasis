@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 
 import type { Repo } from "../contract/index.ts";
 import type { LeadTool } from "../core/index.ts";
-import { homedir } from "node:os";
+import { skillsHome } from "../skills/skills.ts";
 import { scopedPath } from "./scope.ts";
 import { asObj, clip, guarded, InputError, ok, pickRepo, reqStr, str, workspaceOf, fail } from "./util.ts";
 
@@ -33,10 +33,10 @@ const FORBIDDEN_DOUBLE = new Set(["$", "`", "\\", "\n", "\r", "\0"]);
 
 /** Split a command line into argv. Throws InputError on anything a shell would interpret. */
 export function parseCommand(line: string): string[] {
-  // The one home path allowed: the Oasis skills package (daemon/playbooks.md). Expanded here, since the lead's own
+  // The one home path allowed: the shared skills home (daemon/playbooks.md). Expanded here, since the lead's own
   // Bash runs argv without a shell; a vendor's shell expands it to the same place.
-  const home = process.env.OASIS_USER_HOME ?? homedir();
-  if (!home.includes("'")) line = line.replace(/(^|[ \t])~\/\.oasis\/skills(?=[\/ \t]|$)/g, `$1'${home}/.oasis/skills'`);
+  const skills = skillsHome();
+  if (!skills.includes("'")) line = line.replace(/(^|[ \t])~\/\.agents\/skills(?=[\/ \t]|$)/g, `$1'${skills}'`);
   const argv: string[] = [];
   let cur = "";
   let has = false;

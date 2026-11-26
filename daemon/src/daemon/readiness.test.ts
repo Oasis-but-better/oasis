@@ -32,10 +32,10 @@ describe("readiness", () => {
     expect(c.tailscale!.detail).toContain("mac-mini");
   });
 
-  it("skills: ok when ~/.oasis/skills is linked, fail with the update hint when not", async () => {
+  it("skills: ok when ~/.agents/skills has the playbooks, fail with the agent-kit hint when not", async () => {
     const r = runnerFor(PMSET(0, 1), TS_UP);
-    expect(byId(await runReadiness(deps({ runner: r, skillsLinked: () => true }))).skills).toMatchObject({ status: "ok" });
-    expect(byId(await runReadiness(deps({ runner: r, skillsLinked: () => false }))).skills).toMatchObject({ status: "fail", hint: "Run: oasis update" });
+    expect(byId(await runReadiness(deps({ runner: r, skillsReady: () => true }))).skills).toMatchObject({ status: "ok" });
+    expect(byId(await runReadiness(deps({ runner: r, skillsReady: () => false }))).skills).toMatchObject({ status: "fail", hint: expect.stringContaining("agent-kit") });
   });
 
   it("sleep warns with the hint unless held; held makes it ok", async () => {

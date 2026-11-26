@@ -2,7 +2,7 @@
 
 The backend that runs on each Mac. It owns workspaces, runs the agent loop, drives worker CLIs, keeps the session logs, and serves the iPhone over Tailscale. Not built yet; this file is the starting brief.
 
-Specs in this folder: [agent-loop.md](agent-loop.md) (the lead agent), [workers.md](workers.md) (tasks, adapters, checks, approvals, PRs), [playbooks.md](playbooks.md) (task-type playbooks and the Oasis skills package; spec) and [build-plan.md](build-plan.md) (parallel streams, milestones, effort). The wire format is [../docs/protocol.md](../docs/protocol.md).
+Specs in this folder: [agent-loop.md](agent-loop.md) (the lead agent), [workers.md](workers.md) (tasks, adapters, checks, approvals, PRs), [playbooks.md](playbooks.md) (task-type playbooks and the shared skills home from the agent-kit repo; spec) and [build-plan.md](build-plan.md) (parallel streams, milestones, effort). The wire format is [../docs/protocol.md](../docs/protocol.md).
 
 The app's behavior is already designed and running on mock data in `../ios`. The daemon's job is to make each mocked flow real without changing what the app shows. [../docs/session-projection.md](../docs/session-projection.md) and [../docs/connection-and-cache.md](../docs/connection-and-cache.md) are the contract.
 

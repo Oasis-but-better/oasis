@@ -14,14 +14,13 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Options, PermissionResult, PermissionUpdate, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { PermissionMode, PlanLimit, WorkerCapabilities } from "../contract/index.ts";
 import { Channel } from "./channel.ts";
 import { skillsHome } from "../skills/skills.ts";
 
-const skillsDir = (): string => skillsHome(process.env.OASIS_USER_HOME ?? homedir());
+const skillsDir = (): string => skillsHome();
 import { CLAUDE_SDK_CAPS } from "./capabilities.ts";
 import { ClaudeMapper, devSandbox } from "./claude.ts";
 import { buildEnv } from "./process.ts";
@@ -164,7 +163,7 @@ export class ClaudeSdkRuntime implements AgentRuntime {
       // The user's own Claude Code setup (hooks, skills, plugins, MCP servers, CLAUDE.md) loads as in their terminal. Oasis adds its
       // sandbox settings and MCP server on top; flag settings win over the user's where they overlap.
       settingSources: ["user", "project", "local"],
-      // The Oasis skills package (daemon/playbooks.md): readable without a prompt, by the lead and every worker.
+      // The shared skills home (daemon/playbooks.md): readable without a prompt, by the lead and every worker.
       ...(existsSync(skillsDir()) ? { additionalDirectories: [realpathSync(skillsDir())] } : {}),
       canUseTool: canUseTool as Options["canUseTool"],
       ...(spec.model ? { model: spec.model } : {}),

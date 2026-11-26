@@ -18,8 +18,8 @@ enum T {
     static let card = dyn(0xFFFDF6, 0x211D16)
     static let well = dyn(0xEFEADA, 0x2B261D)
     static let ink = dyn(0x1C1B16, 0xEFE7CF)
-    static let ink2 = dyn(0x6E6A5E, 0xA39C88)
-    static let ink3 = dyn(0xA29D8E, 0x6F6958)
+    static let ink2 = dyn(0x6B675B, 0xA39C88)
+    static let ink3 = dyn(0x8E897B, 0x6F6958)
     static let hairline = dyn(0xDDD5C3, 0x3A3428)
     /// Marine in light mode, butter in dark mode.
     static let accent = dyn(0x1565C0, 0xFFF09E)
@@ -33,7 +33,7 @@ enum T {
     static let butter = dyn(0xFFF09E, 0x4A4220)
     static let success = dyn(0x2E7D32, 0x8FD19E)
     static let warning = dyn(0xB26A00, 0xF0B35A)
-    static let danger = dyn(0xC0574B, 0xE89A8F)
+    static let danger = dyn(0xBC5246, 0xE89A8F)
     static let merged = dyn(0x6A4BC4, 0xB9A3FF)
 }
 
@@ -84,9 +84,9 @@ extension Font {
         .custom(weight == .regular ? "DMMono-Regular" : "DMMono-Medium", size: (size * 1.08).rounded(), relativeTo: .body)
     }
 
-    /// The display serif. Used only for greetings, empty states and the wordmark.
+    /// Bitter, the display serif. Used only for greetings, empty states and the wordmark.
     static func serif(_ size: CGFloat) -> Font {
-        .custom("AnthropicSerifDisplay-Medium", size: size, relativeTo: .largeTitle)
+        .custom("Bitter-Medium", size: size, relativeTo: .largeTitle)
     }
 }
 

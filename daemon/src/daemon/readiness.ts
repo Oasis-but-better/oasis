@@ -4,6 +4,7 @@
 import type { ReadinessCheck, ToolStatus, WorkerCliStatus, WorkerProvider } from "../contract/index.ts";
 import type { Runner } from "../cli/runner.ts";
 import { createTailnet } from "../server/tailnet.ts";
+import { SKILLS_SETUP_HINT } from "../skills/skills.ts";
 
 export const HINT_SLEEP = "sudo pmset -a sleep 0";
 export const HINT_AUTORESTART = "sudo pmset -a autorestart 1";
@@ -22,8 +23,8 @@ export interface ReadinessDeps {
   autostart: () => boolean;
   /** How the vault is protected: "helper", "keychain-fallback" or "memory". Omitted: no vault check. */
   vaultProtection?: () => string;
-  /** `~/.oasis/skills` resolves to a skills package. Omitted: no skills check. */
-  skillsLinked?: () => boolean;
+  /** `~/.agents/skills` has the playbooks and the lead's rules (agent-kit). Omitted: no skills check. */
+  skillsReady?: () => boolean;
   /** Omit the lead's credential check (agents off: no lead runs). */
   noLead?: boolean;
   /** The setup guide's checks (`setupChecks`), listed first. */
@@ -129,10 +130,10 @@ export async function runReadiness(d: ReadinessDeps): Promise<ReadinessCheck[]> 
   const autostart: ReadinessCheck = d.autostart()
     ? { id: "autostart", title: "Autostart", status: "ok", detail: "LaunchAgent installed" }
     : { id: "autostart", title: "Autostart", status: "warn", detail: "Not set", hint: HINT_AUTOSTART };
-  const skills: ReadinessCheck[] = d.skillsLinked
-    ? [d.skillsLinked()
-      ? { id: "skills", title: "Skills", status: "ok", detail: "~/.oasis/skills is linked" }
-      : { id: "skills", title: "Skills", status: "fail", detail: "~/.oasis/skills is missing", hint: "Run: oasis update" }]
+  const skills: ReadinessCheck[] = d.skillsReady
+    ? [d.skillsReady()
+      ? { id: "skills", title: "Skills", status: "ok", detail: "~/.agents/skills has the playbooks" }
+      : { id: "skills", title: "Skills", status: "fail", detail: "~/.agents/skills lacks the playbooks", hint: SKILLS_SETUP_HINT }]
     : [];
   return [...(d.setup?.() ?? []), sleepCheck(power, d.awakeHeld()), autorestartCheck(power), tailscale, ...(d.noLead ? [] : [keychain]), ...(d.vaultProtection ? [vaultCheck(d.vaultProtection())] : []), ...skills, autostart];
 }

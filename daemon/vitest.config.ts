@@ -13,7 +13,7 @@ export default defineConfig({
     testTimeout: 30_000,
     hookTimeout: 30_000,
     include: ["src/**/*.test.{ts,tsx}"],
-    // Never the real home: ~/.oasis/skills on the build Mac would change what the runtimes are given.
-    env: { OASIS_USER_HOME: join(tmpdir(), "oasis-vitest-home") },
+    // Never the real home: ~/.agents/skills on the build Mac would change what the runtimes are given.
+    env: { OASIS_USER_HOME: join(tmpdir(), "oasis-vitest-home"), OASIS_SKILLS_DIR: join(tmpdir(), "oasis-vitest-skills") },
   },
 });

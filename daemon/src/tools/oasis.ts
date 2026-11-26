@@ -110,7 +110,7 @@ export function createOasisTools(deps: OasisDeps): LeadTool[] {
             properties: {
               title: { type: "string" },
               repo: { type: "string" },
-              playbook: { type: "string", enum: playbookIds(), description: "How the worker works: the playbook in ~/.oasis/skills/INDEX.md. Default feature." },
+              playbook: { type: "string", enum: playbookIds(), description: "How the worker works: the playbook folder in ~/.agents/skills. Default feature." },
               criteria: { type: "array", items: { type: "string" }, minItems: 1 },
               check: { type: "string" },
               evidence: { type: "string" },

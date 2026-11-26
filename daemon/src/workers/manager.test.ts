@@ -869,7 +869,7 @@ describe("worker service through the lead's tools", () => {
     expect((await by["oasis.start_worker"]?.run(startArgs, ctx))?.ok).toBe(true);
     await m.idle();
     expect(task().playbook).toBe("bugfix");
-    expect(claude.calls[0]?.text).toContain("~/.oasis/skills/playbooks/bugfix/SKILL.md");
+    expect(claude.calls[0]?.text).toContain("~/.agents/skills/bugfix/SKILL.md");
     const bad = await by["oasis.propose_plan"]?.run({ id: "q", tasks: [{ title: "x", repo: "you/pebble-api", playbook: "yolo", criteria: ["c"] }] }, ctx);
     expect(bad?.ok).toBe(false);
   });

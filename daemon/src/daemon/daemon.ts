@@ -102,8 +102,8 @@ export interface DaemonOptions {
   awakeSpawner?: AwakeSpawner;
   /** The LaunchAgent plist the readiness check looks for. Default: the real path under `userHome`. */
   plistPath?: string;
-  /** Whether `~/.oasis/skills` resolves to a skills package. Omitted: no skills readiness check. */
-  skillsLinked?: () => boolean;
+  /** Whether `~/.agents/skills` has the playbooks and the lead's rules (agent-kit). Omitted: no skills readiness check. */
+  skillsReady?: () => boolean;
   /** Replace the vendor runtimes a lead runs on (tests pass a fake). Others stay real. */
   leadRuntimes?: Partial<Record<WorkerProvider, AgentRuntime>>;
 }
@@ -560,7 +560,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
           runner: opts.cliRunner,
           awakeHeld: () => awake?.state.held ?? false,
           vaultProtection: () => vault.protection,
-          ...(opts.skillsLinked && agentsOn ? { skillsLinked: opts.skillsLinked } : {}),
+          ...(opts.skillsReady && agentsOn ? { skillsReady: opts.skillsReady } : {}),
           ...(agentsOn ? {} : { noLead: true }),
           setup: () => setupChecks({ tools, clis: workerClis, ...(githubLoginRef?.get() ? { githubLogin: githubLoginRef.get()! } : {}), vendors: ACTIVE_PROVIDERS }),
           leadCredential: async () => {

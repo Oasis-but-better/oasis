@@ -178,3 +178,101 @@ struct MachinesCard: View {
                       confirm: "Forget") { if let id = revoking { store.revoke(id) } }
     }
 }
+
+// MARK: - Machine pane
+
+/// The sheet behind Home's header pill. One Mac: its detail. Several: each Mac with its state in words.
+/// Every paired Mac stays linked at once, so there is no active Mac to switch; a row opens that Mac's page.
+struct MachinePane: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.push) private var push
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Page {
+                if store.machines.count > 1 {
+                    Card {
+                        ForEach(Array(store.machines.enumerated()), id: \.element.id) { i, m in
+                            if i > 0 { Hairline() }
+                            machineRow(m)
+                        }
+                    }
+                } else if let m = store.machines.first {
+                    Card {
+                        row("Name", m.label)
+                        Hairline()
+                        row("State", stateWords(m))
+                        if !m.model.isEmpty { Hairline(); row("Model", m.model) }
+                        Hairline()
+                        row("Oasis", m.version)
+                        if m.id == store.primaryMachineName, let up = store.macUptime { Hairline(); row("Up", up) }
+                        if !m.address.isEmpty { Hairline(); row("Address", m.address, mono: true) }
+                        if m.id == store.primaryMachineName, !store.readiness.isEmpty {
+                            let open = store.readiness.filter { $0.status != .ok }
+                            Hairline()
+                            row("Readiness", open.isEmpty ? "All \(store.readiness.count) checks pass" : "\(store.readiness.count - open.count) of \(store.readiness.count) ready")
+                        }
+                    }
+                    settingsLink
+                } else {
+                    Text("No Mac is connected.").font(.sans(16)).foregroundStyle(T.ink2)
+                }
+            }
+            .floatingHeader(inSheet: true) { CircleButton(icon: "xmark", label: "Close") { dismiss() } } center: { HeaderTitle(title: store.machines.count > 1 ? "Your Macs" : (store.machines.first?.label ?? "Mac")) } trailing: { HeaderSpacer() }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationBackground(T.canvas)
+    }
+
+    private func stateWords(_ m: Machine) -> String {
+        let l = store.link(of: m.id)
+        switch l {
+        case .live: return "Online"
+        case .reconnecting: return "Reconnecting"
+        case .unavailable: return "Not answering"
+        case .offline: return "This iPhone is offline"
+        }
+    }
+
+    private func machineRow(_ m: Machine) -> some View {
+        let l = store.link(of: m.id)
+        let primary = m.id == store.primaryMachineName
+        let seen = l == .live ? "" : " · " + store.syncedLabel(of: m.id).lowercasedFirst
+        let content = HStack(spacing: 14) {
+            StatusDot(color: l.color)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(m.label).font(.sans(16, relativeTo: .body)).foregroundStyle(T.ink)
+                Text(stateWords(m) + seen).font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2)
+                if m.label != m.id { Text(m.id).font(.mono(12)).foregroundStyle(T.ink3) }
+            }
+            Spacer(minLength: 8)
+            if primary { Chevron() }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        return Group {
+            if primary { Button { open() } label: { content }.buttonStyle(.plain) } else { content }
+        }
+    }
+
+    private func row(_ title: String, _ value: String, mono: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title).font(.sans(16, relativeTo: .body)).foregroundStyle(T.ink)
+            Spacer(minLength: 12)
+            Text(value).font(mono ? .mono(14) : .sans(16, relativeTo: .body)).foregroundStyle(T.ink2).multilineTextAlignment(.trailing)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var settingsLink: some View {
+        Button { open() } label: {
+            Card { Row(icon: "settings", title: "Mac settings", detail: "Readiness, keep awake, accounts") { Chevron() } }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func open() { dismiss(); push(.settings(.mac)) }
+}

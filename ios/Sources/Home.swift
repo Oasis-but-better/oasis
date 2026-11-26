@@ -6,6 +6,8 @@ struct HomeView: View {
     @State private var draft = ""
     @State private var target: String?
     @State private var searching = false
+    /// `-push machine` opens the machine pane at launch, for screenshots.
+    @State private var showMachines = UserDefaults.standard.string(forKey: "push") == "machine"
 
     var body: some View {
         Page {
@@ -43,19 +45,22 @@ struct HomeView: View {
         .floatingHeader {
             MenuButton()
         } center: {
-            Button { nav.show(.settings) } label: {
+            Button { showMachines = true } label: {
                 HeaderCapsule {
                     let up = store.machines.filter { store.link(of: $0.id) == .live }.count
+                    let name = store.machines.count > 1 ? "\(up) of \(store.machines.count) Macs" : store.primaryMachineLabel
                     StatusDot(color: up == store.machines.count ? T.success : (up == 0 ? store.link.color : T.warning))
-                    Text(store.machines.count > 1 ? "\(up) of \(store.machines.count) Macs" : store.primaryMachineLabel).font(.sans(14, .semibold)).foregroundStyle(T.ink)
-                    Text(store.macOffline || !store.agentsOn ? store.link.short : "\(store.busyWorkers) working").font(.sans(13)).foregroundStyle(T.ink2)
+                    Text(name).font(.sans(14, .semibold)).foregroundStyle(T.ink).lineLimit(1)
                 }
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(store.machines.count > 1 ? "\(store.machines.filter { store.link(of: $0.id) == .live }.count) of \(store.machines.count) Macs online" : "\(store.primaryMachineLabel), \(store.link.short)")
+            .accessibilityHint("Shows your Macs")
         } trailing: {
             CircleButton(icon: "search", label: "Search") { searching = true }
         }
         .sheet(isPresented: $searching) { SearchSheet() }
+        .sheet(isPresented: $showMachines) { MachinePane() }
         .safeAreaInset(edge: .bottom) {
             if store.agentsOn {
                 Composer(placeholder: "Ask any agent", text: $draft, isMention: isMention, onSend: { _ in send() }) {
