@@ -1,38 +1,39 @@
 # Playbooks and the Oasis skills package
 
-Status: spec, not built. Scope: Claude Code and Antigravity only (see [workers.md](workers.md), "Turned-off vendors"). Other vendors are added one at a time later, each with its own injection section here.
+Status: spec, not built. Tested first on Claude Code and Antigravity (see [workers.md](workers.md), "Turned-off vendors"). The delivery below needs no vendor skill feature, so a vendor added later needs no extra work for skills.
 
 ## Goal
 
-One chat per workspace. The lead is a high-judgment model: it reads the request, picks the task type, writes the brief and picks a worker model. Workers are smaller models. Each task type has a playbook: a `SKILL.md` that says how that kind of work is done and what a finished PR must carry. The lead decides *what*; the playbook decides *how*; the daemon checks the result.
+One chat per workspace. The lead is one long-lived thread with a high-judgment model. It reads the request, picks the task type, writes the brief, picks a worker model, and judges the result. Workers are smaller models in their own vendor sessions. Oasis ships a full set of skills: playbooks (one per task type) and helper skills. Every agent Oasis starts is told where the skills are and loads what it needs. The daemon checks only mechanical facts, as GitHub does on a PR; the lead checks whether the work does what was asked.
+
+## Roles
+
+| Role | Decides | Checked by |
+|---|---|---|
+| Lead (main thread) | What to do, which playbook, the brief and its criteria, the worker model, whether the result meets the criteria | The user |
+| Worker | How to do one task, following its playbook | The daemon (mechanical) and the lead (judgment) |
+| Daemon | Nothing about meaning. It runs, logs and checks facts | Tests |
 
 ## Setup on any machine
 
-The package is part of the repo and ships in every app slot, so nothing depends on the Mac it was written on. On a new Mac the user only:
+The skills are part of the repo and ship in every app slot. On a new Mac the user:
 
 1. Clones the repo and runs `./install.sh`, then `oasis setup` (as today).
-2. Installs and signs in to the vendor CLIs they use: `claude` and `agy`.
+2. Installs and signs in to the vendor CLIs: `claude` and `agy`. Both stay vanilla: Oasis writes nothing into their config.
 
-Everything else is automatic:
+Then everything is automatic:
 
-- **No user paths.** Skill text names no folder outside the repo and no user name. The sources in "What comes from the user's own library" are where content was adapted from; the package does not read them.
-- **Claude Code needs no files.** The daemon passes the slot's package path to the Agent SDK on every run. A new Claude install works on its first task.
-- **Antigravity links are kept by the daemon.** `ensureSkills()` (new, `src/workers/skills.ts`) makes or fixes the `oasis-*` links. It runs in `oasis setup`, in `oasis update` after the build (next to `installVault`), at daemon start, and after each CLI check (every 15 minutes). So an `agy` installed after setup gets the links within 15 minutes, with no command. When `~/.gemini/config` does not exist yet, it is created only once `agy` is on PATH.
-- **Idempotent and owned.** It creates, repoints or removes only `oasis-*` names whose target is inside `~/.oasis/app/`. A user's own skill with the same name is left alone and reported. A package skill that was removed loses its link on the next run.
-- **Turned-off vendors get nothing.** Only vendors in `ACTIVE_PROVIDERS` get links or checks. Adding a vendor later means one injection row below and one entry in that list.
-- **Setup checks match.** `oasis setup` checks only the vendors that are on (Claude Code and Antigravity); Codex is no longer listed.
-
-The readiness check `skills` (below) shows the result in the app, so a broken link is visible without a terminal.
+- `~/.oasis/skills` is a symlink to `~/.oasis/app/current/daemon/oasis-skills`. `ensureSkillsLink()` (new, `src/cli/skillsLink.ts`) makes or fixes it in `oasis setup`, in `oasis update` after the slot switch, and at daemon start. It follows the slot, so an update changes the skills with the code.
+- The skill text names no folder outside the package and no user. "What comes from the user's own library" lists where content was adapted from; the package does not read those files.
+- The readiness check `skills` is `ok` when the link resolves and `INDEX.md` is there; otherwise `fail` with `Run: oasis update`.
 
 ## The package
 
-Folder `daemon/oasis-skills/`, shipped in each app slot. It is also a Claude Code plugin, so the same files serve both vendors:
-
 ```
-daemon/oasis-skills/
-  .claude-plugin/plugin.json      name "oasis", version = package version
-  skills/
-    feature/SKILL.md              playbooks (one per task type)
+daemon/oasis-skills/              → ~/.oasis/skills
+  INDEX.md                        one line per skill: path, when to use. Built from the frontmatter
+  playbooks/
+    feature/SKILL.md
     bugfix/SKILL.md
     hotfix/SKILL.md
     chore/SKILL.md
@@ -40,135 +41,156 @@ daemon/oasis-skills/
     docs/SKILL.md
     investigate/SKILL.md
     review/SKILL.md
-    brief/SKILL.md                helper skills (loaded on demand)
+  skills/
+    brief/SKILL.md
     evidence/SKILL.md
     pr/SKILL.md
     ios-sim/SKILL.md
     handoff/SKILL.md
     context-freshness/SKILL.md
-  lead.md                         the lead's judgment rules (inlined in its prompt, not a skill)
+    git-hygiene/SKILL.md
+    debugging/SKILL.md
+    lead/SKILL.md                 the lead's own rules
 ```
 
-Every `SKILL.md` has `name` and `description` frontmatter (Antigravity drops a skill without them). Playbooks add Oasis keys that the daemon reads:
+Each `SKILL.md` has `name` and `description` frontmatter in the common `SKILL.md` format, so the files also work in any tool that reads that format. Playbooks add a few keys the daemon reads:
 
 ```yaml
 name: bugfix
-description: Fix a reported defect with a failing test first.
+description: Fix a reported defect. Reproduce it, add a test that fails, then fix it.
 oasis:
   kind: playbook
   pr: true                 # investigate and review: false
   branch: fix/             # branch prefix
-  base: default            # hotfix: the release branch the lead names
   model_tier: small        # small | mid | large: the lead's default worker size
-  gates: [test_added, checks_pass, evidence]
 ```
+
+`INDEX.md` is generated by `npm run build` from the frontmatter, and a test fails when it is stale.
 
 ### Playbooks
 
-| Playbook | Shape | PR | Gates |
-|---|---|---|---|
-| `feature` | spec → implement → checks → docs refresh | yes | checks pass, docs touched when contract changes, evidence |
-| `bugfix` | reproduce → failing test → fix → checks | yes | a test that failed before, checks pass |
-| `hotfix` | smallest fix on the named base, no refactor | yes | checks pass, diff small (lead sets a line budget) |
-| `chore` | routine cleanup, deps, config; no behavior change | yes | checks pass, no public API change |
-| `refactor` | behavior kept, structure changed | yes | checks pass, no test removed |
-| `docs` | docs and CONTEXT.md only | yes | only doc paths changed |
-| `investigate` | read, run, report; no edits | no | report with findings and file:line refs |
-| `review` | read a PR, post line comments | no | comments posted through Oasis |
+| Playbook | Steps | PR |
+|---|---|---|
+| `feature` | read the brief → plan → implement → tests → docs refresh → PR body | yes |
+| `bugfix` | reproduce → failing test → fix → test passes → PR body | yes |
+| `hotfix` | smallest fix on the base the lead names; no refactor | yes |
+| `chore` | cleanup, dependencies, config; no behavior change | yes |
+| `refactor` | structure changes, behavior stays; no test removed | yes |
+| `docs` | docs and CONTEXT.md only | yes |
+| `investigate` | read and run; no edits; report with `file:line` refs | no |
+| `review` | read a PR; post line comments through Oasis | no |
+
+Each playbook ends with the same stop rule: stop when every criterion is done and verified, or when blocked (ask through Oasis), or when the work needs something outside the brief (report it; do not expand the task).
 
 ### Helper skills
 
-Loaded by the worker when the task needs them, not on every task.
-
 | Skill | Use |
 |---|---|
-| `brief` | The brief format the lead writes and the worker reads: goal, criteria, files, out of scope |
-| `evidence` | What proof each playbook needs: test names, check output, simulator screenshot for UI |
-| `pr` | PR title and body: summary, evidence, test plan, attribution lines |
-| `ios-sim` | Build, install and screenshot on the simulator for UI evidence |
-| `handoff` | Pass a task to another vendor when a plan limit hits: brief, branch diff, step summary |
-| `context-freshness` | Refresh a folder's CONTEXT.md file map when files are added, moved or removed |
+| `brief` | The brief format: goal, numbered criteria, files likely touched, out of scope |
+| `evidence` | What proof to give per criterion: test names, command output, simulator screenshot for UI |
+| `pr` | `.oasis-pr/body.md`: summary, why, changes, criteria boxes, evidence, test plan |
+| `ios-sim` | Build, install and screenshot on the simulator |
+| `handoff` | Pass a task to another vendor when a plan limit hits |
+| `context-freshness` | Refresh a CONTEXT.md file map when files are added, moved or removed |
+| `git-hygiene` | Small commits, no unrelated changes, rebase onto the base |
+| `debugging` | Reproduce first, one change at a time, explain the cause before the fix |
+| `lead` | The lead's rules (below) |
 
-## What comes from the user's own library
+## Injection: one note, then the agent loads what it needs
 
-Read on 2026-11-25. Taken means its content is adapted into the package; the original stays where it is.
-
-| Source | Taken into |
-|---|---|
-| `~/.claude/workflows/feature.js`, `bugfix.js` | `feature`, `bugfix` phases; the sonnet → opus → fable retry ladder becomes the lead's rule for a retry's model |
-| `~/.claude/agents/spec-writer.md`, `implementer.md`, `verifier.md` | `brief` (spec shape), playbook implement and verify steps |
-| `~/.agents/skills/orchestration`, `~/.gemini/config/skills/subagent-driven-dev` | `lead.md`: delegate, then review and verify before reporting |
-| `~/.claude/skills/handoff` | `handoff` (instruction-handoff mode only) |
-| `~/.agents/skills/sim-driver` | `ios-sim`, made app-neutral (`xcrun simctl`, no Fulcrum paths) |
-| `~/.claude/skills/workspace-ecosystem-architect` | `context-freshness` (the freshness rule only, not the scaffolder) |
-| Plugins `superpowers` (debugging, TDD, verification before completion) | `bugfix` reproduce-first steps, `evidence` |
-| Plugins `code-review`, `pr-review-toolkit`, `security-guidance` | `review` checklist |
-| Plugin `commit-commands` | `pr` |
-
-Not taken: `caveman`, `caveman-html` (the user's chat style; the app has its own), `nexus`, `coursework-scaffold`, `atlas-*` (retired), `glassmorphism-ui`, `motion-design`, `react-components`, `design-drop-port`, `humanize`, `graphify`, `reverse-engineer-anything`, `find-skills`, and the business plugins. Domain skills such as `design-drop-port` stay in the user's library; a worker can still use them (next section).
-
-## The user's own skills in a worker
-
-Claude Code workers run with `settingSources: ["user", "project", "local"]` (`src/workers/claudeSdk.ts`), so they already load the user's skills, CLAUDE.md files and hooks. Antigravity loads `~/.gemini/config/skills`, `<workspace>/.agents/skills` and `AGENTS.md`/`GEMINI.md`. This stays: the repo's own rules must reach the worker. One effect to decide in phase 1: user-level hooks (the caveman SessionStart hook) also run in workers. Proposal: workers keep `project` and `local`, and get `user` without hooks once the SDK allows that; until then, keep `user`.
-
-## Injection
-
-The rule from [../AGENTS.md](../AGENTS.md): anything a model sees must be reconstructable from the session log. So text Oasis sends is logged as it is sent, and skills a vendor loads by itself are logged by name and content hash. The package is in git, so a hash names exact text.
-
-### The playbook: inlined, both vendors
-
-A task carries `playbook` (an id from the table). When the worker starts, the daemon puts the playbook's body (frontmatter removed) at the top of the first prompt, then the brief:
+Every agent Oasis starts, lead or worker and on any vendor, gets the same short note added to its system prompt (Claude Agent SDK: `systemPrompt` append; ACP agents: the top of the first prompt, as the lead's prompt goes today):
 
 ```
-[Oasis playbook: bugfix @<sha256 first 12>]
-<playbook body>
-
-[Brief]
-<the lead's brief>
+You are an Oasis agent. Oasis skills are in ~/.oasis/skills.
+Read ~/.oasis/skills/INDEX.md, then read only the skills your work needs.
+Your playbook: ~/.oasis/skills/playbooks/bugfix/SKILL.md. Read it before you start.
 ```
 
-This needs no vendor feature, works the same on Claude Code and Antigravity, and lands in the log as the first user message. A resumed session does not resend it.
+The last line is in a worker's note only, and names the playbook the lead chose. The lead's note names `skills/lead/SKILL.md` instead. Nothing else is fed in: no skill bodies in the prompt, no vendor skill folders, no plugins.
 
-### Helper skills: native discovery
+What this needs from each runtime:
 
-| Vendor | How it finds the package |
-|---|---|
-| Claude Code (Agent SDK) | `plugins: [{ type: "local", path: <slot>/daemon/oasis-skills }]` on `query()`; skills appear as `oasis:<name>`. Nothing is written to `~/.claude`. The `print` runtime passes `--plugin-dir` instead |
-| Antigravity (ACP) | `ensureSkills()` links `~/.gemini/config/skills/oasis-<name>` → `~/.oasis/app/current/daemon/oasis-skills/skills/<name>` (see "Setup on any machine"). The links go through `current`, so they follow the slot switch |
+- **Read access to `~/.oasis/skills`.** Claude Code's sandbox limits writes only. Add the folder to `additionalDirectories` so a read never asks the user. For Antigravity, a read request under that folder is approved by the daemon's permission handler without a card. Writes there are always refused.
+- **The worktree rule gets one exception.** The brief says "stay inside the worktree"; it now says "except to read `~/.oasis/skills`".
+- **The lead's command check.** `checkChain` already allows `cat` and `ls` in the workspace; add the skills folder as a read-only path.
 
-At session start the daemon appends a `context` event: `{skills: [{name, sha}]}` for the package. When a vendor reports a skill load in its stream, the mapper logs it as a tool call (`vendor_tool: "skill"`).
+Reconstructable from the log (the rule in [../AGENTS.md](../AGENTS.md)):
 
-A readiness check `skills` reports `ok` when the package exists in the live slot and, for each active vendor that is installed, its links point into it. It reports `warn` with the name when a user skill blocks an `oasis-*` link. The daemon repairs links itself, so there is no hint to run.
+- The note is logged as sent.
+- At session start the daemon logs a `context` event with the package version (the slot's commit). That commit names the exact text of every skill.
+- Each skill read is a normal tool call in the log (`Read ~/.oasis/skills/...`).
+- If a worker ends its first turn without reading its playbook, the daemon logs it and sends one reminder, like the refusal nudge today.
 
-### The lead
+The user's own setup still applies: Claude Code workers run with `settingSources: ["user", "project", "local"]`, and Antigravity reads its own config, so the repo's CLAUDE.md, AGENTS.md and the user's own skills still reach the worker. Open point: user-level hooks (such as the caveman hook) also run in workers. Keep for now; revisit when the SDK can load `user` without hooks.
 
-The lead's rules (`lead.md`) are always needed, so they are prompt text, not a skill. They go after `systemPrompt()` and `vendorNote()` in `src/agent/vendorLead.ts`, with a playbook catalog: one line per playbook (`id`, `description`, `model_tier`). The Claude lead gets it as the system prompt; the Antigravity lead gets it in its first prompt, as today.
+## Checks: the daemon checks facts, the lead checks meaning
 
-`lead.md` covers:
+### Daemon (mechanical, like a PR's merge box)
+
+Only these, all without a model:
+
+| Check | How | Exists today |
+|---|---|---|
+| Build and tests pass | The task's or repo's check command in the worktree | Yes |
+| Merges cleanly | `git merge-tree --write-tree origin/<base> HEAD` before the PR opens or updates; after another PR merges, `autoRebase` | Partly (after merges only) |
+| GitHub CI | `statusCheckRollup` on the PR, when the repo has CI | Read today; not a gate |
+| PR content present | `.oasis-pr/body.md` exists, with a box for every criterion | Box parsing exists (`criteriaTicks`) |
+
+A failed check resumes the worker with the output. After three failures the task is `stuck` (as today). The task card shows these as a merge box: check, conflicts, CI.
+
+### Lead (judgment)
+
+When a task reaches `prReady`, the lead gets a review turn with the brief, the diff, `body.md` and the evidence. For each criterion it records a verdict with a new tool, `oasis.review_task`:
+
+```json
+{ "task": 45, "criteria": [{ "n": 1, "ok": true }, { "n": 2, "ok": false, "note": "chips wrap on small widths" }], "decision": "changes" }
+```
+
+- `decision: "accept"`: all criteria are met. The lead tells the user, who merges (or the lead merges where the workspace allows).
+- `decision: "changes"`: the notes go back to the worker as a change request.
+- The worker's ticks in `body.md` stay as the worker's claim. The app shows two marks per criterion: the worker's claim and the lead's verdict.
+
+## The lead's rules (`skills/lead/SKILL.md`)
 
 - Classify each request into one playbook, or answer it in chat when no code changes.
 - Split work into tasks that do not touch the same files.
-- Pick the worker model from the playbook's `model_tier` and the vendors that are signed in: `small` = Haiku or Gemini Flash, `mid` = Sonnet, `large` = Opus. On a retry after a failed check, go one size up.
-- Write the brief in the `brief` format.
-- After a worker finishes, read its diff and evidence before telling the user it is done.
+- Pick the worker model from the playbook's `model_tier` and the vendors that are signed in: `small` = Haiku or Gemini Flash, `mid` = Sonnet, `large` = Opus. After a failed review, go one size up.
+- Write the brief in the `brief` format, with criteria the lead can judge from the diff and evidence.
+- Review every finished task with `oasis.review_task` before telling the user it is done.
+
+## What comes from the user's own library
+
+Read on 2026-11-25. The content is adapted into the package; the originals stay where they are and are not read at run time.
+
+| Source | Taken into |
+|---|---|
+| `~/.claude/workflows/feature.js`, `bugfix.js` | `feature`, `bugfix` steps; the sonnet → opus → fable ladder becomes the lead's model rule |
+| `~/.claude/agents/spec-writer.md`, `implementer.md`, `verifier.md` | `brief`; playbook implement steps; the lead's review |
+| `~/.agents/skills/orchestration`, `~/.gemini/config/skills/subagent-driven-dev` | `lead`: delegate, then review before reporting |
+| `~/.claude/skills/handoff` | `handoff` (instruction-handoff mode) |
+| `~/.agents/skills/sim-driver` | `ios-sim`, made app-neutral (`xcrun simctl`) |
+| `~/.claude/skills/workspace-ecosystem-architect` | `context-freshness` (the freshness rule only) |
+| Plugin `superpowers` (debugging, TDD, verification before completion) | `debugging`, `bugfix`, `evidence` |
+| Plugins `code-review`, `pr-review-toolkit`, `security-guidance` | `review` |
+| Plugin `commit-commands` | `pr`, `git-hygiene` |
+
+Not taken: `caveman`, `caveman-html`, `nexus`, `coursework-scaffold`, `atlas-*` (retired), `glassmorphism-ui`, `motion-design`, `react-components`, `design-drop-port`, `humanize`, `graphify`, `reverse-engineer-anything`, `find-skills`, and the business plugins.
 
 ## Contract changes (made with the build, in the same change)
 
 - `task.create` and `plan.propose` tasks: `playbook?: string`. Absent = `feature`.
-- `Task.playbook`.
-- Snapshot `playbooks`: `[{id, title, description, pr, model_tier, version}]` from the package, so the app shows a chip on each task and lets the user change it in a plan.
+- `Task.playbook`; `Task.criteria[]` gains `verdict?: {ok, note?}` from the lead.
+- Lead tool `oasis.review_task` (above).
+- Snapshot `playbooks`: `[{id, title, description, pr, model_tier}]` from `INDEX.md`, for the task chip and the plan picker.
+- Task `merge_box`: `{check, conflicts, ci}`, each `pass | fail | pending | none`.
 - `readiness` gains `skills`.
-
-## Daemon checks (gates)
-
-Before it opens the PR, the manager reads the playbook's `gates`. A gate that fails sends the task back to the worker with the reason, like a failed check. `investigate` and `review` never open a PR; their result is the final message (and, for `review`, the comments).
 
 ## Build order
 
-1. Package with the eight playbooks; `playbook` on tasks; inlined playbook in the first prompt; log line. Both vendors.
-2. Helper skills: SDK `plugins` option, `ensureSkills()` in setup, update, daemon start and CLI checks, readiness check, skill-load logging. Test it on a clean user home (`OASIS_USER_HOME`): install, setup, then install `agy` and see the links appear.
-3. `lead.md` and the playbook catalog in the lead's prompt; model tiers.
-4. Gates in the manager.
-5. App: playbook chip on tasks, picker in plans.
+1. Package, `INDEX.md` build and test, `~/.oasis/skills` link in setup, update and daemon start, readiness check.
+2. The Oasis note for every agent; read access for both runtimes; playbook on tasks; the "playbook not read" reminder.
+3. `skills/lead` and the review turn with `oasis.review_task`.
+4. Merge box: conflict check before the PR opens, CI rollup as a gate.
+5. App: playbook chip, merge box and the two criterion marks on the task card; picker in plans.
 
-Each step: tests, the gate (`scripts/verify.sh --full`), a run on a real workspace with both vendors.
+Each step: tests, `scripts/verify.sh --full`, then a run on a real workspace with both vendors. Step 1 is also tested on a clean user home (`OASIS_USER_HOME`): install, setup, then check that a fresh `claude` and `agy` read the skills.
