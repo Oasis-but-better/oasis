@@ -97,13 +97,15 @@ struct NewWorkspaceSheet: View {
                 Hairline()
                 layout
             }
-            SectionLabel(text: "Runs on")
-            Card {
-                Row(icon: agent.info.icon, title: "Agent", detail: "Plans with you") { LeadPicker(selection: $agent) }
-                Hairline()
-                providerRow("Workers", "One branch per task", $workers)
+            if store.agentsOn {
+                SectionLabel(text: "Runs on")
+                Card {
+                    Row(icon: agent.info.icon, title: "Agent", detail: "Plans with you") { LeadPicker(selection: $agent) }
+                    Hairline()
+                    providerRow("Workers", "One branch per task", $workers)
+                }
             }
-            if !missing.isEmpty {
+            if store.agentsOn && !missing.isEmpty {
                 Text("Connect \(missing.map(\.title).joined(separator: " or ")) in Profile to run on \(missing.count > 1 ? "them" : "it").").font(.sans(13)).foregroundStyle(T.ink3).padding(.horizontal, 4).padding(.top, -16)
             }
         }
@@ -160,7 +162,7 @@ struct NewWorkspaceSheet: View {
                 Icon("folder", size: 20, color: T.ink2).frame(width: 22)
                 Text("\(slug)/").font(.mono(13)).foregroundStyle(T.ink)
                 Spacer()
-                Text("agent runs here").font(.sans(12)).foregroundStyle(T.ink3)
+                Text(store.agentsOn ? "agent runs here" : "workspace folder").font(.sans(12)).foregroundStyle(T.ink3)
             }
             ForEach(Array(finalRepos.enumerated()), id: \.element) { i, r in
                 HStack(spacing: 8) {
@@ -202,7 +204,7 @@ struct NewWorkspaceSheet: View {
         case .new: out += ["Create you/\(slug) on GitHub\(privateRepo ? " (private)" : "")", "Clone you/\(slug)"]
         case .folder: break
         }
-        return out + ["Find the check command", "Start the agent on \(agent.model)", "Agent reads the \(finalRepos.count > 1 ? "repos" : "folder")"]
+        return out + (store.agentsOn ? ["Find the check command", "Start the agent on \(agent.model)", "Agent reads the \(finalRepos.count > 1 ? "repos" : "folder")"] : ["Find the check command"])
     }
 
     private var progress: some View {

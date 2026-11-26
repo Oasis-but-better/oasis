@@ -836,6 +836,9 @@ final class LiveSync {
                 if store.macTailnet != tailnet { store.macTailnet = tailnet }
                 let version = st.machine["version"]?.string
                 if store.macVersion != version { store.macVersion = version }
+                // Absent on an older daemon: agents on.
+                let agents = st.machine["agents"]?.bool ?? true
+                if store.agentsOn != agents { store.agentsOn = agents }
             }
         }
     }

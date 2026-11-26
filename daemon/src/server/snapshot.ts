@@ -17,6 +17,8 @@ export interface MachineInfo {
   started_at?: string;
   /** The tailnet domain, when Tailscale is running. */
   tailnet?: string;
+  /** `false` while agents are off. */
+  agents?: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -73,7 +75,7 @@ export function buildSnapshot(store: Store, machine: MachineInfo, usage?: () => 
   });
   return {
     type: "snapshot",
-    machine: { id: machine.id, name: machine.name, version: machine.version, ...(machine.host ? { host: machine.host } : {}), ...(machine.started_at ? { started_at: machine.started_at } : {}), ...(machine.tailnet ? { tailnet: machine.tailnet } : {}) },
+    machine: { id: machine.id, name: machine.name, version: machine.version, ...(machine.host ? { host: machine.host } : {}), ...(machine.started_at ? { started_at: machine.started_at } : {}), ...(machine.tailnet ? { tailnet: machine.tailnet } : {}), ...(machine.agents === false ? { agents: false } : {}) },
     workspaces,
     tasks: store.list<Task>("tasks").filter((t) => isProvider(t.provider)),
     prs: store.list<PullRequest>("prs"),

@@ -2,10 +2,12 @@
 // `startDaemon` is what `oasis start --foreground` runs; tests call it with fakes for every outside seam.
 
 import { join } from "node:path";
+import { claudeUsageReader } from "../workers/claudeUsage.ts";
+import { CommandRefused } from "../core/refusal.ts";
 import { BalancePoller, LeadAgent, type RetryOptions } from "../agent/index.ts";
 import { LeadMcpHost } from "../agent/mcp.ts";
 import { VendorLead } from "../agent/vendorLead.ts";
-import { ACTIVE_PROVIDERS, WORKER_PROVIDERS, isActiveProvider, type KeepAwakeState, type LeadCatalogProvider, type ReadinessCheck, type Task, type ToolStatus, type WorkerCliStatus, type LogEvent, type Plan, type Settings, type UsageSummary, type WorkerProvider, type Workspace } from "../contract/index.ts";
+import { ACTIVE_PROVIDERS, AGENT_COMMANDS, WORKER_PROVIDERS, isActiveProvider, type KeepAwakeState, type LeadCatalogProvider, type ReadinessCheck, type Task, type ToolStatus, type WorkerCliStatus, type LogEvent, type Plan, type Settings, type UsageSummary, type WorkerProvider, type Workspace } from "../contract/index.ts";
 import { createBus } from "../core/bus.ts";
 import { systemClock } from "../core/clock.ts";
 import type { Bus, BusTopics, Clock, LeadTool } from "../core/index.ts";
@@ -40,7 +42,7 @@ import { probeWorkerClis } from "./workerStatus.ts";
 import { probeTools } from "./toolStatus.ts";
 import { weekStats } from "./stats.ts";
 import { KeepAwake, realSpawner, type AwakeSpawner } from "./keepAwake.ts";
-import { runReadiness } from "./readiness.ts";
+import { runReadiness, setupChecks } from "./readiness.ts";
 import { existsSync } from "node:fs";
 import { resolvePaths } from "../cli/paths.ts";
 import type { Runner as CliRunner } from "../cli/runner.ts";
@@ -251,6 +253,11 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       }),
       onTaskEnd: (task) => taskTokens.revoke(taskKey(task)),
       adapters,
+      // Claude Code's windows from `claude -p /usage` (no model call), so usage shows without a worker run.
+      ...(opts.cliRunner ? { limitReaders: [claudeUsageReader(opts.cliRunner, () => clock.now(), () => {
+        const e = workerHomeEnv(settingsNow(), "claude-code", opts.userHome);
+        return Object.keys(e).length ? { ...process.env, ...e } : undefined;
+      })] } : {}),
       // Limits are per account: a row says which sign-in it was read on (from the last CLI probe).
       accountOf: (provider) => workerClis.find((c) => c.provider === provider && c.signed_in)?.email,
     });
@@ -400,7 +407,6 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       workerClis = next;
       // A CLI signed in to another account: its old plan windows are not this account's (daemon/workers.md, "Plan limits").
       for (const c of next) if (c.signed_in && c.email) manager.forgetOtherAccounts(c.provider, c.email);
-      afterCliProbe();
       await refreshCatalog().catch(() => undefined);
       // The Mac's dev tools ride the same check.
       const nextTools = await probeTools(opts.cliRunner, clock.now());
@@ -410,8 +416,10 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         if (!old || key(old) !== key(t)) bus.emit("state", { entity: "tool", id: t.name, value: t });
       }
       tools = nextTools;
+      afterCliProbe(); // the setup guide reads the CLIs and the tools
     };
     let tools: ToolStatus[] = [];
+    let githubLoginRef: { get(): string | undefined } | undefined;
 
     // A new config folder means another account: read the CLIs again now.
     let homesKey = JSON.stringify(settingsNow()?.worker_homes ?? {});
@@ -497,6 +505,16 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       bus,
     );
 
+    // Agents off (machine manager only): agent and worker commands are refused; everything else works as before.
+    const agentsOn = opts.machine.agents !== false;
+    if (!agentsOn) {
+      const off = new Set<string>(AGENT_COMMANDS);
+      for (let i = 0; i < all.length; i++) {
+        const h = all[i]!;
+        if (off.has(h.cmd)) all[i] = { cmd: h.cmd, apply() { throw new CommandRefused("agents_off"); } } as unknown as typeof h;
+      }
+    }
+
     leadTools = createLeadTools({
       workers: service, handlers: all, bus, env: envService, ...(opts.browser ? { browser: opts.browser } : {}),
     });
@@ -542,7 +560,9 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
           runner: opts.cliRunner,
           awakeHeld: () => awake?.state.held ?? false,
           vaultProtection: () => vault.protection,
-          ...(opts.skillsLinked ? { skillsLinked: opts.skillsLinked } : {}),
+          ...(opts.skillsLinked && agentsOn ? { skillsLinked: opts.skillsLinked } : {}),
+          ...(agentsOn ? {} : { noLead: true }),
+          setup: () => setupChecks({ tools, clis: workerClis, ...(githubLoginRef?.get() ? { githubLogin: githubLoginRef.get()! } : {}), vendors: ACTIVE_PROVIDERS }),
           leadCredential: async () => {
             const provider = settingsNow()?.agent_provider ?? "deepseek";
             const cli = workerClis.find((w) => w.provider === provider);
@@ -603,7 +623,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     const githubLogin = opts.cliRunner
       ? createGithubLogin(opts.cliRunner, clock, (login) => bus.emit("state", { entity: "github_login", id: "global", value: login ?? null }))
       : undefined;
-    void githubLogin?.refresh();
+    githubLoginRef = githubLogin;
+    void githubLogin?.refresh().then(() => afterCliProbe());
     const server = createServer({
       store, bus, clock, machine: opts.machine, port: opts.port ?? 7878,
       tailnet: opts.tailnet ?? (opts.cliRunner ? createTailnet({ runner: opts.cliRunner, port: opts.port || 7878 }) : undefined),
@@ -646,8 +667,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     }));
 
     // ---- Recovery: close turns a crash left open, requeue workers, resume what a crash cut short ----
-    manager.recover();
-    for (const w of store.list<Workspace>("workspaces")) {
+    if (agentsOn) manager.recover();
+    for (const w of agentsOn ? store.list<Workspace>("workspaces") : []) {
       try {
         // Not awaited: a resumed turn is a model call. The turn closing happens before the first await.
         void lead(w.id).recover({ resume: !w.archived, only: w.id }).catch(() => undefined);

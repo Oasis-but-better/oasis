@@ -1,6 +1,7 @@
 // start, stop, restart, status. The daemon process itself is `runDaemon`, which runs `startDaemon` (src/daemon/).
 
 import { closeSync, constants, existsSync, ftruncateSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { AGENTS_ON } from "../contract/index.ts";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { keychainKeySource, startDaemon as startDaemonProcess } from "../daemon/index.ts";
@@ -111,7 +112,7 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
   const daemon = await startDaemonProcess({
     dataDir: ctx.paths.data,
     workspacesRoot: ctx.paths.workspaces,
-    machine: { id: machineId, name: host, host: host.toLowerCase(), model: "Mac", version: ctx.version },
+    machine: { id: machineId, name: host, host: host.toLowerCase(), model: "Mac", version: ctx.version, ...(AGENTS_ON ? {} : { agents: false }) },
     port: portOf(ctx),
     keys: keychainKeySource(ctx.runner),
     balanceFetch: globalThis.fetch,

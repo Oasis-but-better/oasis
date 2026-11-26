@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Runner, RunResult } from "../cli/runner.ts";
-import { powerWarnings, pmsetValue, runReadiness, type ReadinessDeps } from "./readiness.ts";
+import { powerWarnings, pmsetValue, runReadiness, setupChecks, type ReadinessDeps } from "./readiness.ts";
 
 const PMSET = (sleep: number, autorestart: number) => `System-wide power settings:\nCurrently in use:\n standby 1\n displaysleep 10\n sleep ${sleep}\n autorestart ${autorestart}\n`;
 const TS_UP = JSON.stringify({ BackendState: "Running", Self: { HostName: "mac-mini", DNSName: "mac-mini.tail1.ts.net.", TailscaleIPs: ["100.64.0.2"], UserID: 1 }, User: { "1": { LoginName: "me@example.com" } } });
@@ -82,5 +82,28 @@ describe("readiness", () => {
     const laptop = "System-wide power settings:\nCurrently in use:\n displaysleep 30\n sleep 1\n";
     const c = byId(await runReadiness(deps({ runner: runnerFor(laptop, TS_UP) })));
     expect(c.autorestart).toMatchObject({ status: "ok" });
+  });
+});
+
+describe("setupChecks", () => {
+  const at = "2026-11-26T00:00:00Z";
+  it("guides each missing step and reports what is set up", () => {
+    const c = Object.fromEntries(setupChecks({
+      tools: [{ name: "gh", installed: true, checked_at: at }, { name: "xcodebuild", installed: true, version: "26.1", simulators: 0, checked_at: at }],
+      clis: [
+        { provider: "claude-code", installed: true, signed_in: true, email: "me@example.com", plan: "Max 20x", checked_at: at },
+        { provider: "antigravity", installed: false, signed_in: false, checked_at: at },
+      ],
+      vendors: ["claude-code", "antigravity"],
+    }).map((x) => [x.id, x]));
+    expect(c.github).toMatchObject({ status: "fail", hint: "Run: gh auth login" });
+    expect(c.xcode).toMatchObject({ status: "warn", detail: "Xcode 26.1, no iOS simulator" });
+    expect(c["claude-code"]).toMatchObject({ status: "ok", detail: "Signed in as me@example.com · Max 20x" });
+    expect(c.antigravity).toMatchObject({ status: "warn", hint: "Install Antigravity from antigravity.google" });
+  });
+
+  it("agents off: no lead credential check", async () => {
+    const ids = (await runReadiness(deps({ runner: runnerFor(PMSET(0, 1), TS_UP), noLead: true }))).map((x) => x.id);
+    expect(ids).not.toContain("keychain");
   });
 });

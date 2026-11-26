@@ -18,7 +18,11 @@ struct HomeView: View {
             OutageBanner()
             LimitNotice()
 
-            if !store.inbox.isEmpty {
+            if !store.agentsOn {
+                MacSetupCard()
+            }
+
+            if store.agentsOn && !store.inbox.isEmpty {
                 SectionLabel(text: "Needs you", actionTitle: "See all") { nav.show(.inbox) }
                 Card {
                     ForEach(Array(store.inbox.prefix(3).enumerated()), id: \.element.id) { i, item in
@@ -44,7 +48,7 @@ struct HomeView: View {
                     let up = store.machines.filter { store.link(of: $0.id) == .live }.count
                     StatusDot(color: up == store.machines.count ? T.success : (up == 0 ? store.link.color : T.warning))
                     Text(store.machines.count > 1 ? "\(up) of \(store.machines.count) Macs" : store.primaryMachineLabel).font(.sans(14, .semibold)).foregroundStyle(T.ink)
-                    Text(store.macOffline ? store.link.short : "\(store.busyWorkers) working").font(.sans(13)).foregroundStyle(T.ink2)
+                    Text(store.macOffline || !store.agentsOn ? store.link.short : "\(store.busyWorkers) working").font(.sans(13)).foregroundStyle(T.ink2)
                 }
             }
             .buttonStyle(.plain)
@@ -53,10 +57,12 @@ struct HomeView: View {
         }
         .sheet(isPresented: $searching) { SearchSheet() }
         .safeAreaInset(edge: .bottom) {
-            Composer(placeholder: "Ask any agent", text: $draft, isMention: isMention, onSend: { _ in send() }) {
-                EmptyView()
-            } caption: {
-                caption
+            if store.agentsOn {
+                Composer(placeholder: "Ask any agent", text: $draft, isMention: isMention, onSend: { _ in send() }) {
+                    EmptyView()
+                } caption: {
+                    caption
+                }
             }
         }
     }
@@ -152,10 +158,16 @@ struct HomeView: View {
             date = Calendar.current.date(bySettingHour: h, minute: 0, second: 0, of: date) ?? date
         }
         let ready = store.tasks.filter { if case .prReady = $0.status { true } else { false } }.count
+        if !store.agentsOn { return Greeting.line(.init(name: store.name, date: date, needsYou: 0, running: 0, prsReady: 0)) }
         return Greeting.line(.init(name: store.name, date: date, needsYou: store.inbox.count, running: store.busyWorkers, prsReady: ready))
     }
 
     private var summary: String {
+        if !store.agentsOn {
+            let w = store.workspaces.count
+            let r = Set(store.workspaces.flatMap(\.allRepos).filter { $0 != "local" }).count
+            return "\(w) \(w == 1 ? "workspace" : "workspaces") · \(r) GitHub \(r == 1 ? "repo" : "repos")"
+        }
         let n = store.inbox.count
         let w = store.busyWorkers
         if n == 0 && w == 0 { return "Nothing needs you. Ask an agent for something." }
@@ -177,7 +189,7 @@ struct WorkspaceCard: View {
                 if let chip { Tag(text: chip.0, color: chip.1).fixedSize() }
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(store.line(of: ws)).font(.sans(14)).foregroundStyle(T.ink2).lineLimit(1).truncationMode(.middle)
+                Text(store.agentsOn ? store.line(of: ws) : repoLine).font(.sans(14)).foregroundStyle(T.ink2).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
                 if let at = lastActive { Text(at.shortAgo).font(.mono(11)).foregroundStyle(T.ink3).lineLimit(1).fixedSize() }
             }
@@ -194,6 +206,7 @@ struct WorkspaceCard: View {
 
     /// Only states that need a look: no chip for Idle, Agent ready or a plain PR.
     private var chip: (String, Color)? {
+        if !store.agentsOn { return nil }
         if store.waitingForLimit(ws) { return ("Waiting for limit", T.warning) }
         switch store.status(of: ws).0 {
         case "Asks you", "Stuck", "PR ready": return ("Needs you", T.warning)
@@ -202,10 +215,22 @@ struct WorkspaceCard: View {
         }
     }
 
-    private var lastActive: Date? { store.tasks(in: ws.id).compactMap(\.lastActive).max() }
+    /// Agents off: the repos and the default repo's branch, instead of task state.
+    private var repoLine: String {
+        let repos = ws.allRepos
+        if repos == ["local"] { return "Local folder" }
+        let first = repos[0]
+        var line = first.repoName
+        if let o = store.repoOverview(ws.id, first) { line += " · \(o.status.branch)" }
+        if repos.count > 1 { line += " · +\(repos.count - 1) more" }
+        return line
+    }
+
+    private var lastActive: Date? { guard store.agentsOn else { return nil }; return store.tasks(in: ws.id).compactMap(\.lastActive).max() }
 
     /// The repo and branch, only when the branch is not the default or the repo is local.
     private var place: String? {
+        guard store.agentsOn else { return nil }
         let repo = ws.allRepos[0]
         if repo == "local" { return "local" }
         guard let o = store.repoOverview(ws.id, repo), o.status.branch != o.defaultBranch else { return nil }
@@ -253,5 +278,36 @@ struct InboxRow: View {
         }
         .padding(14)
         .contentShape(Rectangle())
+    }
+}
+
+/// Agents off: the Mac's setup guide on Home. Counts the readiness checks that pass and opens the Mac page,
+/// where each open check shows the command that fixes it.
+struct MacSetupCard: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.push) private var push
+
+    var body: some View {
+        let checks = store.readiness
+        let open = checks.filter { $0.status != .ok }
+        SectionLabel(text: "This Mac")
+        Button { push(.settings(.mac)) } label: {
+            Card {
+                HStack(spacing: 12) {
+                    StatusDot(color: checks.isEmpty ? T.ink2 : open.contains { $0.status == .fail } ? T.danger : open.isEmpty ? T.success : T.warning)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(checks.isEmpty ? "Checking the Mac" : open.isEmpty ? "Set up" : "\(checks.count - open.count) of \(checks.count) ready")
+                            .font(.sans(16, .semibold, relativeTo: .body)).foregroundStyle(T.ink)
+                        Text(checks.isEmpty ? "GitHub, Xcode, Claude Code, Antigravity" : open.isEmpty ? "GitHub, Xcode and the agent CLIs are ready" : "Next: \(open.first!.title)")
+                            .font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2).lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Chevron()
+                }
+                .padding(.horizontal, 16).padding(.vertical, 14)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

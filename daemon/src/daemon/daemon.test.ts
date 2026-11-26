@@ -122,6 +122,17 @@ afterEach(async () => {
 });
 
 describe("daemon end to end", () => {
+  it("agents off: the snapshot says so, agent and worker commands are refused, workspaces still work", async () => {
+    client.ws.terminate();
+    await daemon.close();
+    await boot([], { machine: { id: "mac-test", name: "mac-test", model: "Mac", version: "0.0.0", agents: false } });
+    expect((client.of("snapshot")[0]!.machine as { agents?: boolean }).agents).toBe(false);
+    const ws = await createWorkspace();
+    expect(await client.cmd("chat.send", { workspace: ws, text: "hi" })).toMatchObject({ ok: false, error: "agents_off" });
+    expect(await client.cmd("task.stop", { task: 1 })).toMatchObject({ ok: false, error: "agents_off" });
+    expect(daemon.store.readEvents(`agent:${ws}`).some((e) => e.type === "user_message")).toBe(false);
+  });
+
   it("pair, hello, workspace.create, chat.send: delta frames, then assistant_text", async () => {
     const ws = await createWorkspace();
     expect(client.states("workspace")).toHaveLength(1);

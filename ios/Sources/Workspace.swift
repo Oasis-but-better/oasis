@@ -30,7 +30,8 @@ struct WorkspaceView: View {
             // One container: a Group would hand the header, tabs and sheet below to each pane, so they would slide too.
             ZStack {
                 Group {
-                    switch pane {
+                    // Agents off: the workspace is its repos only.
+                    switch store.agentsOn ? pane : .repo {
                     case .lead: LeadChatView(ws: ws)
                     case .tasks: TasksListView(ws: ws)
                     case .repo: RepoView(ws: ws)
@@ -46,19 +47,25 @@ struct WorkspaceView: View {
             .floatingHeader {
                 MenuButton()
             } center: {
-                HeaderTitle(title: ws.name, subtitle: Self.leadStatus(ws) ?? "\(title(pane, ws)) · \(pane == .repo ? ws.folder : ws.isMultiRepo ? "\(ws.allRepos.count) repos" : ws.repo)",
-                            tint: ws.leadBusy ? T.accent : ws.pendingAsk != nil ? T.warning : nil)
+                if store.agentsOn {
+                    HeaderTitle(title: ws.name, subtitle: Self.leadStatus(ws) ?? "\(title(pane, ws)) · \(pane == .repo ? ws.folder : ws.isMultiRepo ? "\(ws.allRepos.count) repos" : ws.repo)",
+                                tint: ws.leadBusy ? T.accent : ws.pendingAsk != nil ? T.warning : nil)
+                } else {
+                    HeaderTitle(title: ws.name, subtitle: "\(title(.repo, ws)) · \(ws.folder)")
+                }
             } trailing: {
                 // A vendor lead keeps its own context in its CLI: Oasis has no gauge to show.
-                if !store.isVendorLead(ws) {
+                if store.agentsOn && !store.isVendorLead(ws) {
                     ContextRingButton(fraction: ws.isNew ? 0.04 : store.leadContextFraction(ws)) { showUsage = true }
                 }
-                CircleMenu(icon: "more-horiz", label: "Workspace actions", items: paneItems(ws) + [
+                CircleMenu(icon: "more-horiz", label: "Workspace actions", items: (store.agentsOn ? paneItems(ws) : []) + [
                     MenuItem(title: "Open on GitHub", icon: "open-new-window") { openURL(URL(string: "https://github.com")!) },
+                ] + (store.agentsOn ? [
                     MenuItem(title: "Decisions", icon: "check-circle") { push(.decisions(ws.id)) },
                     MenuItem(title: "Environment", icon: "key") { push(.environment(ws.id, focus: [])) },
+                ] : []) + [
                     MenuItem(title: "Settings", icon: "settings") { push(.workspaceSettings(ws.id)) },
-                ] + (ws.id == AppStore.demoWorkspace ? [MenuItem(title: "Play the run-through", icon: "play") { startDemo() }] : []) + [
+                ] + (store.agentsOn && ws.id == AppStore.demoWorkspace ? [MenuItem(title: "Play the run-through", icon: "play") { startDemo() }] : []) + [
                     MenuItem(title: "Archive", icon: "archive", destructive: true) { if store.reachable("Archive", on: ws.machine) { confirmArchive = true } },
                 ])
             }

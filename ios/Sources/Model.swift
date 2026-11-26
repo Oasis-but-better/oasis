@@ -823,6 +823,9 @@ final class AppStore {
     }
     var keepAwakeState: KeepAwakeState?
     var readiness: [ReadinessCheck] = []
+    /// False while the Mac runs as a machine manager only (snapshot `machine.agents`): no chat, plans, tasks or inbox.
+    /// Demo matches today's product, so it is off there too.
+    var agentsOn = false
     /// Push from the Mac (daemon `settings.push`): an APNs key is set up, the toggle is on, and the Mac uses sandbox APNs.
     var pushConfigured = false
     var pushEnabled = false

@@ -22,6 +22,28 @@ The app's behavior is already designed and running on mock data in `../ios`. The
 | Environment | Per-repo manifest `.oasis/env.yml` (names only), a vault of values, approvals bound to the command text, `oasis run` for profiles, redaction of every vault value in logs and run output | environment.md |
 | Attachments | Stores uploads; `user_message` references them by id; the lead sees text, images and saved paths (agent-loop.md, "Attachments") | connection-and-cache.md, "Attachments" |
 
+## Agents off
+
+Since 2026-11-25 this build runs with `AGENTS_ON = false` (`src/contract/common.ts`). Oasis is a machine manager only. No lead or worker runs. The agent and worker code, tests and contract stay, so turning the constant back on brings them back.
+
+- The snapshot's `machine.agents` is `false`. The app hides the composer, the inbox, tasks, plans and worker settings.
+- Every command in `AGENT_COMMANDS` is refused with `agents_off`. Workspaces, repos, PR reads, merges, settings, `refresh` and the setup checks still work.
+- Tasks and lead sessions are not recovered at start. Old logs stay on disk.
+- The vendor CLIs are still probed: installed, signed in, account, plan and models (`worker_clis`). Their usage windows still show in `plan_limits`. Claude Code's come from `claude -p /usage` (`src/workers/claudeUsage.ts`), which runs no model; Antigravity's from `agy -p /usage`.
+
+## Machine manager
+
+The setup guide is part of `readiness` (`setupChecks()` in `src/daemon/readiness.ts`). Each check says what is missing and the step that fixes it. They come first in the list:
+
+| Id | ok when | Hint |
+|---|---|---|
+| `github` | `gh` is installed and signed in (`github_login`) | `brew install gh`, then `gh auth login` |
+| `xcode` | Xcode is installed with at least one iOS simulator (`warn` otherwise: only iOS work needs it) | App Store install, `xcode-select`, add a simulator |
+| `claude-code` | `claude` is installed and signed in | `npm i -g @anthropic-ai/claude-code`, `claude auth login` |
+| `antigravity` | `agy` is installed and signed in | install Antigravity, sign in |
+
+The vendor checks follow `ACTIVE_PROVIDERS`; a vendor added there gets a check once it has a `VENDOR_SETUP` entry. With agents off, `keychain` (the lead's key) and `skills` are left out. Workspaces and their GitHub repos are managed as before.
+
 ## Interface to the app
 
 - One WebSocket on `127.0.0.1:7878` and on the Mac's Tailscale IPv4, port 7878. Nothing on the public internet, no `tailscale serve`.

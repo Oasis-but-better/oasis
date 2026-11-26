@@ -12,6 +12,20 @@ export const WORKER_PROVIDERS = ["claude-code", "codex", "antigravity", "kimi"] 
  * names but are not probed, run or offered. Support comes back one vendor at a time by adding it here.
  */
 export const ACTIVE_PROVIDERS: readonly WorkerProvider[] = ["claude-code", "antigravity"];
+/**
+ * Agents and workers (daemon/README.md, "Agents off"). Off: Oasis is a machine manager only. It tracks the vendor
+ * CLIs, their accounts and usage, the workspaces and their GitHub repos, and guides the Mac's setup. No lead or
+ * worker runs; their commands are refused with `agents_off`. Their code, tests and contract stay for later.
+ */
+export const AGENTS_ON = false;
+
+/** Commands that start or drive a lead or a worker. Refused with `agents_off` while agents are off. */
+export const AGENT_COMMANDS = [
+  "chat.send", "ask.answer", "attachment.upload", "plan.start", "session.compact", "decision.update",
+  "approval.allow", "approval.deny", "env.approve", "pr.request_changes",
+  "task.approve", "task.deny", "task.interrupt", "task.note", "task.retry", "task.revert", "task.steer", "task.stop",
+] as const;
+
 export const isActiveProvider = (p: string): p is WorkerProvider => (ACTIVE_PROVIDERS as readonly string[]).includes(p);
 
 /**

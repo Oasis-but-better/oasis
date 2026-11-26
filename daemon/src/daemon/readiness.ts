@@ -1,7 +1,7 @@
 // Readiness checks for a Mac that runs the daemon 24/7. Read-only and cheap: `pmset -g`, Tailscale status, one Keychain lookup.
 // Every check has an id, a title, a status, a detail and a hint. Nothing here returns or prints a secret.
 
-import type { ReadinessCheck } from "../contract/index.ts";
+import type { ReadinessCheck, ToolStatus, WorkerCliStatus, WorkerProvider } from "../contract/index.ts";
 import type { Runner } from "../cli/runner.ts";
 import { createTailnet } from "../server/tailnet.ts";
 
@@ -24,6 +24,50 @@ export interface ReadinessDeps {
   vaultProtection?: () => string;
   /** `~/.oasis/skills` resolves to a skills package. Omitted: no skills check. */
   skillsLinked?: () => boolean;
+  /** Omit the lead's credential check (agents off: no lead runs). */
+  noLead?: boolean;
+  /** The setup guide's checks (`setupChecks`), listed first. */
+  setup?: () => ReadinessCheck[];
+}
+
+const VENDOR_SETUP: Partial<Record<WorkerProvider, { title: string; install: string; signIn: string }>> = {
+  "claude-code": { title: "Claude Code", install: "Run: npm i -g @anthropic-ai/claude-code", signIn: "Run: claude auth login" },
+  antigravity: { title: "Antigravity", install: "Install Antigravity from antigravity.google", signIn: "Run agy on the Mac and sign in" },
+};
+
+/**
+ * The setup guide (daemon/README.md, "Machine manager"): what a Mac needs before Oasis can manage it, each with the
+ * step that fixes it. Read from the same probes as `tools`, `worker_clis` and `github_login`; nothing is assumed.
+ */
+export function setupChecks(i: { tools: readonly ToolStatus[]; clis: readonly WorkerCliStatus[]; githubLogin?: string; vendors: readonly WorkerProvider[] }): ReadinessCheck[] {
+  const out: ReadinessCheck[] = [];
+  const tool = (n: ToolStatus["name"]) => i.tools.find((t) => t.name === n);
+  if (i.tools.length) {
+    const gh = tool("gh");
+    out.push(!gh?.installed
+      ? { id: "github", title: "GitHub", status: "fail", detail: "GitHub CLI is not installed", hint: "Run: brew install gh" }
+      : i.githubLogin
+        ? { id: "github", title: "GitHub", status: "ok", detail: `Signed in as ${i.githubLogin}` }
+        : { id: "github", title: "GitHub", status: "fail", detail: "GitHub CLI is not signed in", hint: "Run: gh auth login" });
+    const x = tool("xcodebuild");
+    out.push(!x?.installed
+      ? { id: "xcode", title: "Xcode", status: "warn", detail: "Not installed (needed for iOS work)", hint: "Install Xcode from the App Store, then run: sudo xcode-select -s /Applications/Xcode.app" }
+      : (x.simulators ?? 0) === 0
+        ? { id: "xcode", title: "Xcode", status: "warn", detail: `Xcode ${x.version ?? ""}, no iOS simulator`.replace("  ", " "), hint: "Open Xcode, Settings, Components, and add an iOS simulator" }
+        : { id: "xcode", title: "Xcode", status: "ok", detail: `Xcode ${x.version ?? ""} · ${x.simulators} simulators`.replace("  ", " ") });
+  }
+  for (const p of i.vendors) {
+    const v = VENDOR_SETUP[p];
+    const c = i.clis.find((x) => x.provider === p);
+    if (!v || !c) continue;
+    const who = c.email ?? c.account;
+    out.push(!c.installed
+      ? { id: p, title: v.title, status: "warn", detail: "Not installed", hint: v.install }
+      : c.signed_in
+        ? { id: p, title: v.title, status: "ok", detail: [`Signed in${who ? ` as ${who}` : ""}`, c.plan].filter(Boolean).join(" · ") }
+        : { id: p, title: v.title, status: "fail", detail: "Installed, not signed in", hint: v.signIn });
+  }
+  return out;
 }
 
 export const HINT_VAULT = "Run: oasis setup (needs an Apple Development signing identity in Xcode)";
@@ -90,7 +134,7 @@ export async function runReadiness(d: ReadinessDeps): Promise<ReadinessCheck[]> 
       ? { id: "skills", title: "Skills", status: "ok", detail: "~/.oasis/skills is linked" }
       : { id: "skills", title: "Skills", status: "fail", detail: "~/.oasis/skills is missing", hint: "Run: oasis update" }]
     : [];
-  return [sleepCheck(power, d.awakeHeld()), autorestartCheck(power), tailscale, keychain, ...(d.vaultProtection ? [vaultCheck(d.vaultProtection())] : []), ...skills, autostart];
+  return [...(d.setup?.() ?? []), sleepCheck(power, d.awakeHeld()), autorestartCheck(power), tailscale, ...(d.noLead ? [] : [keychain]), ...(d.vaultProtection ? [vaultCheck(d.vaultProtection())] : []), ...skills, autostart];
 }
 
 /** Power checks only, for `oasis setup` before the daemon runs. Returns the warnings with their hints. */

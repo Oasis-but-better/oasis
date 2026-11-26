@@ -193,14 +193,16 @@ struct SettingsView: View {
                 }
             }
 
-            SectionLabel(text: "Agents")
+            SectionLabel(text: store.agentsOn ? "Agents" : "Machine")
             Card {
-                link("chat-bubble", "Agent", store.pushback.rawValue, .lead)
-                Hairline()
-                link("cpu", "Workers", "\(store.maxWorkers) at once", .workers)
-                Hairline()
-                link("key", "API keys", "\(store.apiKeys.values.filter(\.isSet).count) set", .keys)
-                Hairline()
+                if store.agentsOn {
+                    link("chat-bubble", "Agent", store.pushback.rawValue, .lead)
+                    Hairline()
+                    link("cpu", "Workers", "\(store.maxWorkers) at once", .workers)
+                    Hairline()
+                    link("key", "API keys", "\(store.apiKeys.values.filter(\.isSet).count) set", .keys)
+                    Hairline()
+                }
                 link(store.machines.first?.icon ?? "sf.macmini", "Mac", store.macOffline ? store.link.short.capitalized : store.primaryMachineLabel, .mac)
             }
 
@@ -451,13 +453,15 @@ struct MacSettings: View {
             Hairline()
             Row(icon: "tailscale", title: "Tailscale") { Text(store.machines.first?.address ?? "—").font(.mono(13)).foregroundStyle(T.ink2) }
             Hairline()
-            Row(icon: "cpu", title: "Workers busy") { Text("\(store.busyWorkers) of \(store.maxWorkers)").font(.mono(13)).foregroundStyle(T.ink2) }
-            Hairline()
+            if store.agentsOn {
+                Row(icon: "cpu", title: "Workers busy") { Text("\(store.busyWorkers) of \(store.maxWorkers)").font(.mono(13)).foregroundStyle(T.ink2) }
+                Hairline()
+            }
             DaemonAddressRow()
         }
         KeepAwakeSection()
         ReadinessSection()
-        SectionLabel(text: "Agents")
+        SectionLabel(text: store.agentsOn ? "Agents" : "Agent CLIs")
         Card {
             ForEach(Array(store.listedProviders.enumerated()), id: \.element) { i, p in
                 if i > 0 { Hairline() }

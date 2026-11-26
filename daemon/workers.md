@@ -17,6 +17,8 @@ Only Claude Code and Antigravity are on (`ACTIVE_PROVIDERS` in `src/contract/com
 | Antigravity | `agy --version` | `agy -p /usage --output-format json` succeeds; it reports no plan tier |
 | Kimi CLI | `kimi --version` | ACP `initialize` then `session/new` in a temp folder (`acpSessionProbe`): a session = signed in, and its `models.availableModels` are the models; an error = signed out. No model runs. Kimi is not installed on the build Mac |
 
+Plan limits without a running worker: Claude Code's session and weekly windows come from `claude -p /usage` (`src/workers/claudeUsage.ts`), run in a temp folder with the worker config folder; it prints text and runs no model. Antigravity's come from `agy -p /usage --output-format json`. Both are read every 10 minutes and on `refresh`.
+
 ## Accounts
 
 Each worker CLI can run as its own instance with its own sign-in: setting `worker_homes` gives a config folder per CLI (`src/workers/homes.ts`). The daemon passes it to every run as `CLAUDE_CONFIG_DIR` (Claude Code) or `CODEX_HOME` (Codex); Codex plan limits are then read from that folder's `sessions/`. The status check runs with the same variable, so `worker_clis` shows the account a run would use: `email` (Claude Code's `claude auth status` reports it; Codex's id token claim), `plan`, and `config_dir`. To sign a folder in, run the CLI's own login with that variable set on the Mac (`CLAUDE_CONFIG_DIR=~/.claude-work claude auth login`). Antigravity has no such variable.

@@ -92,7 +92,7 @@ struct ReadinessSection: View {
     }
 
     var body: some View {
-        SectionLabel(text: "Readiness")
+        SectionLabel(text: store.agentsOn ? "Readiness" : "Setup")
         Card {
             if store.readiness.isEmpty {
                 Row(icon: nil, title: "Not read yet", detail: "The Mac checks itself when it starts")

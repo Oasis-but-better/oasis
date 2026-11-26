@@ -2,6 +2,8 @@
 
 The Oasis iPhone app: the only interface to the daemons on your Macs. Live mode talks to a paired Mac over the link in `Sources/Live/`; demo mode (`-mode demo`) runs every flow on the scripted data in `Sources/Model.swift`.
 
+Agents are off for now (`store.agentsOn`, from the snapshot's `machine.agents`; `false` in demo too). The app is a machine manager: Home shows the Mac's setup guide and the workspaces with their repos; a workspace shows its repo pane; settings show the Mac, the vendor CLIs with their accounts and usage, and GitHub. Chat, the inbox, tasks, plans and worker settings are hidden, not removed. See [../daemon/README.md](../daemon/README.md), "Agents off".
+
 ## Run
 
 ```sh

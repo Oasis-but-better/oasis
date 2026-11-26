@@ -218,7 +218,7 @@ struct Sidebar: View {
                 .padding(.bottom, 18)
 
             destination(.home, "Home", icon: "home-alt-slim-horiz")
-            destination(.inbox, "Inbox", icon: "mail", count: store.inbox.count)
+            if store.agentsOn { destination(.inbox, "Inbox", icon: "mail", count: store.inbox.count) }
 
             Spacer().frame(height: 14)
             ScrollView {

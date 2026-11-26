@@ -15,6 +15,8 @@ export interface Machine {
   started_at?: string;
   /** The tailnet's domain, such as `tail1234.ts.net`, when Tailscale is running on this Mac. */
   tailnet?: string;
+  /** `false` while agents and workers are off (machine manager only). Absent = on (an older daemon). */
+  agents?: boolean;
 }
 
 export interface Repo {
