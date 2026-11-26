@@ -236,16 +236,19 @@ struct CommitGraphView: View {
                             HStack(spacing: 6) {
                                 LaneCanvas(row: layout[i], lanes: lanes)
                                 VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 5) {
-                                        ForEach(c.refs.prefix(2), id: \.self) { RefChip(ref: $0) }
-                                        if c.refs.count > 2 { Text("+\(c.refs.count - 2)").font(.mono(11)).foregroundStyle(T.ink3) }
-                                        Text(c.subject).font(.sans(14.5)).foregroundStyle(T.ink).lineLimit(1)
+                                    Text(c.subject).font(.sans(14.5)).foregroundStyle(T.ink).lineLimit(2)
+                                    if !c.refs.isEmpty {
+                                        HStack(spacing: 5) {
+                                            ForEach(c.refs.prefix(2), id: \.self) { RefChip(ref: $0) }
+                                            if c.refs.count > 2 { Text("+\(c.refs.count - 2)").font(.mono(11)).foregroundStyle(T.ink3) }
+                                        }
                                     }
                                     Text([c.short, c.author, c.date?.shortAgo].compactMap { $0 }.joined(separator: " · ")).font(.mono(11.5)).foregroundStyle(T.ink2).lineLimit(1)
                                 }
+                                .padding(.vertical, 8)
                                 Spacer(minLength: 0)
                             }
-                            .frame(height: 54)
+                            .frame(minHeight: 54)
                             .padding(.trailing, 12)
                             .contentShape(Rectangle())
                         }
@@ -257,6 +260,7 @@ struct CommitGraphView: View {
                     }
                     if page.next != nil { ProgressView().controlSize(.small).padding(14) }
                 }
+                .padding(.vertical, 8)
                 .background(T.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
                 .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 32)

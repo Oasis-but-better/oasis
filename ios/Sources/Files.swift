@@ -267,7 +267,7 @@ struct FileBrowserView: View {
             Button("OK", role: .cancel) {}
         } message: { Text(shareError ?? "") }
         .floatingHeader { BackButton() } center: {
-            HeaderTitle(title: title, subtitle: path.isEmpty ? store.workspace(workspace)?.folder : path)
+            HeaderTitle(title: title, subtitle: path.contains("/") ? (path as NSString).deletingLastPathComponent : nil)
         } trailing: {
             CircleMenu(icon: "more-horiz", label: "Folder options", items: [
                 MenuItem(title: hidden ? "Hide hidden files" : "Show hidden files", icon: hidden ? "eye-closed" : "eye", dividerAfter: true) { hidden.toggle() },

@@ -51,7 +51,7 @@ struct WorkspaceView: View {
                     HeaderTitle(title: ws.name, subtitle: Self.leadStatus(ws) ?? "\(title(pane, ws)) · \(pane == .repo ? ws.folder : ws.isMultiRepo ? "\(ws.allRepos.count) repos" : ws.repo)",
                                 tint: ws.leadBusy ? T.accent : ws.pendingAsk != nil ? T.warning : nil)
                 } else {
-                    HeaderTitle(title: ws.name, subtitle: "\(title(.repo, ws)) · \(ws.folder)")
+                    HeaderTitle(title: ws.name, subtitle: ws.folder)
                 }
             } trailing: {
                 // A vendor lead keeps its own context in its CLI: Oasis has no gauge to show.

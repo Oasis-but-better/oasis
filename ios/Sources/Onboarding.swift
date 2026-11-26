@@ -97,21 +97,29 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 18) {
             Spacer(minLength: 60)
             Text("Your Mac does the work.\nYour phone runs it.").font(.serif(38)).foregroundStyle(T.ink)
-            Text("Oasis runs coding agents on your Mac. You plan with an agent, workers build in their own branches, and you review and merge from here.")
+            Text(store.agentsOn
+                 ? "Oasis runs coding agents on your Mac. You plan with an agent, workers build in their own branches, and you review and merge from here."
+                 : "Oasis keeps an eye on your Mac. It guides the setup, tracks your workspaces and their GitHub repos, and shows your agent CLIs and their usage.")
                 .font(.sans(16)).foregroundStyle(T.ink2).lineSpacing(3)
         }
     }
 
     private var how: some View {
         VStack(alignment: .leading, spacing: 22) {
-            title("How Oasis works", "Three roles. You only do the last one.")
-            Card {
+            title("How Oasis works", store.agentsOn ? "Three roles. You only do the last one." : "Everything stays on your Mac. This phone looks in.")
+            if store.agentsOn { Card {
                 howRow("chat-bubble", "One agent for each workspace", "Talks with you, asks what is unclear, pushes back, and splits work into tasks.")
                 Hairline(inset: 64)
                 howRow("cpu", "Workers in their own branches", "Each task gets a worker that plans, builds, runs your checks and opens a PR.")
                 Hairline(inset: 64)
                 howRow("git-pull-request", "You review and merge", "Read the summary and diff, ask for changes, or merge. All from this phone.")
-            }
+            } } else { Card {
+                howRow("check-circle", "Set up the Mac", "GitHub, Xcode and your agent CLIs, each with the step that fixes it.")
+                Hairline(inset: 64)
+                howRow("folder", "Browse your workspaces", "Files, pull requests, branches and the commit graph of every repo.")
+                Hairline(inset: 64)
+                howRow("stats-up-square", "Track your agent CLIs", "Which account each one uses, and how much of its plan is left.")
+            } }
             HStack(spacing: 10) {
                 Icon("shield-check", size: 18)
                 Text("Code stays on your Mac. This iPhone reaches it over Tailscale, not a server.")
@@ -151,14 +159,17 @@ struct OnboardingView: View {
                 Row(icon: store.machines.first?.icon ?? "sf.macmini", title: "Oasis", detail: synced ? "Connected · \(store.machines.first?.version ?? "")" : "Waiting for the Mac…") {
                     mark(synced ? true : nil)
                 }
-                Hairline()
-                Row(icon: leadProvider?.icon ?? "sparks", title: "Workspace agent", detail: leadDetail) { mark(synced ? leadProvider?.ready : nil) }
+                if store.agentsOn {
+                    Hairline()
+                    Row(icon: leadProvider?.icon ?? "sparks", title: "Workspace agent", detail: leadDetail) { mark(synced ? leadProvider?.ready : nil) }
+                }
                 ForEach(store.listedProviders) { p in
                     Hairline()
                     Row(icon: p.icon, title: p.title, detail: cliDetail(p)) { mark(synced ? cliReady(p) : nil, optional: true) }
                 }
             }
-            Text("Fix anything missing on the Mac with oasis, then pull to refresh later. You need the workspace agent and at least one worker.")
+            Text(store.agentsOn ? "Fix anything missing on the Mac with oasis, then pull to refresh later. You need the workspace agent and at least one worker."
+                 : "Fix anything missing on the Mac with oasis, then pull to refresh later. The Mac page lists each step.")
                 .font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4)
         }
     }
