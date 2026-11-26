@@ -32,7 +32,7 @@ export async function buildLeadCatalog(reg: Registry, keys: KeySource, extra: re
 }
 
 /** Order the vendor leads are listed and picked in. Claude Code first: the default for a new install. */
-export const VENDOR_LEAD_ORDER: readonly WorkerProvider[] = ["claude-code", "codex", "antigravity", "kimi", "gemini"];
+export const VENDOR_LEAD_ORDER: readonly WorkerProvider[] = ["claude-code", "codex", "antigravity", "kimi"];
 
 /**
  * The worker CLIs that can run the lead on this Mac (daemon/agent-loop.md, "Vendor lead"): installed, with a lead

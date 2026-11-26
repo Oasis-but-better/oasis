@@ -32,7 +32,7 @@ import { buildView } from "./view.ts";
 
 /** Labels for the prompt and errors. */
 export const VENDOR_LABELS: Record<WorkerProvider, string> = {
-  "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity", kimi: "Kimi", gemini: "Gemini CLI",
+  "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity", kimi: "Kimi",
 };
 
 /** The model id that means "no model flag": the CLI's own default. */

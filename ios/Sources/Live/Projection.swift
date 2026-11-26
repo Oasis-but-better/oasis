@@ -12,7 +12,6 @@ extension Provider {
         case "codex": self = .codex
         case "antigravity": self = .antigravity
         case "kimi": self = .kimi
-        case "gemini": self = .gemini
         default: return nil
         }
     }

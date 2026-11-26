@@ -101,7 +101,7 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/workers/runtime.ts` | One live-runtime interface (`AgentRuntime`, `RuntimeSession`, `RuntimeEvent`); `RuntimeAdapter` (runtime → `WorkerRunAdapter`, permission-mode policy); `ChoiceAdapter` (runtime per task) |
 | `src/workers/claudeSdk.ts` | `ClaudeSdkRuntime`: Claude Agent SDK `query()` with streaming input (steer, interrupt, `canUseTool`, sandbox settings) |
 | `src/workers/codexAppServer.ts` | `CodexAppServerRuntime`, `AppServerMapper`, `detectAppServer` (version check), `codexPolicy` |
-| `src/workers/acp.ts` | General ACP driver: `ACP_AGENTS` table (Antigravity, Kimi, Gemini), `AcpRuntime`, `AcpMapper`, `acpModels` |
+| `src/workers/acp.ts` | General ACP driver: `ACP_AGENTS` table (Antigravity, Kimi), `AcpRuntime`, `AcpMapper`, `acpModels` |
 | `src/workers/jsonrpc.ts` | `RpcClient`: JSON-RPC lines over a child's stdio (server requests, notifications, raw log) |
 | `src/workers/claude.ts` `codex.ts` `antigravity.ts` | Fallback adapters and line mappers (Claude `-p` stream-json + sandbox settings; Codex exec + rollout limits); Antigravity = ACP runtime + `/usage` quota |
 | `src/workers/streamAdapter.ts` `process.ts` `channel.ts` `util.ts` `types.ts` | Shared adapter base, injectable process runner, event queue, raw log (redacted), types |

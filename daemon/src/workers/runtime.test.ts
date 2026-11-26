@@ -191,16 +191,15 @@ describe("ACP runtime", () => {
     await a.stop(1);
   });
 
-  it("Gemini and Kimi run from their table entries (args, no unknown mode)", async () => {
+  it("Kimi runs from its table entry (args, no unknown mode)", async () => {
     const { dir, log, spec, received } = setup("auto");
-    const a = acp(dir, "gemini", ["--log", log]);
-    expect(a.provider).toBe("gemini");
+    const a = acp(dir, "kimi", ["--log", log]);
+    expect(a.provider).toBe("kimi");
     await a.start(spec);
     await drain(a);
     expect(await a.result(1)).toMatchObject({ finished: true, failed: false });
-    // "autoEdit" is not in the agent's listed modes, so it is not sent.
+    // Kimi's mode ids are unknown, so none is sent.
     expect(received().some((m) => m.method === "session/set_mode")).toBe(false);
-    expect(ACP_AGENTS.gemini.args("/w")).toEqual(["--acp"]);
     expect(ACP_AGENTS.kimi.args("/w")).toEqual(["acp"]);
     expect(a.capabilities()).toMatchObject({ runtime: "acp", steer: false, interrupt: true, approvals: true });
     await a.stop(1);

@@ -118,7 +118,7 @@ export interface Daemon {
 }
 
 const KEY_ACCOUNTS = ["deepseek", "groq"] as const;
-const VENDOR_LABEL: Record<WorkerProvider, string> = { "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity", kimi: "Kimi", gemini: "Gemini CLI" };
+const VENDOR_LABEL: Record<WorkerProvider, string> = { "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity", kimi: "Kimi" };
 
 /** The Groq keys in one stored value: split on spaces, commas or newlines, duplicates dropped. */
 export function groqKeys(stored: string | undefined | null): { id: string; key: string }[] {
@@ -215,7 +215,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       codex: opts.adapters?.codex ?? new ChoiceAdapter("codex", () => (codexHasAppServer ? codexApp : codexExec)),
       antigravity: opts.adapters?.antigravity ?? new AntigravityAdapter(adapterDeps),
     };
-    for (const p of ["kimi", "gemini"] as const) {
+    for (const p of ["kimi"] as const) {
       const agent = ACP_AGENTS[p];
       if (opts.adapters?.[p]) adapters[p] = opts.adapters[p];
       else if (findOnPath(agent.bin)) adapters[p] = new RuntimeAdapter(new AcpRuntime(agent, { run, putBlob: adapterDeps.putBlob }), adapterDeps);
@@ -367,7 +367,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     const checkClis = async (): Promise<void> => {
       if (!opts.cliRunner) return;
       const dirs: Partial<Record<WorkerProvider, string>> = {};
-      for (const p of ["claude-code", "codex", "antigravity", "kimi", "gemini"] as const) {
+      for (const p of ["claude-code", "codex", "antigravity", "kimi"] as const) {
         const d = workerHome(settingsNow(), p, opts.userHome);
         if (d) dirs[p] = d;
       }

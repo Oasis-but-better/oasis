@@ -3,6 +3,7 @@
 import type {
   EnvState, TailnetPeerInfo, KeepAwakeState, ReadinessCheck, LeadCatalogProvider, ToolStatus, Plan, WorkerCliStatus, PlanLimit, PullRequest, Repo, Settings, SnapshotFrame, Task, UsageSummary, WeekStats, Workspace,
 } from "../contract/index.ts";
+import { WORKER_PROVIDERS } from "../contract/index.ts";
 import type { Store } from "../store/index.ts";
 import { workerCapabilities } from "../workers/capabilities.ts";
 
@@ -45,21 +46,41 @@ export const EMPTY_USAGE: UsageSummary = {
   cache_hit_ratio: 0,
 };
 
+const isProvider = (p: unknown): boolean => p === undefined || (WORKER_PROVIDERS as readonly unknown[]).includes(p);
+
+/** Drops keys of a provider map that name a removed provider (a stored `gemini` entry). */
+function onlyProviderKeys<T>(m: Partial<Record<string, T>> | undefined): Partial<Record<string, T>> | undefined {
+  if (!m) return m;
+  return Object.fromEntries(Object.entries(m).filter(([p]) => isProvider(p)));
+}
+
+/** Stored settings may still name a removed worker provider (Gemini CLI): fall back to the default and drop its map keys. */
+function cleanSettings(s: Settings): Settings {
+  const out = { ...s };
+  if (!isProvider(out.worker_provider)) out.worker_provider = DEFAULT_SETTINGS.worker_provider;
+  if (out.worker_models) out.worker_models = onlyProviderKeys(out.worker_models) as Settings["worker_models"];
+  if (out.worker_homes) out.worker_homes = onlyProviderKeys(out.worker_homes) as Settings["worker_homes"];
+  return out;
+}
+
 export function buildSnapshot(store: Store, machine: MachineInfo, usage?: () => UsageSummary, leadCatalog?: () => LeadCatalogProvider[], workerClis?: () => WorkerCliStatus[], peers: TailnetPeerInfo[] = [], githubLogin?: string, tools?: () => ToolStatus[], stats?: () => WeekStats, workerCaps?: () => SnapshotFrame["worker_capabilities"], readiness?: () => ReadinessCheck[], keepAwake?: () => KeepAwakeState | undefined, env?: () => Record<string, EnvState>): SnapshotFrame {
   const workspaces = store.list<Workspace>("workspaces").map((w) => {
     const repos = store.list<Repo>("repos", w.id);
-    return { ...w, repos: repos.length > 0 ? repos : (w.repos ?? []) };
+    const clean = { ...w, repos: repos.length > 0 ? repos : (w.repos ?? []) };
+    if (!isProvider(clean.worker_provider)) clean.worker_provider = DEFAULT_SETTINGS.worker_provider;
+    if (clean.worker_models) clean.worker_models = onlyProviderKeys(clean.worker_models) as Workspace["worker_models"];
+    return clean;
   });
   return {
     type: "snapshot",
     machine: { id: machine.id, name: machine.name, version: machine.version, ...(machine.host ? { host: machine.host } : {}), ...(machine.started_at ? { started_at: machine.started_at } : {}), ...(machine.tailnet ? { tailnet: machine.tailnet } : {}) },
     workspaces,
-    tasks: store.list<Task>("tasks"),
+    tasks: store.list<Task>("tasks").filter((t) => isProvider(t.provider)),
     prs: store.list<PullRequest>("prs"),
     plans: store.list<Plan>("plans"),
-    plan_limits: store.list<PlanLimit>("limits"),
+    plan_limits: store.list<PlanLimit>("limits").filter((l) => isProvider(l.provider)),
     usage: usage ? usage() : EMPTY_USAGE,
-    settings: { ...DEFAULT_SETTINGS, ...(store.get<Partial<Settings>>("settings", "global") ?? {}) },
+    settings: cleanSettings({ ...DEFAULT_SETTINGS, ...(store.get<Partial<Settings>>("settings", "global") ?? {}) }),
     ...(leadCatalog ? { lead_catalog: leadCatalog() } : {}),
     ...(workerClis ? { worker_clis: workerClis() } : {}),
     worker_capabilities: workerCaps?.() ?? workerCapabilities({}),

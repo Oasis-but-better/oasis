@@ -51,7 +51,7 @@ describe("vendor leads", () => {
     ({ provider, installed, signed_in, checked_at: "2026-11-25T00:00:00Z", ...(provider === "codex" ? { models: [{ id: "gpt-6", name: "GPT-6" }] } : {}) });
 
   it("lists installed CLIs with a runtime, CLI default first, signed-in as ready", () => {
-    const v = vendorLeadCatalog([cli("codex", true), cli("claude-code", false), cli("gemini", true, false), cli("kimi", true)], (p) => p !== "kimi");
+    const v = vendorLeadCatalog([cli("codex", true), cli("claude-code", false), cli("kimi", true), cli("antigravity", true, false)], (p) => p !== "kimi");
     expect(v.map((p) => p.id)).toEqual(["claude-code", "codex"]);
     expect(v[1]).toMatchObject({ name: "Codex", billing: "subscription", ready: true, runtime: "vendor" });
     expect(v[1]!.models.map((m) => m.id)).toEqual(["default", "gpt-6"]);

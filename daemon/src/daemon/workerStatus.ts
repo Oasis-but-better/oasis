@@ -143,13 +143,12 @@ export const PROBES: readonly Probe[] = [
     },
   },
   acpProbe(ACP_AGENTS.kimi),
-  acpProbe(ACP_AGENTS.gemini),
 ];
 
 /**
  * An ACP agent's sign-in and models without a model call: `initialize` then `session/new` in a temp folder. A signed-in
  * agent answers `session/new` with a session (and `models.availableModels`); a signed-out one with an auth error
- * (Gemini CLI 0.34: "Gemini API key is missing or not configured", checked on this Mac). Agents may print logs on
+ * (Gemini CLI 0.34, now removed, said "Gemini API key is missing or not configured"). Agents may print logs on
  * stdout too; only JSON-RPC lines count.
  */
 export async function acpSessionProbe(run: Runner, agent: AcpAgent): Promise<{ signed_in: boolean; models: WorkerModel[] }> {
@@ -173,7 +172,7 @@ export async function acpSessionProbe(run: Runner, agent: AcpAgent): Promise<{ s
   return { signed_in: false, models: [] };
 }
 
-/** Kimi CLI and Gemini CLI: both from the ACP table (workers/acp.ts). */
+/** Kimi CLI: from the ACP table (workers/acp.ts). */
 function acpProbe(agent: AcpAgent): Probe {
   let last: Promise<{ signed_in: boolean; models: WorkerModel[] }> | undefined;
   return {

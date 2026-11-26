@@ -3,9 +3,9 @@
 export type Billing = "api" | "subscription";
 
 /** Worker vendors. The session log uses "claude-code" (docs/cadence-agent-session.jsonl). */
-export type WorkerProvider = "claude-code" | "codex" | "antigravity" | "kimi" | "gemini";
+export type WorkerProvider = "claude-code" | "codex" | "antigravity" | "kimi";
 
-export const WORKER_PROVIDERS = ["claude-code", "codex", "antigravity", "kimi", "gemini"] as const satisfies readonly WorkerProvider[];
+export const WORKER_PROVIDERS = ["claude-code", "codex", "antigravity", "kimi"] as const satisfies readonly WorkerProvider[];
 
 /**
  * How much a worker may do without asking (daemon/workers.md, "Permission modes"). `auto` is the default and
