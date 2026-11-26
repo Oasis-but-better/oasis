@@ -6,7 +6,7 @@
 //
 // `--permission` makes the first prompt ask `session/request_permission` for that command (the agent then says
 // `outcome=<optionId>`) instead of replaying the file. `--hang` keeps the prompt open until `session/cancel`.
-// `--log <file>` appends every received message to the file.
+// `--log <file>` appends every received message to the file. `--replay` makes `session/load` replay an old reply first.
 
 import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -70,6 +70,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
   const r = byOrder[m.method];
   if (m.method === "session/new") out({ id: m.id, result: { ...r.result, sessionId } });
-  else if (m.method === "session/load") out({ id: m.id, result: {} });
+  else if (m.method === "session/load") {
+    // A real agent replays the whole conversation as updates before it answers the load.
+    if (args.includes("--replay")) out({ method: "session/update", params: { sessionId: m.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OLD REPLY" } } } });
+    out({ id: m.id, result: {} });
+  }
   else out({ id: m.id, result: r ? r.result : {} });
 });

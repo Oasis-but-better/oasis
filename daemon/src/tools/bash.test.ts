@@ -3,7 +3,7 @@ import { symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { checkCommand, createBashTool, parseCommand, type ArgvRunner } from "./bash.ts";
+import { checkChain, checkCommand, createBashTool, parseCommand, splitChain, type ArgvRunner } from "./bash.ts";
 import { kit, tmpDir, writeFiles, type Kit } from "./testkit.ts";
 
 let k: Kit;
@@ -187,5 +187,26 @@ describe("Bash tool", () => {
     expect(ls.output).toContain("a.txt");
     const cat = await t.run({ command: "cat a.txt" }, k.ctx());
     expect(cat.output).toBe("hello\n");
+  });
+});
+
+describe("chains (vendor lead only)", () => {
+  it("splits at && and ; outside quotes", () => {
+    expect(splitChain(`echo "a && b" && git status; ls`)).toEqual([`echo "a && b"`, "git status", "ls"]);
+  });
+  it("checks every part: git -C inside the repos, worktree list, echo", () => {
+    const s = scope();
+    expect(() => checkChain(`echo "== app ==" && git -C ${s.cwd} status && git -C ${s.cwd} worktree list && git -C ${s.cwd} branch -vv`, s)).not.toThrow();
+    expect(checkCommand(`git -C ${s.cwd} worktree list --porcelain`, s).slice(0, 3)).toEqual(["git", "-C", expect.stringContaining("")]);
+  });
+  it.each([
+    ["a bad part", "git status && rm -rf x"],
+    ["a pipe in a part", "git log | sh && ls"],
+    ["git -C outside the repos", "git -C / status"],
+    ["worktree add", "git worktree add ../x"],
+    ["an empty part", "git status && && ls"],
+    ["|| (not a chain we allow)", "git status || id"],
+  ])("refuses %s", (_n, line) => {
+    expect(() => checkChain(line, scope())).toThrow();
   });
 });

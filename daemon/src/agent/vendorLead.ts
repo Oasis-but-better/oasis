@@ -18,7 +18,7 @@ import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { AgentLogEvent, PlanLimit, SessionId, WorkerEvent, WorkerProvider, Workspace } from "../contract/index.ts";
 import type { LeadTool } from "../core/index.ts";
-import { checkCommand } from "../tools/bash.ts";
+import { checkChain } from "../tools/bash.ts";
 import type { AgentRuntime, RuntimeRequest, RuntimeSession, SessionAnswer, TurnOutcome } from "../workers/runtime.ts";
 import { RawLog } from "../workers/util.ts";
 import { attachmentsDir, loadAttachment, renderUserMessage } from "./attachments.ts";
@@ -46,9 +46,19 @@ export const PAUSED_TEXT = "Sent to the user. End your turn now with a short lin
 const STILL_PAUSED = "A question is already waiting for the user. Make no more Oasis calls: end your turn now.";
 const NO_TURN = "No Oasis turn is running. Stop here.";
 
+/** What the vendor lead may run in its shell; `answer` checks every command against it. */
+const LEAD_COMMANDS = "git log/diff/show/status/branch/worktree list (git -C <repo> too), gh pr view/diff/list/checks/status, ls, cat, wc, head, tail, rg, echo, chained with && or ; (no pipes, redirects or $)";
+
+const clipTitle = (s: string): string => (s.length > 120 ? `${s.slice(0, 120)}…` : s);
+
+/** The follow-up after a turn that ended silently on a refusal: the reasons the vendor never saw. */
+export function refusalNudge(refused: string[]): string {
+  return `[Oasis] Oasis refused ${refused.length === 1 ? "this request" : "these requests"} in your last turn:\n${refused.map((r) => `- ${r}`).join("\n")}\n\nCarry on with the user's request using allowed commands or Oasis's tools (start_worker for anything that changes files, git or GitHub). If you cannot, reply to the user saying what you found and what you need. Always end with a reply to the user.`;
+}
+
 /** Added to the lead's prompt on a new vendor session. */
 export function vendorNote(label: string): string {
-  return `You run inside ${label} as the Oasis workspace agent. Oasis's tools are on the "oasis" MCP server: the rules write them as oasis.<name>, and there they are <name> (ask_user, propose_plan, start_worker, list_tasks, ...). Read the repos with your own read-only tools (Read, Grep, Glob, and read-only shell commands such as git log, git diff, gh pr view, ls, cat, rg). Never edit a file and never run a command that changes anything: workers make every change. Do not ask questions with your own question tool: use ask_user. A tool that needs the user (ask_user, propose_plan, request_approval, propose_memory, env_propose, env_request) returns at once; end your turn right after it, and the answer arrives as your next message. Messages that start with [Live state] come from Oasis, not the user.`;
+  return `You run inside ${label} as the Oasis workspace agent. Oasis's tools are on the "oasis" MCP server: the rules write them as oasis.<name>, and there they are <name> (ask_user, propose_plan, start_worker, list_tasks, ...). Read the repos with your own read-only tools (Read, Grep, Glob, and read-only shell commands: ${LEAD_COMMANDS}). If Oasis refuses a command, use a simpler allowed one or go on without it, and always end your turn with a reply to the user. Never edit a file and never run a command that changes anything: workers make every change. Do not ask questions with your own question tool: use ask_user. A tool that needs the user (ask_user, propose_plan, request_approval, propose_memory, env_propose, env_request) returns at once; end your turn right after it, and the answer arrives as your next message. Messages that start with [Live state] come from Oasis, not the user.`;
 }
 
 /** A stand-in pi model: the lead's model is the vendor's, and Oasis never calls an API for it. */
@@ -87,6 +97,10 @@ interface Turn {
   /** Vendor tool calls with no result yet, oldest first. */
   open: string[];
   error?: string;
+  /** Why Oasis refused the vendor's requests this turn. The vendor only hears "denied", never the reason. */
+  refused: string[];
+  /** The vendor wrote to the user after its last refusal. */
+  replied: boolean;
   done(r: { outcome?: TurnOutcome; closed?: string }): void;
 }
 
@@ -170,13 +184,25 @@ export class VendorLead extends LeadAgent {
       st.turn = started.seq;
       const l = live;
       const ended = new Promise<{ outcome?: TurnOutcome; closed?: string }>((resolve) => {
-        l.turn = { st, paused: false, calls: 0, skipped: new Set(), open: [], done: resolve };
+        l.turn = { st, paused: false, calls: 0, skipped: new Set(), open: [], refused: [], replied: false, done: resolve };
       });
       timer = setTimeout(() => void l.session.interrupt().catch(() => undefined), this.limits.maxTurnMs);
       timer.unref();
       const model = this.d.model.id === DEFAULT_VENDOR_MODEL ? undefined : this.d.model.id;
       await l.session.startTurn(text, model ? { model } : {});
-      const r = await ended;
+      let r = await ended;
+      // A vendor told only "denied" often stops without a word. Once per turn, Oasis gives it the reasons and asks it
+      // to carry on or reply, so the user never gets a silent end. The text is logged as the `context` input.
+      const first = l.turn;
+      if (r.closed === undefined && !r.outcome?.failed && first && !first.paused && first.refused.length && !first.replied) {
+        const nudge = refusalNudge(first.refused);
+        this.append(session, { type: "context", ...this.contextBody(workspace, this.events(session)), vendor_input: this.d.store.putBlob("vendor-input", nudge) });
+        const again = new Promise<{ outcome?: TurnOutcome; closed?: string }>((resolve) => {
+          l.turn = { st, paused: false, calls: first.calls, skipped: new Set(), open: [], refused: [], replied: false, done: resolve };
+        });
+        await l.session.startTurn(nudge, model ? { model } : {});
+        r = await again;
+      }
       const t = l.turn;
       if (r.closed !== undefined) failure = t?.error ?? r.closed;
       else if (r.outcome?.failed) failure = t?.error ?? `${VENDOR_LABELS[this.provider]} turn failed (${r.outcome.failure ?? "error"})`;
@@ -326,7 +352,10 @@ export class VendorLead extends LeadAgent {
     const session = this.session(workspace);
     switch (e.type) {
       case "message":
-        if (e.role === "assistant" && e.text) this.append(session, { type: "assistant_text", text: e.text });
+        if (e.role === "assistant" && e.text) {
+          this.append(session, { type: "assistant_text", text: e.text });
+          t.replied = true;
+        }
         return;
       case "thinking": {
         // The vendor's signed copy stays with the vendor: Oasis's loop cannot replay it.
@@ -398,17 +427,25 @@ export class VendorLead extends LeadAgent {
   /** The lead is read-only: reads and Oasis's tools go through, edits never, commands only from the read-only list. */
   private answer(ws: Workspace, l: Live, r: RuntimeRequest): void {
     const say = (a: SessionAnswer) => void l.session.respond(r.id, a).catch(() => undefined);
-    if (r.kind === "question") return say({ decision: "deny", note: "Ask the user with the ask_user tool on the oasis MCP server." });
+    const refuse = (note: string, what: string) => {
+      if (l.turn) {
+        l.turn.refused.push(`${what}: ${note}`);
+        l.turn.replied = false;
+      }
+      say({ decision: "deny", note });
+    };
+    if (r.kind === "question") return refuse("Ask the user with the ask_user tool on the oasis MCP server.", "your question tool");
     if (r.kind === "edit" || r.kind === "permission") {
-      return say({ decision: "deny", note: "The lead never edits files or widens its access. Start a worker for any change." });
+      return refuse("The lead never edits files or widens its access. Start a worker for any change.", r.title || r.kind);
     }
     if (r.kind === "command") {
       try {
-        checkCommand(r.title, { repos: ws.repos, cwd: ws.repos[0]?.path ?? ws.folder });
+        // The lead may read the workspace folder too (it holds the repos and their .worktrees).
+        checkChain(r.title, { repos: [...ws.repos, { ...ws.repos[0]!, path: ws.folder }], cwd: ws.repos[0]?.path ?? ws.folder });
         return say({ decision: "approve", scope: "once" });
       } catch (e) {
         const why = e instanceof Error ? e.message : String(e);
-        return say({ decision: "deny", note: `${why}. The lead runs read-only commands only (git log/diff/show/status, gh pr view, ls, cat, rg); a worker does the rest.` });
+        return refuse(`${why}. The lead runs read-only commands only: ${LEAD_COMMANDS}; a worker does the rest.`, `\`${clipTitle(r.title)}\``);
       }
     }
     return say({ decision: "approve", scope: "once" });

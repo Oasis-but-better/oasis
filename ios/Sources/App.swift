@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct OasisStubApp: App {
+struct OasisApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var store = AppStore()
     init() { Fonts.register()

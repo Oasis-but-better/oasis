@@ -4,7 +4,7 @@ import Security
 /// Paired tokens. One generic-password item per machine, readable only after first unlock,
 /// never synced and never backed up.
 enum Keychain {
-    private static let service = "dev.oasis.stub.pairing"
+    private static let service = "dev.oasis.pairing"
 
     private static func query(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]

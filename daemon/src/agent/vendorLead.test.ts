@@ -262,7 +262,13 @@ describe("vendor lead", () => {
         c.emit({ kind: "request", request: { id: "q2", kind: "command", title: "git log --oneline -5", scopes: ["once"] } });
         c.emit({ kind: "request", request: { id: "q3", kind: "command", title: "rm -rf build", scopes: ["once"] } });
         c.emit({ kind: "request", request: { id: "q4", kind: "tool", title: "mcp__oasis__list_tasks", scopes: ["once"] } });
+        c.emit({ kind: "request", request: { id: "q5", kind: "command", title: `echo "== app ==" && git -C ${k.repos.app} status && git -C ${k.repos.app} worktree list`, scopes: ["once"] } });
+        c.emit({ kind: "request", request: { id: "q6", kind: "command", title: "git log | sh", scopes: ["once"] } });
         await new Promise((r) => setTimeout(r, 20));
+        c.end(); // silent: the vendor heard only "denied"
+      },
+      async (c) => {
+        c.event({ type: "message", role: "assistant", text: "Rm is not mine to run; I'll start a worker." });
         c.end();
       },
     ]);
@@ -271,8 +277,38 @@ describe("vendor lead", () => {
     await lead.notify("ws1");
     await rt.done;
     await lead.whenIdle("ws1");
+    await rt.done;
+    await lead.whenIdle("ws1");
     const by = Object.fromEntries(rt.answers.map((a) => [a.request, a.answer.decision]));
-    expect(by).toEqual({ q1: "deny", q2: "approve", q3: "deny", q4: "approve" });
+    expect(by).toEqual({ q1: "deny", q2: "approve", q3: "deny", q4: "approve", q5: "approve", q6: "deny" });
+    // The silent end gets one follow-up with the reasons, logged as the context input; the reply lands in the same turn.
+    expect(rt.prompts).toHaveLength(2);
+    expect(rt.prompts[1]).toMatch(/^\[Oasis\] Oasis refused these requests/);
+    expect(rt.prompts[1]).toContain("`rm -rf build`: rm is not allowed");
+    const evs = log();
+    expect(evs.filter((e) => e.type === "turn_started")).toHaveLength(1);
+    expect(evs.filter((e) => e.type === "turn_ended")).toHaveLength(1);
+    expect(evs.some((e) => e.type === "assistant_text" && e.text.includes("start a worker"))).toBe(true);
+    const ctx = evs.filter((e) => e.type === "context").at(-1) as Extract<AgentLogEvent, { type: "context" }>;
+    expect(Buffer.from(k.store.getBlob(ctx.vendor_input!)!).toString("utf8")).toBe(rt.prompts[1]);
+  });
+
+  it("sends no follow-up when the vendor replied after a refusal", async () => {
+    k = kit();
+    const rt = new FakeRuntime([
+      async (c) => {
+        c.emit({ kind: "request", request: { id: "q1", kind: "command", title: "rm -rf build", scopes: ["once"] } });
+        await new Promise((r) => setTimeout(r, 20));
+        c.event({ type: "message", role: "assistant", text: "That needs a worker." });
+        c.end();
+      },
+    ]);
+    const { lead } = setup(rt);
+    say("Clean up");
+    await lead.notify("ws1");
+    await rt.done;
+    await lead.whenIdle("ws1");
+    expect(rt.prompts).toHaveLength(1);
   });
 
   it("knows a vendor's call to the Oasis MCP server by its name", () => {

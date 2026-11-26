@@ -57,9 +57,9 @@ struct WorkspaceView: View {
                     MenuItem(title: "Open on GitHub", icon: "open-new-window") { openURL(URL(string: "https://github.com")!) },
                     MenuItem(title: "Decisions", icon: "check-circle") { push(.decisions(ws.id)) },
                     MenuItem(title: "Environment", icon: "key") { push(.environment(ws.id, focus: [])) },
-                    MenuItem(title: "Workspace settings", icon: "settings") { push(.workspaceSettings(ws.id)) },
+                    MenuItem(title: "Settings", icon: "settings") { push(.workspaceSettings(ws.id)) },
                 ] + (ws.id == AppStore.demoWorkspace ? [MenuItem(title: "Play the run-through", icon: "play") { startDemo() }] : []) + [
-                    MenuItem(title: "Archive workspace", icon: "archive", destructive: true) { if store.reachable("Archive", on: ws.machine) { confirmArchive = true } },
+                    MenuItem(title: "Archive", icon: "archive", destructive: true) { if store.reachable("Archive", on: ws.machine) { confirmArchive = true } },
                 ])
             }
             .archiveDialog(id: ws.id, isPresented: $confirmArchive) { nav.show(.home) }

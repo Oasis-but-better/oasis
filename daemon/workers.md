@@ -41,7 +41,7 @@ Kept from the `-p` and `exec` launches: the sandbox (Claude Code's sandbox setti
 | Antigravity | `agy acp --add-dir <git dir>` | `default` / `accept-edits` / `auto` / `auto` (from `session/new`'s `availableModes`) | `agy models` | yes (agy 1.5.14–1.5.17) |
 | Kimi CLI | `kimi acp` | none: the agent keeps its own mode | `session/new` | no: not installed. T3 Code notes Kimi 2.5.3/2.6.1 answer a failed turn with `end_turn` and no error (the real outcome is in the session's `wire.jsonl`); Oasis does not read that log yet |
 
-Flow: `initialize`, `session/new` {cwd, mcpServers} or `session/load`, `session/set_mode` when the mode is listed and not current, `session/set_model` when a model is chosen, then `session/prompt` per turn. `session/cancel` interrupts. `session/request_permission` is the runtime request: approve once picks `allow_once`, session or always pick `allow_always`, deny picks `reject_once`. ACP has no message into a running turn, so `steer` is false.
+Flow: `initialize`, `session/new` {cwd, mcpServers} or `session/load` (its replay of the old conversation is dropped: the log already has it), `session/set_mode` when the mode is listed and not current, `session/set_model` when a model is chosen, then `session/prompt` per turn. `session/cancel` interrupts. `session/request_permission` is the runtime request: approve once picks `allow_once`, session or always pick `allow_always`, deny picks `reject_once`. ACP has no message into a running turn, so `steer` is false.
 
 Cursor is not on the table. T3 Code drives Cursor through `@cursor/sdk`, not ACP, and there is no evidence that `cursor-agent` speaks ACP (not installed here to check).
 

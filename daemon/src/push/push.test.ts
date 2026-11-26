@@ -33,7 +33,7 @@ function service(keys = memoryKeySource({ [PUSH_KEY_ACCOUNT]: PEM })) {
 
 function setup(over: { enabled?: boolean; sandbox?: boolean; config?: boolean; device?: boolean } = {}) {
   if (over.enabled !== false) store.upsert("settings", SETTINGS_ID, { push_enabled: true });
-  if (over.config !== false) store.upsert("settings", PUSH_CONFIG_ID, { key_id: "ABCDE12345", team_id: "TEAM123456", bundle_id: "dev.oasis.stub", sandbox: over.sandbox ?? true } satisfies PushConfig);
+  if (over.config !== false) store.upsert("settings", PUSH_CONFIG_ID, { key_id: "ABCDE12345", team_id: "TEAM123456", bundle_id: "dev.oasis.app", sandbox: over.sandbox ?? true } satisfies PushConfig);
   if (over.device !== false) {
     const devices: PushDevices = { [deviceHash]: { token: TOKEN, environment: (over.sandbox ?? true) ? "development" : "production", updated_at: "2026-11-22T00:00:00Z" } };
     store.upsert("settings", PUSH_DEVICES_ID, devices);
@@ -103,7 +103,7 @@ describe("PushService.notify", () => {
     const r = sent[0]!;
     expect(r.host).toBe("api.sandbox.push.apple.com");
     expect(r.path).toBe(`/3/device/${TOKEN}`);
-    expect(r.headers["apns-topic"]).toBe("dev.oasis.stub");
+    expect(r.headers["apns-topic"]).toBe("dev.oasis.app");
     expect(r.headers["apns-push-type"]).toBe("alert");
     expect(r.headers.authorization).toMatch(/^bearer [\w-]+\.[\w-]+\.[\w-]+$/);
     const p = JSON.parse(r.body);
@@ -118,7 +118,7 @@ describe("PushService.notify", () => {
     await service().notify(msg);
     expect(sent[0]!.host).toBe("api.push.apple.com");
     sent = [];
-    store.upsert("settings", PUSH_CONFIG_ID, { key_id: "ABCDE12345", team_id: "TEAM123456", bundle_id: "dev.oasis.stub", sandbox: true } satisfies PushConfig);
+    store.upsert("settings", PUSH_CONFIG_ID, { key_id: "ABCDE12345", team_id: "TEAM123456", bundle_id: "dev.oasis.app", sandbox: true } satisfies PushConfig);
     await service().notify(msg);
     expect(sent).toEqual([]);
   });

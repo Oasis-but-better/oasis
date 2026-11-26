@@ -1,13 +1,13 @@
-# Oasis iOS stub
+# Oasis iOS app
 
-Throwaway SwiftUI app that shows every flow of the Oasis meta-harness iOS client on a simulator. It has no backend: `AppStore` in `Sources/Model.swift` scripts the lead, the workers and GitHub.
+The Oasis iPhone app: the only interface to the daemons on your Macs. Live mode talks to a paired Mac over the link in `Sources/Live/`; demo mode (`-mode demo`) runs every flow on the scripted data in `Sources/Model.swift`.
 
 ## Run
 
 ```sh
 cd ~/Workspace/oasis-next/ios
 xcodegen generate
-open OasisStub.xcodeproj   # pick an iPhone simulator, press Run
+open Oasis.xcodeproj   # pick an iPhone simulator, press Run
 ```
 
 Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
@@ -18,10 +18,10 @@ Push needs the Push Notifications capability, which a free Apple team cannot sig
 
 ```sh
 cd ~/Workspace/oasis-next/ios
-OASIS_PUSH_ENTITLEMENTS=Push/OasisStub.push.entitlements xcodegen generate   # adds aps-environment = development
+OASIS_PUSH_ENTITLEMENTS=Push/Oasis.push.entitlements xcodegen generate   # adds aps-environment = development
 ```
 
-Set your team in Xcode, build to the iPhone, then turn on Settings → Notifications. For TestFlight or the App Store change `aps-environment` in `Push/OasisStub.push.entitlements` to `production` and pick production APNs on the Mac.
+Set your team in Xcode, build to the iPhone, then turn on Settings → Notifications. For TestFlight or the App Store change `aps-environment` in `Push/Oasis.push.entitlements` to `production` and pick production APNs on the Mac.
 
 ## Walkthrough
 
@@ -40,12 +40,12 @@ No tab bar. The sidebar (top-left button) switches between Home, Inbox, each wor
 ## Jump to a screen
 
 ```sh
-xcrun simctl launch booted dev.oasis.stub -start home        # or inbox, settings, profile, workspace:fulcrum, or an onboarding step: how, mac, connect, checks, notify, done
-xcrun simctl launch booted dev.oasis.stub -start workspace:btw -push task:7   # also pr:52, settings:lead, workspaceSettings:btw, decisions:cadence
-xcrun simctl launch booted dev.oasis.stub -start home -sidebar 1
-xcrun simctl launch booted dev.oasis.stub -start home -hour 23   # preview the Home greeting for another hour
-xcrun simctl launch booted dev.oasis.stub -start workspace:cadence -demo 1 -demoSpeed 1.25   # play the scripted Cadence run (also: ⋯ menu > Play the run-through)
-xcrun simctl launch booted dev.oasis.stub -start workspace:cadence -link unavailable -linkBackAfter 30   # also reconnecting, offline; queued messages send when the link is back
+xcrun simctl launch booted dev.oasis.app -start home        # or inbox, settings, profile, workspace:fulcrum, or an onboarding step: how, mac, connect, checks, notify, done
+xcrun simctl launch booted dev.oasis.app -start workspace:btw -push task:7   # also pr:52, settings:lead, workspaceSettings:btw, decisions:cadence
+xcrun simctl launch booted dev.oasis.app -start home -sidebar 1
+xcrun simctl launch booted dev.oasis.app -start home -hour 23   # preview the Home greeting for another hour
+xcrun simctl launch booted dev.oasis.app -start workspace:cadence -demo 1 -demoSpeed 1.25   # play the scripted Cadence run (also: ⋯ menu > Play the run-through)
+xcrun simctl launch booted dev.oasis.app -start workspace:cadence -link unavailable -linkBackAfter 30   # also reconnecting, offline; queued messages send when the link is back
 ```
 
 ## Design

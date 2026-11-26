@@ -191,6 +191,23 @@ describe("ACP runtime", () => {
     await a.stop(1);
   });
 
+  it("a resumed session ignores the history session/load replays", async () => {
+    const { dir, log } = setup();
+    const rt = new AcpRuntime(ACP_AGENTS.antigravity, { run: spawnRunner, bin: process.execPath, prefixArgs: [fakeAcp, rec("agy-acp-hello.ndjson"), "--replay", "--log", log] });
+    const texts: string[] = [];
+    let ended!: () => void;
+    const done = new Promise<void>((r) => (ended = r));
+    const s = rt.open({ cwd: dir, env: {}, permission: "approval-required", resume: "old-session" }, (e) => {
+      if (e.kind === "event" && e.event.type === "message") texts.push(e.event.text ?? "");
+      if (e.kind === "turn_end") ended();
+    });
+    await s.startTurn("hello");
+    await done;
+    expect(texts.join("")).not.toContain("OLD REPLY");
+    expect(texts.length).toBeGreaterThan(0);
+    await s.close();
+  });
+
   it("Kimi runs from its table entry (args, no unknown mode)", async () => {
     const { dir, log, spec, received } = setup("auto");
     const a = acp(dir, "kimi", ["--log", log]);

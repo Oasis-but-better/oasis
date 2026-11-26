@@ -4,7 +4,7 @@ A personal meta harness. A daemon on the Mac Mini drives agent CLIs (Claude Code
 
 | Folder | Holds | Entry |
 |---|---|---|
-| `ios/` | SwiftUI app. Today a scripted stub with no backend: every flow runs on mock data | [ios/README.md](ios/README.md) |
+| `ios/` | SwiftUI app: live on a paired Mac, plus a demo mode on mock data | [ios/README.md](ios/README.md) |
 | `daemon/` | The backend that runs on each Mac. Not built yet | [daemon/README.md](daemon/README.md) |
 | `docs/` | The spec both sides follow: session events, connection, cache | [docs/README.md](docs/README.md) |
 

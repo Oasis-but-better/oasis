@@ -310,9 +310,9 @@ function Push({ client, onBack }: { client: DaemonClient; onBack: () => void }) 
       <TextField
         key="bundle"
         label="App bundle id:"
-        initial="dev.oasis.stub"
+        initial="dev.oasis.app"
         onCancel={() => setStep({ m: "menu" })}
-        onSubmit={(v) => void run("push.configure", { key: step.key, key_id: step.key_id, team_id: step.team_id, bundle_id: v.trim() || "dev.oasis.stub" } as never, "APNs key stored")}
+        onSubmit={(v) => void run("push.configure", { key: step.key, key_id: step.key_id, team_id: step.team_id, bundle_id: v.trim() || "dev.oasis.app" } as never, "APNs key stored")}
       />
     );
   }

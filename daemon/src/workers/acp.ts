@@ -303,13 +303,15 @@ export class AcpRuntime implements AgentRuntime {
     let session: string | undefined = spec.resume;
     let appliedModel: string | undefined;
     let mapper: AcpMapper | null = null;
+    /** True while `session/load` replays the conversation: those updates are history, not this turn. */
+    let replaying = false;
     const waiting = new Map<string, { options: Json[]; resolve(v: unknown): void }>();
     let nextRequest = 0;
 
     const rpc = new RpcClient(proc, {
       raw: (dir, line) => spec.raw?.(JSON.stringify({ dir, msg: safeParse(line) })),
       onNotify(method, p) {
-        if (method === "session/update" && mapper) for (const ev of mapper.update(obj(p.update))) sink({ kind: "event", event: ev });
+        if (method === "session/update" && mapper && !replaying) for (const ev of mapper.update(obj(p.update))) sink({ kind: "event", event: ev });
       },
       onRequest(method, p) {
         if (method !== "session/request_permission") return Promise.reject(new Error(`${method} is not supported by Oasis`));
@@ -343,7 +345,13 @@ export class AcpRuntime implements AgentRuntime {
         }));
         let modes: Json = {};
         if (session) {
-          modes = obj((await rpc.call("session/load", { sessionId: session, cwd: spec.cwd, mcpServers })).modes);
+          // `session/load` replays the whole conversation as updates before it answers: the log already has it.
+          replaying = true;
+          try {
+            modes = obj((await rpc.call("session/load", { sessionId: session, cwd: spec.cwd, mcpServers })).modes);
+          } finally {
+            replaying = false;
+          }
         } else {
           const r = await rpc.call("session/new", { cwd: spec.cwd, mcpServers });
           session = str(r.sessionId);

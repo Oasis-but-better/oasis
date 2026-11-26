@@ -1,7 +1,7 @@
 # Xcode
 ios/build/
-ios/OasisStub.xcodeproj/xcuserdata/
-ios/OasisStub.xcodeproj/project.xcworkspace/xcuserdata/
+ios/Oasis.xcodeproj/xcuserdata/
+ios/Oasis.xcodeproj/project.xcworkspace/xcuserdata/
 DerivedData/
 *.xcuserstate
 

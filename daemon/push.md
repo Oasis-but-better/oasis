@@ -5,7 +5,7 @@ The Mac sends them straight to APNs (Apple's push service). No server in between
 ## Setup (once, needs a paid Apple developer account)
 
 1. In Certificates, Identifiers & Profiles, Keys: create a key with Apple Push Notifications service. Download `AuthKey_XXXXXXXXXX.p8`; the 10 characters are the Key ID. The Team ID is in the account's Membership page.
-2. Run `oasis`, then Settings, Push notifications, Set up the APNs key. Give the .p8 path, the Key ID, the Team ID and the bundle id (default `dev.oasis.stub`). The .p8 goes into the Keychain (`oasis` service, account `apns-key`). The ids go in the database. Nothing is shown again.
+2. Run `oasis`, then Settings, Push notifications, Set up the APNs key. Give the .p8 path, the Key ID, the Team ID and the bundle id (default `dev.oasis.app`). The .p8 goes into the Keychain (`oasis` service, account `apns-key`). The ids go in the database. Nothing is shown again.
 3. Pick sandbox APNs for Xcode builds (default) or production for TestFlight and App Store builds.
 4. Build the app with the Push Notifications entitlement: see "Enable the entitlement" in [../ios/README.md](../ios/README.md).
 5. In the app: Settings, Notifications, turn on. iOS asks for permission, the app registers and sends `push.register`.

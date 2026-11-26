@@ -92,9 +92,25 @@ const GIT_DENY_PREFIX = ["--output", "--ext-diff", "--exec", "--upload-pack", "-
 const BRANCH_OK_FLAGS = new Set(["-a", "-r", "-v", "-vv", "--all", "--remotes", "--list", "-l", "--show-current", "--verbose", "--no-color", "--color", "--column", "--no-column"]);
 const BRANCH_VALUE_FLAGS = ["--merged", "--no-merged", "--contains", "--no-contains", "--sort", "--format", "--points-at"];
 
-const gitCheck: Check = (args) => {
+const WORKTREE_OK_FLAGS = new Set(["--porcelain", "-v", "--verbose", "-z"]);
+
+const gitCheck: Check = (all, s) => {
+  // `git -C <path>` runs in another repo of the workspace: the path is checked like any other.
+  let at: string[] = [];
+  let args = all;
+  if (args[0] === "-C") {
+    const dir = args[1];
+    if (dir === undefined) return deny("git -C needs a path");
+    at = ["-C", scopedPath(s.repos, s.cwd, dir)];
+    args = args.slice(2);
+  }
   const sub = args[0];
   if (sub === undefined) return deny("git needs a subcommand");
+  if (sub === "worktree") {
+    if (args[1] !== "list") return deny("git worktree: only list is allowed");
+    for (const a of args.slice(2)) if (!WORKTREE_OK_FLAGS.has(a)) deny(`git worktree list flag not allowed: ${a}`);
+    return ["git", ...at, "-c", "core.fsmonitor=false", "--no-pager", "worktree", "list", ...args.slice(2)];
+  }
   if (isFlag(sub)) return deny("git global options are not allowed (-c, -C, --git-dir and the rest)");
   if (!GIT_SUBS.has(sub)) return deny(`git ${sub} is not allowed (allowed: ${[...GIT_SUBS].join(", ")})`);
   const rest = args.slice(1);
@@ -128,7 +144,7 @@ const gitCheck: Check = (args) => {
   // Fixed prefix: no pager, no fsmonitor hook from repo config, no external diff program.
   const pre = ["-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-c", "core.hooksPath=/dev/null", "--no-pager"];
   const extra = sub === "diff" || sub === "show" || sub === "log" ? ["--no-ext-diff"] : [];
-  return ["git", ...pre, sub, ...extra, ...rest];
+  return ["git", ...at, ...pre, sub, ...extra, ...rest];
 };
 
 // ---- gh ----
@@ -230,8 +246,12 @@ const rgCheck: Check = (args, s) => {
   return ["rg", "--no-config", "--no-follow", ...out, "--", ...positional];
 };
 
+// ---- echo: labels between chained commands; prints its words, reads nothing ----
+const echoCheck: Check = (args) => ["echo", ...args];
+
 const PROGRAMS: Record<string, Check> = {
   git: gitCheck,
+  echo: echoCheck,
   gh: ghCheck,
   ls: simplePaths("ls", /^-[A-GI-KM-QS-Za-z1]+$/),  // no -L, -H, -R: they follow links or recurse
   cat: simplePaths("cat", /^-[nbsAET]+$/),
@@ -254,6 +274,50 @@ export function checkCommand(line: string, s: Scope): string[] {
   return check(args, s);
 }
 
+/**
+ * Split a command line at `&&` and `;` outside quotes. Only for a vendor's own shell (the vendor lead): Oasis's
+ * `Bash` runs one argv without a shell and never chains. Every other shell character is still refused per part.
+ */
+export function splitChain(line: string): string[] {
+  const parts: string[] = [];
+  let cur = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i] as string;
+    if (quote) {
+      if (c === quote) quote = null;
+      cur += c;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      cur += c;
+    } else if (c === "&" && line[i + 1] === "&") {
+      parts.push(cur);
+      cur = "";
+      i++;
+    } else if (c === ";") {
+      parts.push(cur);
+      cur = "";
+    } else cur += c;
+  }
+  parts.push(cur);
+  return parts.map((p) => p.trim());
+}
+
+/** Validate a chain of read-only commands (`a && b; c`) as each part on its own. Throws InputError naming the part. */
+export function checkChain(line: string, s: Scope): void {
+  if (line.length > 4000) throw new InputError("command is too long");
+  const parts = splitChain(line);
+  if (parts.some((p) => p === "")) throw new InputError("empty command in the chain");
+  for (const p of parts) {
+    try {
+      checkCommand(p, s);
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      throw new InputError(parts.length > 1 ? `${why} (in: ${p.length > 80 ? `${p.slice(0, 80)}…` : p})` : why);
+    }
+  }
+}
+
 export interface BashDeps {
   run?: ArgvRunner;
   /** PATH for the child. Default: the daemon's PATH. */
@@ -266,7 +330,7 @@ export function createBashTool(deps: BashDeps = {}): LeadTool {
   return {
     name: "Bash",
     description:
-      "Run a read-only command in a workspace repo. Allowed: git log/diff/show/status/branch, gh pr view/diff/list/checks/status, ls, cat, wc, head, tail, rg. " +
+      "Run a read-only command in a workspace repo. Allowed: echo, git log/diff/show/status/branch/worktree list (and git -C <repo>), gh pr view/diff/list/checks/status, ls, cat, wc, head, tail, rg. " +
       "One command only: no pipes, redirects, subshells, variables or chaining. Paths must stay inside the repos.",
     effect: "readOnly",
     schema: {

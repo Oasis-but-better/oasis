@@ -14,7 +14,7 @@ import { APNS_HOST, APNS_SANDBOX_HOST, JwtCache, type ApnsTransport } from "./ap
 export const PUSH_KEY_ACCOUNT = "apns-key";
 export const PUSH_CONFIG_ID = "push:config";
 export const PUSH_DEVICES_ID = "push:devices";
-export const DEFAULT_BUNDLE_ID = "dev.oasis.stub";
+export const DEFAULT_BUNDLE_ID = "dev.oasis.app";
 
 /** Non-secret APNs setup. */
 export interface PushConfig {

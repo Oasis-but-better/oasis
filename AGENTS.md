@@ -4,7 +4,7 @@ Oasis: a daemon on each Mac drives agent CLIs; the iPhone app is the only interf
 
 ## Layout
 
-- `ios/` — SwiftUI app (stub on mock data). [ios/README.md](ios/README.md)
+- `ios/` — SwiftUI app: live on the paired Mac, with a demo mode on mock data. [ios/README.md](ios/README.md)
 - `daemon/` — Mac backend. [daemon/README.md](daemon/README.md)
 - `docs/` — the daemon–app contract. [docs/README.md](docs/README.md)
 
@@ -28,5 +28,5 @@ Oasis: a daemon on each Mac drives agent CLIs; the iPhone app is the only interf
 
 ```sh
 cd ios && xcodegen generate
-xcodebuild -project OasisStub.xcodeproj -scheme OasisStub -destination 'generic/platform=iOS Simulator' -derivedDataPath build build -quiet
+xcodebuild -project Oasis.xcodeproj -scheme Oasis -destination 'generic/platform=iOS Simulator' -derivedDataPath build build -quiet
 ```
