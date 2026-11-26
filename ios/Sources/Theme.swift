@@ -3,7 +3,7 @@ import UIKit
 import CoreText
 import ObjectiveC
 
-// MARK: - Colour tokens (desktop warm-paper theme)
+// MARK: - Colour tokens (Oasis design system: warm paper light, neutral-cool dark)
 
 private func dyn(_ light: UInt32, _ dark: UInt32, alpha: CGFloat = 1) -> Color {
     func ui(_ hex: UInt32) -> UIColor {
@@ -14,26 +14,30 @@ private func dyn(_ light: UInt32, _ dark: UInt32, alpha: CGFloat = 1) -> Color {
 }
 
 enum T {
-    static let canvas = dyn(0xF9F5E8, 0x17140E)
-    static let card = dyn(0xFFFDF6, 0x211D16)
-    static let well = dyn(0xEFEADA, 0x2B261D)
-    static let ink = dyn(0x1C1B16, 0xEFE7CF)
-    static let ink2 = dyn(0x6B675B, 0xA39C88)
-    static let ink3 = dyn(0x8E897B, 0x6F6958)
-    static let hairline = dyn(0xDDD5C3, 0x3A3428)
+    static let canvas = dyn(0xF9F5E8, 0x161614)
+    static let surfaceSecondary = dyn(0xF2EDE0, 0x1B1B19)
+    static let card = dyn(0xFFFDF6, 0x1F1E1C)
+    static let well = dyn(0xEFEADA, 0x282724)
+    static let surfaceWarm = dyn(0xE5DEC9, 0x2F2E2A)
+    static let ink = dyn(0x1C1B16, 0xECEAE2)
+    static let ink2 = dyn(0x6B675B, 0x9E9C94)
+    static let ink3 = dyn(0x8E897B, 0x6D6B64)
+    static let hairline = dyn(0xDDD5C3, 0x34332F)
+    static let hairlineSoft = dyn(0xE8E1D1, 0x282724)
     /// Marine in light mode, butter in dark mode.
     static let accent = dyn(0x1565C0, 0xFFF09E)
-    static let onAccent = dyn(0xFFFFFF, 0x1C1B16)
+    static let onAccent = dyn(0xFFFFFF, 0x161614)
     /// Switch fill: marine in both modes; butter glares as a large dark-mode fill.
     static let toggle = dyn(0x1565C0, 0x1565C0)
     static let accentSoft = dyn(0x1565C0, 0xFFF09E, alpha: 0.12)
     /// Code and other mono text: a cool blue ink on a faint blue chip, apart from the warm prose.
     static let codeInk = dyn(0x1F5A9E, 0xA9C8EE)
     static let codeBg = dyn(0x1565C0, 0x7FA8DC, alpha: 0.10)
-    static let butter = dyn(0xFFF09E, 0x4A4220)
+    static let butter = dyn(0xFFF09E, 0x3D3822)
     static let success = dyn(0x2E7D32, 0x8FD19E)
     static let warning = dyn(0xB26A00, 0xF0B35A)
     static let danger = dyn(0xBC5246, 0xE89A8F)
+    static let onDanger = dyn(0xFFFFFF, 0x161614)
     static let merged = dyn(0x6A4BC4, 0xB9A3FF)
 }
 

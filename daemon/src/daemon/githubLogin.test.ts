@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { Runner, RunResult } from "../cli/runner.ts";
 import { fixedClock } from "../core/clock.ts";
 import { createGithubLogin, LOGIN_TTL_MS } from "./githubLogin.ts";
-import { AntigravityAdapter, spawnRunner } from "../workers/index.ts";
-import { CODEX_EXEC_CAPS, workerCapabilities } from "../workers/capabilities.ts";
 
 const fake = (r: RunResult) => {
   const calls: (readonly string[])[] = [];
@@ -16,11 +14,11 @@ describe("github login", () => {
     const clock = fixedClock();
     const { runner, calls } = fake({ code: 0, stdout: "octo-cat\n", stderr: "" });
     const g = createGithubLogin(runner, clock);
-    expect(g.get()).toBeUndefined(); // first call starts the read
+    expect(g.get()).toBeUndefined();
     await g.refresh();
     expect(calls[0]).toEqual(["api", "user", "--jq", ".login"]);
     expect(g.get()).toBe("octo-cat");
-    expect(calls).toHaveLength(1); // the explicit refresh joined the read the first get() started
+    expect(calls).toHaveLength(1);
     clock.advance(LOGIN_TTL_MS - 1000);
     g.get();
     expect(calls).toHaveLength(1);
@@ -49,13 +47,8 @@ describe("snapshot github_login", () => {
     const store = new Store({ dataDir: dir });
     try {
       const m = { id: "m", name: "M", model: "x", version: "0" };
-      expect(buildSnapshot(store, m, undefined, undefined, undefined, [], "octo-cat").github_login).toBe("octo-cat");
+      expect(buildSnapshot(store, m, undefined, [], "octo-cat").github_login).toBe("octo-cat");
       expect("github_login" in buildSnapshot(store, m)).toBe(false);
-      // Capabilities always ride the snapshot.
-      const snap = buildSnapshot(store, m, undefined, undefined, undefined, [], undefined, undefined, undefined, () => workerCapabilities({ codex: { capabilities: () => CODEX_EXEC_CAPS }, antigravity: new AntigravityAdapter({ run: spawnRunner, rawDir: dir }) }));
-      expect(snap.worker_capabilities.codex).toMatchObject({ resume: true, model_choice: true, config_dir: true, approvals: false });
-      expect(snap.worker_capabilities.antigravity).toMatchObject({ config_dir: false, approvals: true, steer: false, runtime: "acp" });
-      expect(snap.worker_capabilities.kimi.runtime).toBe("none");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

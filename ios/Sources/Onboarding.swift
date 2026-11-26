@@ -1,128 +1,103 @@
 import SwiftUI
 
-/// First run: what Oasis is, set up the Mac, connect to a real daemon, then the Mac's own checks.
 struct OnboardingView: View {
-    @Environment(AppStore.self) private var store
-
     enum Step: Int, CaseIterable {
-        case welcome, how, mac, connect, checks, done
-        static let names = ["welcome", "how", "mac", "connect", "checks", "done"]
+        case welcome, mac, connect, checks, done
+        static let names = ["welcome", "mac", "connect", "checks", "done"]
     }
-    @State private var step: Step = Step(rawValue: Step.names.firstIndex(of: UserDefaults.standard.string(forKey: "start") ?? "") ?? 0) ?? .welcome
+
+    @Environment(AppStore.self) private var store
+    @State private var step: Step
     @State private var connectModel = LivePairModel()
 
+    init() {
+        if let raw = UserDefaults.standard.string(forKey: "start"), let i = Step.names.firstIndex(of: raw) {
+            _step = State(initialValue: Step(rawValue: i) ?? .welcome)
+        } else {
+            _step = State(initialValue: .welcome)
+        }
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) { content }
-                    .padding(.horizontal, 24)
-                    .padding(.top, 20)
-                    .padding(.bottom, 24)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .id(step)
-                    .transition(.asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity),
-                                            removal: .move(edge: .leading).combined(with: .opacity)))
+        Page(spacing: 24) {
+            switch step {
+            case .welcome: welcome
+            case .mac: mac
+            case .connect: connectView
+            case .checks: checksView
+            case .done: done
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .scrollDismissesKeyboard(.interactively)
-            bottomBar
+        }
+        .safeAreaBar(edge: .top, spacing: 0) { header }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 10) { footer }
+                .buttonStyleFullWidth()
+                .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 10)
+                .background(LinearGradient(stops: [.init(color: T.canvas.opacity(0), location: 0), .init(color: T.canvas, location: 0.35)],
+                                           startPoint: .top, endPoint: .bottom))
         }
         .background(T.canvas.ignoresSafeArea())
     }
 
-    // MARK: Chrome
-
-    private var topBar: some View {
-        HStack(spacing: 12) {
-            if step != .welcome, step != .checks, step != .done {
-                CircleButton(icon: "nav-arrow-left", label: "Back") { go(Step(rawValue: step.rawValue - 1)!) }
+    @ViewBuilder private var header: some View {
+        HStack {
+            if step != .welcome && step != .done {
+                CircleButton(icon: "nav-arrow-left", label: "Back") {
+                    if let prev = Step(rawValue: step.rawValue - 1) { go(prev) }
+                }
             } else {
                 HeaderSpacer()
             }
-            HStack(spacing: 4) {
-                ForEach(Step.allCases.dropFirst(), id: \.self) { s in
-                    Capsule().fill(s.rawValue <= step.rawValue ? T.accent : T.hairline).frame(height: 3)
-                }
-            }
-            .opacity(step == .welcome ? 0 : 1)
+            Spacer()
+            Text("\(step.rawValue + 1) of \(Step.allCases.count)").font(.mono(12)).foregroundStyle(T.ink3)
+            Spacer()
             HeaderSpacer()
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
+        .padding(.horizontal, 16).padding(.vertical, 8)
     }
 
-    @ViewBuilder private var bottomBar: some View {
-        VStack(spacing: 6) {
-            switch step {
-            case .welcome:
-                Button("Get started") { go(.how) }.buttonStyle(.primary)
-                Button("I already run Oasis on a Mac") { go(.connect) }.buttonStyle(.oasis(.quiet))
-            case .how:
-                Button("Continue") { go(.mac) }.buttonStyle(.primary)
-            case .mac:
-                Button("Oasis runs on my Mac") { go(.connect) }.buttonStyle(.primary)
-            case .connect:
-                Button { Task { if await connectModel.submit(store) { go(.checks) } } } label: {
-                    if connectModel.busy { ProgressView().tint(T.onAccent) } else { Text("Connect") }
-                }
-                .buttonStyle(.primary).disabled(!connectModel.canSubmit)
-            case .checks:
-                Button("Continue") { go(.done) }.buttonStyle(.primary).disabled(!synced)
-            case .done:
-                Button("Create your first workspace") { finish(newWorkspace: true) }.buttonStyle(.primary)
-                Button("Not now") { finish(newWorkspace: false) }.buttonStyle(.oasis(.quiet))
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 24)
-        .padding(.bottom, 8)
-        .buttonStyleFullWidth()
-    }
-
-    // MARK: Steps
-
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private var footer: some View {
         switch step {
-        case .welcome: welcome
-        case .how: how
-        case .mac: mac
-        case .connect: connectView
-        case .checks: checksView
-        case .done: done
+        case .welcome:
+            Button("Get started") { go(.mac) }.buttonStyle(.oasis(.primary))
+        case .mac:
+            Button("Continue") { go(.connect) }.buttonStyle(.oasis(.primary))
+        case .connect:
+            Button {
+                Task { if await connectModel.submit(store) { go(.checks) } }
+            } label: {
+                if connectModel.busy { ProgressView().tint(T.onAccent) } else { Text("Connect") }
+            }
+            .buttonStyle(.oasis(.primary))
+            .disabled(!connectModel.canSubmit)
+            if !store.machines.isEmpty {
+                Button("Skip") { go(.checks) }.buttonStyle(.oasis(.quiet))
+            }
+        case .checks:
+            Button("Continue") { go(.done) }.buttonStyle(.oasis(.primary))
+        case .done:
+            Button("Create a workspace") { finish(newWorkspace: true) }.buttonStyle(.oasis(.primary))
+            Button("Open Oasis") { finish(newWorkspace: false) }.buttonStyle(.oasis(.quiet))
         }
     }
 
     private var welcome: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Spacer(minLength: 60)
-            Text("Your Mac does the work.\nYour phone runs it.").font(.serif(38)).foregroundStyle(T.ink)
-            Text(store.agentsOn
-                 ? "Oasis runs coding agents on your Mac. You plan with an agent, workers build in their own branches, and you review and merge from here."
-                 : "Oasis keeps an eye on your Mac. It guides the setup, tracks your workspaces and their GitHub repos, and shows your agent CLIs and their usage.")
-                .font(.sans(16)).foregroundStyle(T.ink2).lineSpacing(3)
-        }
-    }
-
-    private var how: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            title("How Oasis works", store.agentsOn ? "Three roles. You only do the last one." : "Everything stays on your Mac. This phone looks in.")
-            if store.agentsOn { Card {
-                howRow("chat-bubble", "One agent for each workspace", "Talks with you, asks what is unclear, pushes back, and splits work into tasks.")
-                Hairline(inset: 64)
-                howRow("cpu", "Workers in their own branches", "Each task gets a worker that plans, builds, runs your checks and opens a PR.")
-                Hairline(inset: 64)
-                howRow("git-pull-request", "You review and merge", "Read the summary and diff, ask for changes, or merge. All from this phone.")
-            } } else { Card {
-                howRow("check-circle", "Set up the Mac", "GitHub, Xcode and your agent CLIs, each with the step that fixes it.")
-                Hairline(inset: 64)
-                howRow("folder", "Browse your workspaces", "Files, pull requests, branches and the commit graph of every repo.")
-                Hairline(inset: 64)
-                howRow("stats-up-square", "Track your agent CLIs", "Which account each one uses, and how much of its plan is left.")
-            } }
+        VStack(alignment: .leading, spacing: 26) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Oasis").font(.serif(46)).foregroundStyle(T.ink)
+                Text("A workspace and Mac manager for your iPhone. Everything stays on your Mac — nothing runs through a server.")
+                    .font(.sans(16)).foregroundStyle(T.ink2).lineSpacing(3)
+            }
+            Card {
+                howRow("folder", "Organize workspaces", "Clone existing GitHub repos, create new ones, or register local folders.")
+                Hairline()
+                howRow("github", "Inspect repos & PRs", "Browse branches, diffs, commit graphs, checks, and files directly from your Mac.")
+                Hairline()
+                howRow("stats-up-square", "Monitor Mac readiness & CLIs", "Verify git, gh, Xcode, Tailscale, Claude Code, and Antigravity quotas from anywhere.")
+            }
             HStack(spacing: 10) {
                 Icon("shield-check", size: 18)
-                Text("Code stays on your Mac. This iPhone reaches it over Tailscale, not a server.")
+                Text("Reaches your Macs directly over Tailscale.")
                     .font(.sans(13)).foregroundStyle(T.ink2)
             }
             .padding(.horizontal, 4)
@@ -131,55 +106,54 @@ struct OnboardingView: View {
 
     private var mac: some View {
         VStack(alignment: .leading, spacing: 20) {
-            title("Set up your Mac", "Do this once, at the Mac that stays on.")
-            numbered(1, "On the Mac: install Oasis and run oasis. It walks you through setup and shows the Mac's name.")
+            title("Set up your Mac", "Do this once on each Mac you want to manage.")
+            numbered(1, "On the Mac, install the Oasis daemon with Homebrew or curl:")
+            CodeBlock(text: "curl -fsSL https://raw.githubusercontent.com/Oasis-but-better/oasis/main/install.sh | bash", copyable: true)
+                .padding(.leading, 38)
+            numbered(2, "Run oasis to finish setup, then scan its QR code with your Camera or note your Mac's Tailscale name.")
             CodeBlock(text: "oasis", copyable: true).padding(.leading, 38)
-            numbered(2, "Turn Tailscale on here and on the Mac, signed in to the same account.")
-            Text("Works anywhere Tailscale is on, at home or away. Nothing goes through a server, and nothing is reachable from the internet.")
-                .font(.sans(13)).foregroundStyle(T.ink2).padding(.leading, 38)
+            numbered(3, "Make sure Tailscale is enabled on both your Mac and this iPhone.")
         }
     }
 
     private var connectView: some View {
         VStack(alignment: .leading, spacing: 22) {
-            title("Connect your Mac", "Pick your Mac, or type its name. Any other Mac with Oasis on your tailnet joins on its own.")
+            title("Connect your Mac", "Scan the QR code from oasis setup, or pick or type its Tailscale name below.")
             LivePairForm(model: connectModel)
         }
     }
 
-    // MARK: Checks, read from the Mac's snapshot
-
-    private var synced: Bool { store.mode == .live && !store.liveSynced.isEmpty }
+    private var synced: Bool { !store.liveSynced.isEmpty }
 
     private var checksView: some View {
-        let name = store.machines.first?.id ?? connectModel.host
+        let name = store.selectedMachine?.label ?? connectModel.host
         return VStack(alignment: .leading, spacing: 20) {
-            title("Checking \(name)", "What the Mac reports about its tools.")
+            title("Checking \(name)", "Tools, workspace home, and agent CLIs reported by your Mac.")
             Card {
-                Row(icon: store.machines.first?.icon ?? "sf.macmini", title: "Oasis", detail: synced ? "Connected · \(store.machines.first?.version ?? "")" : "Waiting for the Mac…") {
+                Row(icon: store.selectedMachine?.icon ?? "sf.macmini", title: "Oasis daemon",
+                    detail: synced ? "Connected · \(store.macVersion ?? "")" : "Waiting for the Mac…") {
                     mark(synced ? true : nil)
                 }
-                if store.agentsOn {
+                Hairline()
+                Row(icon: "folder", title: "Workspace Home", detail: store.workspaceRoot ?? "~/Workspaces") {
+                    mark(store.workspaceRoot != nil ? true : nil)
+                }
+                ForEach(store.macTools) { t in
                     Hairline()
-                    Row(icon: leadProvider?.icon ?? "sparks", title: "Workspace agent", detail: leadDetail) { mark(synced ? leadProvider?.ready : nil) }
+                    Row(icon: t.name == "github" ? "github" : "terminal", title: t.name, detail: t.installed ? (t.version ?? "Installed") : "Not installed") {
+                        mark(t.installed, optional: t.name == "xcodebuild")
+                    }
                 }
                 ForEach(store.listedProviders) { p in
                     Hairline()
-                    Row(icon: p.icon, title: p.title, detail: cliDetail(p)) { mark(synced ? cliReady(p) : nil, optional: true) }
+                    Row(icon: p.icon, title: p.title, detail: cliDetail(p)) {
+                        mark(synced ? cliReady(p) : nil, optional: true)
+                    }
                 }
             }
-            Text(store.agentsOn ? "Fix anything missing on the Mac with oasis, then pull to refresh later. You need the workspace agent and at least one worker."
-                 : "Fix anything missing on the Mac with oasis, then pull to refresh later. The Mac page lists each step.")
+            Text("Fix any missing items on your Mac with oasis, then pull to refresh.")
                 .font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4)
         }
-    }
-
-    private var leadProvider: LeadProvider? { store.leadCatalog.first { $0.id == store.leadModel.provider } }
-
-    private var leadDetail: String {
-        guard synced else { return "Waiting for the Mac…" }
-        guard let p = leadProvider else { return "No agent chosen · run oasis on the Mac" }
-        return p.ready == true ? "\(p.title) · \(store.leadModel.model)" : "\(p.title) · \(p.vendor ? "not signed in" : "no key") on the Mac"
     }
 
     private func cliReady(_ p: Provider) -> Bool? {
@@ -208,7 +182,7 @@ struct OnboardingView: View {
             Icon("check-circle", size: 56, color: T.success)
                 .padding(.bottom, 4)
             Text("You’re set.").font(.serif(40)).foregroundStyle(T.ink)
-            Text("\(store.machines.first?.id ?? "Your Mac") is connected. Create a workspace from a GitHub repo, a new repo, or an empty folder.")
+            Text("\(store.selectedMachine?.label ?? "Your Mac") is connected. Create a workspace from GitHub repos, a new repo, or a local folder.")
                 .font(.sans(16)).foregroundStyle(T.ink2).lineSpacing(3)
                 .multilineTextAlignment(.center)
         }
@@ -258,7 +232,6 @@ struct OnboardingView: View {
 }
 
 private extension View {
-    /// Primary buttons in the bottom bar fill the width.
     func buttonStyleFullWidth() -> some View {
         self.environment(\.fullWidthButtons, true)
     }

@@ -38,15 +38,19 @@ struct PairedMachine: Codable, Identifiable, Hashable {
 }
 
 /// Everything the app keeps for one machine between launches, as the daemon last sent it.
-/// Entities stay as raw JSON so a field this build does not know survives a round trip.
 struct MachineState: Codable {
-    var machine: JSON = .null
-    /// `workspace`, `task`, `pr`, `plan`, `plan_limit`: entity name, then id, then value.
-    var entities: [String: [String: JSON]] = [:]
-    var usage: JSON?
-    var settings: [String: JSON] = [:]
-    /// Last `seq` held per session; sent in `hello`.
-    var cursors: [String: Int] = [:]
+    var workspaces: [JSON] = []
+    var planLimits: [String: JSON] = [:]
+    var workerClis: [String: JSON] = [:]
+    var tools: [String: JSON] = [:]
+    var settings: JSON = .null
+    var readiness: JSON?
+    var keepAwake: JSON?
+    var githubLogin: String?
+    var workspaceRoot: String?
+    var machineStartedAt: Date?
+    var machineTailnet: String?
+    var machineVersion: String?
     var syncedAt: Date?
 }
 
@@ -88,47 +92,6 @@ final class DiskCache: @unchecked Sendable {
         guard let data = try? JSONEncoder().encode(state) else { return }
         let url = dir(machine).appendingPathComponent("state.json")
         queue.async { try? data.write(to: url, options: .atomic) }
-    }
-
-    // MARK: Event logs
-
-    /// Every cached event line, grouped by session, oldest first.
-    func loadEvents(_ machine: String) -> [String: [JSON]] {
-        let d = dir(machine)
-        var out: [String: [JSON]] = [:]
-        let files = (try? FileManager.default.contentsOfDirectory(at: d, includingPropertiesForKeys: nil)) ?? []
-        for f in files where f.lastPathComponent.hasPrefix("events-") {
-            guard let text = try? String(contentsOf: f, encoding: .utf8) else { continue }
-            var lines = text.split(separator: "\n", omittingEmptySubsequences: true)
-            if lines.count > Self.eventsPerSession {
-                lines = Array(lines.suffix(Self.eventsPerSession))
-                let trimmed = lines.joined(separator: "\n") + "\n"
-                queue.async { try? trimmed.write(to: f, atomically: true, encoding: .utf8) }
-            }
-            let events = lines.compactMap { JSON.parse(String($0)) }
-            if let session = events.first?["session"]?.string { out[session] = events }
-        }
-        return out
-    }
-
-    func append(events: [String: [JSON]], machine: String) {
-        guard !events.isEmpty else { return }
-        let d = dir(machine)
-        let batch = events.mapValues { $0.compactMap { $0.data } }
-        queue.async { [logName] in
-            for (session, lines) in batch {
-                let url = d.appendingPathComponent(logName(session))
-                var blob = Data()
-                for l in lines { blob.append(l); blob.append(0x0A) }
-                if let h = try? FileHandle(forWritingTo: url) {
-                    defer { try? h.close() }
-                    _ = try? h.seekToEnd()
-                    try? h.write(contentsOf: blob)
-                } else {
-                    try? blob.write(to: url)
-                }
-            }
-        }
     }
 
     // MARK: Opened items
@@ -194,8 +157,6 @@ final class DiskCache: @unchecked Sendable {
             func tier(_ u: URL) -> Int {
                 let n = u.lastPathComponent
                 if n.hasPrefix("opened-") { return 0 }
-                if n.hasPrefix("events-worker_") { return 1 }
-                if n.hasPrefix("events-") { return 2 }
                 return 9
             }
             for f in files.filter({ tier($0.url) < 9 }).sorted(by: { (tier($0.url), $0.date) < (tier($1.url), $1.date) }) {

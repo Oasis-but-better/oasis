@@ -2,7 +2,7 @@
 // for status, branches and commits. Nothing here writes to GitHub or to the checkout, and nothing fetches.
 // Results are cached for CACHE_MS; `fresh` (or a `refresh` of kind `repos`) skips the cache.
 
-import type { GhPrDetail, GhPrRow, GraphCommit, PullRequest, RepoCommitDetail, RepoGraphPage, Repo, RepoBranch, RepoCommit, RepoOverview, RepoPrPage, RepoStatus, Workspace } from "../contract/index.ts";
+import type { GhPrDetail, GhPrRow, GithubReposPage, GraphCommit, RepoCommitDetail, RepoGraphPage, Repo, RepoBranch, RepoCommit, RepoOverview, RepoPrPage, RepoStatus, Workspace } from "../contract/index.ts";
 import type { Clock } from "../core/interfaces.ts";
 import type { Store } from "../store/index.ts";
 import { type GitHub, parseDiff } from "./gh.ts";
@@ -112,13 +112,12 @@ export class RepoReader {
 
   private readAt(): string { return this.deps.clock.now().toISOString(); }
 
-  /** Oasis PRs of the workspace, to mark the GitHub rows an Oasis task opened. */
-  private oasisLinks(workspace: string, repoId: string): (number: number, branch: string) => { oasis_pr?: number; oasis_task?: number } {
-    const mine = this.deps.store.list<PullRequest>("prs", workspace).filter((p) => (p.repo ?? repoId) === repoId);
-    return (number, branch) => {
-      const p = mine.find((x) => x.number === number) ?? mine.find((x) => x.branch === branch && x.state === "open") ?? mine.find((x) => x.branch === branch);
-      return p ? { oasis_pr: p.id, oasis_task: p.task } : {};
-    };
+  /** Public & private repos on GitHub where the user is owner, collaborator, or org member. */
+  async userRepos(fresh?: boolean, login?: string): Promise<GithubReposPage> {
+    return this.cached(`user-repos|${login ?? ""}`, fresh, async () => ({
+      repos: await this.deps.gh.listUserRepos(login),
+      read_at: this.readAt(),
+    }));
   }
 
   /** Every branch's history in topological order, a page at a time (`cursor` = commits to skip). */
@@ -161,11 +160,9 @@ export class RepoReader {
     const { gh } = this.deps;
     const git = this.git;
     const dir = repo.path;
-    const link = this.oasisLinks(workspace, repo.id);
     const remote = await hasRemote(dir).catch(() => false);
     const status = parseStatus(await git(dir, "status", "--porcelain=v2", "--branch"));
 
-    // GitHub: open PRs (newest 5 shown, up to 100 scanned to link branches) and the three totals. A failure leaves the git parts intact.
     let prs: GhPrRow[] = [];
     let openAll: GhPrRow[] = [];
     let counts: RepoOverview["counts"];
@@ -173,7 +170,7 @@ export class RepoReader {
     if (remote) {
       try {
         const [list, c] = await Promise.all([gh.listPrRows(repo.id, "open", LINK_SCAN), gh.prCounts(repo.id)]);
-        openAll = list.map((r) => ({ ...r, ...link(r.number, r.branch) }));
+        openAll = list;
         prs = openAll.slice(0, OVERVIEW_PRS);
         counts = c;
       } catch (e) {
@@ -213,12 +210,11 @@ export class RepoReader {
         ahead = Number(ah) || 0;
       }
       const open = openAll.find((p) => p.branch === name);
-      const oasis = link(open?.number ?? -1, name);
       return {
         name, sha: tip.sha, subject: tip.subject, date: tip.date, ahead, behind,
         presence: e.local && e.remote ? "both" : e.local ? "local" : "remote",
         is_default: name === repo.default_branch, current: name === status.branch,
-        ...(open ? { pr: open.number } : {}), ...oasis,
+        ...(open ? { pr: open.number } : {}),
       } satisfies RepoBranch;
     }));
 
@@ -236,9 +232,8 @@ export class RepoReader {
     const repo = this.find(a.workspace, a.repo);
     const offset = Math.max(0, Number.parseInt(a.cursor ?? "0", 10) || 0);
     return this.cached(`p|${a.workspace}|${a.repo}|${a.state}|${offset}`, a.fresh, async () => {
-      const link = this.oasisLinks(a.workspace, repo.id);
       const rows = await this.deps.gh.listPrRows(repo.id, a.state, offset + PAGE_SIZE + 1);
-      const page = rows.slice(offset, offset + PAGE_SIZE).map((r) => ({ ...r, ...link(r.number, r.branch) }));
+      const page = rows.slice(offset, offset + PAGE_SIZE);
       const more = rows.length > offset + PAGE_SIZE;
       return {
         workspace: a.workspace, repo: repo.id, state: a.state, prs: page,
@@ -251,7 +246,7 @@ export class RepoReader {
     const repo = this.find(a.workspace, a.repo);
     return this.cached(`v|${a.workspace}|${a.repo}|${a.number}`, a.fresh, async () => {
       const d = await this.deps.gh.prDetail(repo.id, a.number);
-      return { ...d, ...this.oasisLinks(a.workspace, repo.id)(d.number, d.branch), workspace: a.workspace, repo: repo.id, read_at: this.readAt() };
+      return { ...d, workspace: a.workspace, repo: repo.id, read_at: this.readAt() };
     });
   }
 }

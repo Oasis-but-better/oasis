@@ -54,15 +54,11 @@ extension AppStore {
     }
 
     /// "Synced 2:41 PM", for screens that show the cached snapshot.
-    var syncedLabel: String { syncedLabel(of: primaryMachineName) }
+    var syncedLabel: String { syncedLabel(of: selectedMachineID) }
 
     /// "Synced 8:40 AM" for one machine's cached snapshot.
     func syncedLabel(of machine: String) -> String {
-        if mode == .live {
-            guard let d = liveSynced[machine] else { return "Not synced yet" }
-            return "Synced \(d.formatted(date: .omitted, time: .shortened))"
-        }
-        let d = machine == primaryMachineName ? lastSynced : Self.today(8, 40)
+        guard let d = liveSynced[machine] else { return "Not synced yet" }
         return "Synced \(d.formatted(date: .omitted, time: .shortened))"
     }
 
@@ -100,11 +96,11 @@ struct LinkBanner: View {
                 ProgressView().controlSize(.small).tint(T.ink2)
             }
         case .unavailable:
-            strip(title: "\(machine) is not answering", detail: "Asleep or off Tailscale · \(synced.lowercasedFirst) · messages wait here", color: T.danger) {
+            strip(title: "\(machine) is not answering", detail: "Asleep or off Tailscale · \(synced.lowercasedFirst)", color: T.danger) {
                 Icon("wifi-off", size: 18, color: T.danger)
             }
         case .offline:
-            strip(title: "This iPhone is offline", detail: "\(synced) · messages wait here", color: T.ink2) {
+            strip(title: "This iPhone is offline", detail: synced, color: T.ink2) {
                 Icon("wifi-off", size: 18, color: T.ink2)
             }
         }
@@ -140,6 +136,16 @@ struct LimitWindow: Identifiable {
     let used: Double
     let resets: Date
 
+    /// Canonical display rank so windows always list chronologically: 5-hour -> Weekly -> 30-day.
+    var orderRank: Int {
+        switch label.lowercased() {
+        case "5-hour": 0
+        case "weekly": 1
+        case "30-day": 2
+        default: 3
+        }
+    }
+
     /// The reset time has passed, so `used` is the old window's number, not the current one.
     func isStale(now: Date = .now) -> Bool { resets <= now }
 }
@@ -158,42 +164,9 @@ struct PlanLimits: Identifiable {
 extension AppStore {
     /// "Claude · Max 20x". The row's own plan, else the CLI's plan.
     func limitTitle(_ l: PlanLimits) -> String {
-        let plan = l.plan ?? (mode != .live ? nil : workerClis[l.provider]?.plan)
+        let plan = l.plan ?? workerClis[l.provider]?.plan
         guard let plan, !plan.isEmpty else { return l.provider.limitVendor }
         return "\(l.provider.limitVendor) · \(plan)"
-    }
-
-    /// Plans of signed-in providers that report quotas. Antigravity reports none we can read yet.
-    var planLimits: [PlanLimits] {
-        if mode == .live { return livePlanLimits }
-        let now = Date.now
-        var out: [PlanLimits] = []
-        if isConnected(.claude) {
-            out.append(PlanLimits(provider: .claude, plan: "Max 20x", windows: [
-                LimitWindow(label: "Current session", used: nearLimit ? 0.64 : 0.31, resets: now.addingTimeInterval(2 * 3600 + 10 * 60)),
-                LimitWindow(label: "Current week", used: weeklyUsage, resets: Self.next(weekday: 2, hour: 9, minute: 0, after: now)),
-            ], updated: now.addingTimeInterval(-120)))
-        }
-        if isConnected(.codex) {
-            out.append(PlanLimits(provider: .codex, plan: "Pro", windows: [
-                LimitWindow(label: "5h limit", used: 0.08, resets: now.addingTimeInterval(3 * 3600 + 40 * 60)),
-                LimitWindow(label: "Weekly limit", used: 0.12, resets: Self.next(weekday: 5, hour: 14, minute: 20, after: now)),
-            ], updated: now.addingTimeInterval(-25 * 60)))
-        }
-        if isConnected(.antigravity) {
-            // Antigravity reports only the Gemini Models group.
-            out.append(PlanLimits(provider: .antigravity, plan: "AI Pro", windows: [
-                LimitWindow(label: "5-hour", group: "Gemini Models", used: 0.22, resets: now.addingTimeInterval(1 * 3600 + 50 * 60)),
-                LimitWindow(label: "Weekly", group: "Gemini Models", used: 0.41, resets: Self.next(weekday: 6, hour: 8, minute: 0, after: now)),
-            ], updated: now.addingTimeInterval(-9 * 60)))
-        }
-        return out
-    }
-
-    /// The next date after `now` on `weekday` (1 is Sunday) at the given time.
-    static func next(weekday: Int, hour: Int, minute: Int, after now: Date) -> Date {
-        Calendar.current.nextDate(after: now, matching: DateComponents(hour: hour, minute: minute, weekday: weekday),
-                                  matchingPolicy: .nextTime) ?? now
     }
 }
 
@@ -240,13 +213,20 @@ enum LimitText {
     }
 }
 
+func usageTint(_ u: Double) -> Color {
+    u >= 0.9 ? T.danger : (u >= 0.7 ? T.warning : T.accent)
+}
+
 /// One provider's quotas: each window's share used, a meter, and when it resets.
 struct PlanLimitsBlock: View {
     @Environment(AppStore.self) private var store
     let limits: PlanLimits
 
     var body: some View {
-        let windows = limits.windows
+        let windows = limits.windows.sorted {
+            if ($0.group ?? "") != ($1.group ?? "") { return false }
+            return $0.orderRank < $1.orderRank
+        }
         let groupCount = Set(windows.compactMap(\.group)).count
         VStack(alignment: .leading, spacing: 14) {
             AdaptiveStack {
@@ -256,10 +236,7 @@ struct PlanLimitsBlock: View {
                         .lineLimit(1).layoutPriority(1)
                 }
                 Spacer(minLength: 0)
-                // Fresh readings say nothing; only an old one (or a link that is down) needs a note.
-                if store.link != .live {
-                    Text(store.syncedLabel).font(.sans(13)).foregroundStyle(T.ink3).multilineTextAlignment(.trailing)
-                } else if Date.now.timeIntervalSince(limits.updated) > 3600 {
+                if store.link == .live && Date.now.timeIntervalSince(limits.updated) > 3600 {
                     Text("Updated \(LimitText.ago(limits.updated))").font(.sans(13)).foregroundStyle(T.ink3).multilineTextAlignment(.trailing)
                 }
             }
@@ -287,26 +264,30 @@ struct PlanLimitsBlock: View {
 }
 
 extension AppStore {
+    /// Uniform Profile summary window: prefers live Weekly quotas so every provider compares on the same horizon,
+    /// falling back cleanly to 30-day then 5-hour when no weekly window is reported.
+    func summaryWindow(_ l: PlanLimits) -> LimitWindow? {
+        let live = l.windows.filter { !$0.isStale() }
+        let pool = live.isEmpty ? l.windows : live
+        if let w = pool.filter({ $0.label.caseInsensitiveCompare("Weekly") == .orderedSame }).max(by: { $0.used < $1.used }) {
+            return w
+        }
+        if let m = pool.filter({ $0.label.caseInsensitiveCompare("30-day") == .orderedSame }).max(by: { $0.used < $1.used }) {
+            return m
+        }
+        return pool.max { $0.used < $1.used }
+    }
+
     /// The most-used live window of one provider; a window already reset counts only when nothing else is left.
     func busiestWindow(_ l: PlanLimits) -> LimitWindow? {
         l.windows.filter { !$0.isStale() }.max { $0.used < $1.used } ?? l.windows.first
     }
 
     /// A one-line warning for the busiest window at 80% or more, from the real readings. Nil below that.
-    /// The Mac queues a provider's tasks at 95%, so only then does the line say new tasks wait.
     var limitNotice: String? {
         let hot = planLimits.compactMap { l in busiestWindow(l).flatMap { $0.isStale() || $0.used < 0.8 ? nil : (l.provider, $0) } }
         guard let (p, w) = hot.max(by: { $0.1.used < $1.1.used }) else { return nil }
-        let head = "\(p.shortName) \(w.label.lowercased()) \(Int((w.used * 100).rounded()))% · resets \(LimitText.resetsShort(w.resets))"
-        return w.used >= 0.95 ? head + " · new tasks wait" : head
-    }
-
-    /// True when a queued task of the workspace waits on a provider whose window is nearly full.
-    func waitingForLimit(_ ws: Workspace) -> Bool {
-        tasks(in: ws.id).contains { t in
-            guard case .queued = t.status, let l = planLimits.first(where: { $0.provider == t.provider }) else { return false }
-            return l.windows.contains { !$0.isStale() && $0.used >= 0.8 }
-        }
+        return "\(p.shortName) \(w.label.lowercased()) \(Int((w.used * 100).rounded()))% · resets \(LimitText.resetsShort(w.resets))"
     }
 }
 
@@ -337,10 +318,15 @@ struct LimitNotice: View {
 /// Profile's plan limits: one row per provider with its busiest window and a thin bar. Opens the Usage sheet for the rest.
 struct PlanLimitsSummary: View {
     @Environment(AppStore.self) private var store
-    @State private var open = false
+    @State private var internalOpen = false
+    var externalOpen: Binding<Bool>? = nil
+
+    private var isOpen: Binding<Bool> {
+        externalOpen ?? $internalOpen
+    }
 
     var body: some View {
-        Button { open = true } label: {
+        Button { isOpen.wrappedValue = true } label: {
             Card {
                 if store.planLimits.isEmpty {
                     Text("No signed-in plan reports its limits.").font(.sans(15)).foregroundStyle(T.ink2).padding(16)
@@ -353,24 +339,31 @@ struct PlanLimitsSummary: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .sheet(isPresented: $open) { UsageSheet() }
+        .sheet(isPresented: isOpen) { UsageSheet() }
     }
 
     private func row(_ l: PlanLimits) -> some View {
-        let w = store.busiestWindow(l)
+        let w = store.summaryWindow(l)
         let stale = w?.isStale() ?? true
         let used = stale ? 0 : (w?.used ?? 0)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Icon(l.provider.icon, size: 20, color: T.ink2).frame(width: 22)
-                ViewThatFits(in: .horizontal) {
-                    Text(w.map { "\(l.provider.shortName) · \($0.label.lowercased())" } ?? l.provider.shortName).lineLimit(1)
-                    Text(l.provider.shortName).lineLimit(1)
-                }
-                .font(.sans(16, relativeTo: .body)).foregroundStyle(T.ink)
+                Text(l.provider.shortName)
+                    .font(.sans(16, .medium, relativeTo: .body))
+                    .foregroundStyle(T.ink)
+                    .lineLimit(1)
                 Spacer(minLength: 8)
-                Text(stale ? "—" : "\(Int((used * 100).rounded()))%").font(.sans(15)).monospacedDigit()
-                    .foregroundStyle(!stale && used >= 0.7 ? usageTint(used) : T.ink2)
+                if let label = w?.label {
+                    Text(label)
+                        .font(.sans(13, relativeTo: .footnote))
+                        .foregroundStyle(T.ink3)
+                        .lineLimit(1)
+                }
+                Text(stale ? "—" : "\(Int((used * 100).rounded()))%")
+                    .font(.sans(15, .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(!stale && used >= 0.7 ? usageTint(used) : T.ink)
                 Chevron()
             }
             Meter(value: used, color: stale ? T.ink3 : usageTint(used), height: 3).padding(.leading, 32)
@@ -389,6 +382,10 @@ struct PlanLimitsCard: View {
                 ForEach(Array(store.planLimits.enumerated()), id: \.element.id) { i, l in
                     if i > 0 { Hairline(inset: 0).padding(.vertical, 16) }
                     PlanLimitsBlock(limits: l)
+                }
+                if store.link != .live && !store.planLimits.isEmpty {
+                    Text(store.syncedLabel)
+                        .font(.sans(13)).foregroundStyle(T.ink3).padding(.top, 14)
                 }
                 if store.machines.count > 1 && !store.planLimits.isEmpty {
                     Text("Limits belong to your accounts, so every machine signed in to them draws from the same windows.")
@@ -462,4 +459,27 @@ extension AppStore {
 extension View {
     /// Marks a control whose action runs on the Mac; it is dimmed and explains itself while the link is down.
     func needsMac(_ action: String) -> some View { modifier(NeedsMac(action: action)) }
+}
+
+/// Full plan quota view for signed-in AI coding CLIs on the Mac.
+struct UsageSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Page {
+                PlanLimitsCard()
+            }
+            .floatingHeader(inSheet: true) {
+                CircleButton(icon: "xmark", label: "Close") { dismiss() }
+            } center: {
+                HeaderTitle(title: "Agent Quotas")
+            } trailing: {
+                RefreshButton { await store.refreshLive() }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationBackground(T.canvas)
+    }
 }

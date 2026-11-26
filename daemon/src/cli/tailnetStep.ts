@@ -1,15 +1,16 @@
-// Setup step "Tailscale": the phone reaches this Mac over the tailnet, so Tailscale must be installed and signed in.
-// Shared by the plain CLI onboarding and the terminal UI setup.
+// Setup step "Tailscale": the phone reaches this Mac over the tailnet, generating `oasis://connect?host=<dns>`.
 
 import { createTailnet } from "../server/tailnet.ts";
 import { checkTailscale } from "./checks.ts";
+import { renderQrLines } from "./qr.ts";
 import type { Runner } from "./runner.ts";
 
 export interface TailnetStepResult {
   ok: boolean;
-  /** This Mac's short MagicDNS name, when Tailscale runs. */
   shortName?: string;
-  /** What to tell the user. */
+  dnsName?: string;
+  connectUrl?: string;
+  qr?: string[];
   lines: string[];
 }
 
@@ -20,13 +21,25 @@ export async function tailnetStep(runner: Runner): Promise<TailnetStepResult> {
   }
   const self = check.status === "ok" ? await createTailnet({ runner }).selfInfo() : null;
   if (!self?.running) return { ok: false, lines: ["Tailscale is not running. Open Tailscale and sign in."] };
+  const dnsName = self.dnsName.replace(/\.$/, "") || self.shortName;
+  const connectUrl = `oasis://connect?host=${encodeURIComponent(dnsName)}`;
+  let qr: string[] | undefined;
+  try {
+    qr = renderQrLines(connectUrl);
+  } catch {
+    qr = undefined;
+  }
   return {
     ok: true,
     shortName: self.shortName,
+    dnsName,
+    connectUrl,
+    ...(qr ? { qr } : {}),
     lines: [
-      `This Mac on your tailnet: ${self.shortName}.`,
-      `On your iPhone: install Oasis, turn Tailscale on with the same account, and enter ${self.shortName}.`,
-      "Other Macs that run Oasis join on their own.",
+      `This Mac on your tailnet: ${dnsName}`,
+      `Deep link: ${connectUrl}`,
+      "Scan the QR code below with your iPhone Camera or open Oasis and add the host above.",
+      "Once connected, online Macs on your tailnet appear automatically.",
     ],
   };
 }

@@ -1,1 +1,0 @@
-{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","limit_name":null,"primary":{"used_percent":6,"window_minutes":43200,"resets_at":1797868653},"secondary":null,"individual_limit":null,"spend_control_reached":null,"plan_type":"free","rate_limit_reached_type":null}}}

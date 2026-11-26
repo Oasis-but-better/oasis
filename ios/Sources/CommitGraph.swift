@@ -1,8 +1,8 @@
 import SwiftUI
 
 // A repo's history as a graph, the way an IDE shows it: every local and remote branch, one row per commit, lanes
-// drawn per row so lines meet across rows. Live mode reads `repo.graph` a page at a time and `repo.commit` for one
-// commit (docs/protocol.md); demo mode builds a plausible history.
+// drawn per row so lines meet across rows. Reads `repo.graph` a page at a time and `repo.commit` for one commit
+// (docs/protocol.md).
 
 // MARK: - Model
 
@@ -83,7 +83,7 @@ final class GraphHub {
 
 extension AppStore {
     func loadGraph(_ ws: String, _ repo: String, cursor: String? = nil, fresh: Bool = false) {
-        guard mode == .live, let live else { return }
+        guard let live else { return }
         let m = machine(of: ws)
         let key = GraphHub.key(m, ws, repo)
         if cursor != nil && graphHub.loading.contains(key) { return }
@@ -94,7 +94,7 @@ extension AppStore {
     }
 
     func loadCommit(_ ws: String, _ repo: String, _ sha: String) {
-        guard mode == .live, let live else { return }
+        guard let live else { return }
         let m = machine(of: ws)
         live.read("repo.commit", .obj(["workspace": .string(ws), "repo": .string(repo), "sha": .string(sha)]), machine: m) { [weak self] err in
             self?.graphHub.errors[GraphHub.key(m, ws, repo, sha)] = err
@@ -102,11 +102,11 @@ extension AppStore {
     }
 
     func graph(_ ws: String, _ repo: String) -> GraphPage? {
-        mode == .live ? graphHub.graphs[GraphHub.key(machine(of: ws), ws, repo)] : DemoGraph.page(self, ws, repo)
+        graphHub.graphs[GraphHub.key(machine(of: ws), ws, repo)]
     }
 
     func commitDetail(_ ws: String, _ repo: String, _ sha: String) -> CommitDetailInfo? {
-        mode == .live ? graphHub.commits[GraphHub.key(machine(of: ws), ws, repo, sha)] : DemoGraph.detail(self, ws, repo, sha)
+        graphHub.commits[GraphHub.key(machine(of: ws), ws, repo, sha)]
     }
 }
 
@@ -168,29 +168,29 @@ enum GraphLayout {
 
 private struct LaneCanvas: View {
     let row: GraphRowLayout
-    let lanes: Int
-    static let step: CGFloat = 14
-    static let maxLanes = 10
+    static let step: CGFloat = 11
+    static let maxLanes = 6
 
     var body: some View {
+        let shown = max(1, min(row.width, Self.maxLanes))
         Canvas { ctx, size in
             let h = size.height, mid = h / 2
-            func x(_ i: Int) -> CGFloat { 10 + CGFloat(min(i, Self.maxLanes - 1)) * Self.step }
+            func x(_ i: Int) -> CGFloat { 12 + CGFloat(min(i, Self.maxLanes - 1)) * Self.step }
             func line(_ from: CGPoint, _ to: CGPoint, _ c: Int) {
                 var p = Path()
                 p.move(to: from)
                 if from.x == to.x { p.addLine(to: to) }
                 else { p.addCurve(to: to, control1: CGPoint(x: from.x, y: (from.y + to.y) / 2), control2: CGPoint(x: to.x, y: (from.y + to.y) / 2)) }
-                ctx.stroke(p, with: .color(GraphLayout.color(c)), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                ctx.stroke(p, with: .color(GraphLayout.color(c)), style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
             }
             for e in row.top { line(CGPoint(x: x(e.from), y: 0), CGPoint(x: x(e.to), y: mid), e.color) }
             for e in row.bottom { line(CGPoint(x: x(e.from), y: mid), CGPoint(x: x(e.to), y: h), e.color) }
-            let r: CGFloat = row.merge ? 4.5 : 4
+            let r: CGFloat = row.merge ? 4.2 : 3.6
             let dot = Path(ellipseIn: CGRect(x: x(row.lane) - r, y: mid - r, width: r * 2, height: r * 2))
             ctx.fill(dot, with: .color(row.merge ? T.card : GraphLayout.color(row.color)))
             ctx.stroke(dot, with: .color(GraphLayout.color(row.color)), lineWidth: row.merge ? 2 : 1)
         }
-        .frame(width: 10 + CGFloat(min(lanes, Self.maxLanes)) * Self.step)
+        .frame(width: 14 + CGFloat(shown) * Self.step)
         .accessibilityHidden(true)
     }
 }
@@ -229,14 +229,13 @@ struct CommitGraphView: View {
         ScrollView {
             if let page {
                 let layout = GraphLayout.rows(page.commits)
-                let lanes = min(layout.map(\.width).max() ?? 1, LaneCanvas.maxLanes)
                 LazyVStack(spacing: 0) {
                     ForEach(Array(page.commits.enumerated()), id: \.element.id) { i, c in
                         Button { push(.commit(workspace: workspace, repo: repo, sha: c.sha)) } label: {
                             HStack(spacing: 6) {
-                                LaneCanvas(row: layout[i], lanes: lanes)
+                                LaneCanvas(row: layout[i])
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(c.subject).font(.sans(14.5)).foregroundStyle(T.ink).lineLimit(2)
+                                    Text(c.subject).font(.sans(15)).foregroundStyle(T.ink).lineLimit(2)
                                     if !c.refs.isEmpty {
                                         HStack(spacing: 5) {
                                             ForEach(c.refs.prefix(2), id: \.self) { RefChip(ref: $0) }
@@ -273,11 +272,12 @@ struct CommitGraphView: View {
             }
         }
         .background(T.canvas)
-        .refreshable { store.loadGraph(workspace, repo, fresh: true) }
         .task { if store.graph(workspace, repo) == nil { store.loadGraph(workspace, repo) } }
         .floatingHeader { BackButton() } center: {
             HeaderTitle(title: "Commit graph", subtitle: [repo.repoName, page?.head].compactMap { $0 }.joined(separator: " · "))
-        } trailing: { HeaderSpacer() }
+        } trailing: {
+            RefreshButton { store.loadGraph(workspace, repo, fresh: true) }
+        }
     }
 }
 
@@ -383,48 +383,5 @@ private struct FlowChips: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) { ForEach(refs, id: \.self) { RefChip(ref: $0) } }
         }
-    }
-}
-
-// MARK: - Demo data
-
-/// Demo mode's history: main with two merged feature branches, one open branch and its remote.
-@MainActor
-enum DemoGraph {
-    private static func ago(_ h: Double) -> Date { Date().addingTimeInterval(-h * 3600) }
-
-    private static func commits(_ repo: String) -> [GraphCommitInfo] {
-        func sha(_ n: Int) -> String { String(repeating: String(format: "%02x", (n * 37 + repo.count) % 256), count: 20) }
-        let spec: [(Int, [Int], String, String, [String])] = [
-            (1, [2, 3], "Merge branch 'feat/plates'", "you", ["HEAD -> main", "origin/main"]),
-            (3, [5], "Round plate math to 2.5 kg", "maya", ["feat/plates", "origin/feat/plates"]),
-            (2, [4], "Tighten the README setup steps", "you", []),
-            (4, [5], "Bump dependencies", "dependabot[bot]", []),
-            (5, [6, 7], "Merge branch 'fix/rest-timer'", "you", ["tag: v1.2.0"]),
-            (7, [8], "Keep the rest timer running in the background", "you", []),
-            (6, [9], "Onboarding copy fix", "maya", []),
-            (8, [9], "Add a failing test for the timer reset", "you", []),
-            (9, [10], "Weekly stats screen", "you", ["tag: v1.1.0"]),
-            (12, [10], "Try plate rounding", "you", ["wip/scratch"]),
-            (10, [11], "Track sets per exercise", "you", []),
-            (11, [], "Initial commit", "you", []),
-        ]
-        return spec.enumerated().map { i, s in
-            GraphCommitInfo(sha: sha(s.0), parents: s.1.map(sha), subject: s.2, author: s.3, date: ago(Double(i) * 9 + 1), refs: s.4)
-        }
-    }
-
-    static func page(_ store: AppStore, _ ws: String, _ repo: String) -> GraphPage {
-        GraphPage(commits: commits(repo), head: "main", next: nil, readAt: Date())
-    }
-
-    static func detail(_ store: AppStore, _ ws: String, _ repo: String, _ sha: String) -> CommitDetailInfo? {
-        guard let c = commits(repo).first(where: { $0.sha == sha || $0.sha.hasPrefix(sha) }) else { return nil }
-        let files = c.parents.count > 1 ? [] : [
-            FileChange(path: "Sources/Plates.swift", added: 3, removed: 1, diff: ["@@ -8,7 +8,9 @@ struct Plates {", "     func load(for total: Double) -> [Double] {", "-        var left = total / 2", "+        // Round to the nearest 2.5 kg first.", "+        let rounded = (total / 2.5).rounded() * 2.5", "+        var left = (rounded - bar) / 2", "         return plates.compactMap { p in"]),
-            FileChange(path: "Tests/PlatesTests.swift", added: 6, removed: 0, diff: ["@@ -0,0 +1,6 @@", "+import XCTest", "+", "+final class PlatesTests: XCTestCase {", "+    func testRounds() { XCTAssertEqual(Plates().load(for: 61).reduce(0, +), 20) }", "+}", "+"]),
-        ]
-        return CommitDetailInfo(sha: c.sha, parents: c.parents, author: c.author, email: "\(c.author)@example.com", date: c.date,
-                                message: c.subject + (c.parents.count > 1 ? "" : "\n\nKeeps the plate math in one place and adds a test for it."), refs: c.refs, files: files)
     }
 }

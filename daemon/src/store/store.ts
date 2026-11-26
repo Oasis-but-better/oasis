@@ -2,15 +2,13 @@
 // Default data dir is ~/.oasis; OASIS_HOME overrides it. Tests must pass a temp dir.
 
 import { DatabaseSync } from "node:sqlite";
-import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import type { EventBody, LogEvent, SessionId } from "../contract/index.ts";
+import { join } from "node:path";
 import { systemClock } from "../core/clock.ts";
 import type { Clock } from "../core/interfaces.ts";
 import { MIGRATIONS } from "./schema.ts";
-import { redact, redactDeep } from "./redact.ts";
+import { redactDeep } from "./redact.ts";
 
 export type EntityTable = "workspaces" | "repos" | "tasks" | "prs" | "plans" | "limits" | "settings";
 const ENTITY_TABLES: readonly EntityTable[] = ["workspaces", "repos", "tasks", "prs", "plans", "limits", "settings"];
@@ -30,13 +28,6 @@ export interface TokenRow {
   revoked_at: string | null;
 }
 
-export interface UsageRow {
-  id: number;
-  ts: string;
-  session: string;
-  value: unknown;
-}
-
 function isThenable(x: unknown): boolean {
   return !!x && (typeof x === "object" || typeof x === "function") && typeof (x as { then?: unknown }).then === "function";
 }
@@ -47,11 +38,9 @@ export function defaultDataDir(): string {
 
 /** Operations allowed inside a transaction. The Store itself has the same methods. */
 export interface Tx {
-  appendEvent(session: SessionId, body: EventBody): LogEvent;
   upsert(table: EntityTable, id: string, value: unknown, workspace?: string | null): void;
   remove(table: EntityTable, id: string): void;
   get<T = unknown>(table: EntityTable, id: string): T | undefined;
-  readEvents(session: SessionId, afterSeq?: number, limit?: number): LogEvent[];
   /** Run fn once the outermost transaction commits. Never on rollback. A throw in fn is logged, not rethrown. */
   afterCommit(fn: () => void): void;
 }
@@ -161,58 +150,6 @@ export class Store implements Tx {
     return r ? { found: true, result: JSON.parse(r.result) } : { found: false };
   }
 
-  // ---- Events ----
-
-  /** Append a log line. Assigns the next seq for the session and stamps ts. Returns the stored line. */
-  appendEvent(session: SessionId, body: EventBody): LogEvent {
-    return this.transaction(() => {
-      const row = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS m FROM events WHERE session = ?").get(session) as { m: number };
-      const seq = row.m + 1;
-      const ts = this.now();
-      const line = redactDeep({ seq, ts, session, ...body }, this.knownSecrets()) as unknown as LogEvent;
-      this.db
-        .prepare("INSERT INTO events (session, seq, ts, type, json) VALUES (?, ?, ?, ?, ?)")
-        .run(session, seq, ts, line.type, JSON.stringify(line));
-      return line;
-    });
-  }
-
-  /** Lines with seq above afterSeq, oldest first. */
-  readEvents(session: SessionId, afterSeq = 0, limit = -1): LogEvent[] {
-    const rows = this.db
-      .prepare("SELECT json FROM events WHERE session = ? AND seq > ? ORDER BY seq LIMIT ?")
-      .all(session, afterSeq, limit) as { json: string }[];
-    return rows.map((r) => JSON.parse(r.json) as LogEvent);
-  }
-
-  /** Timestamps of the lines of sessions that start with `prefix`, from `sinceTs`, grouped by session in order. */
-  eventTimes(prefix: string, sinceTs: string): { session: string; ts: string }[] {
-    return this.db
-      .prepare("SELECT session, ts FROM events WHERE session LIKE ? ESCAPE '\\' AND ts >= ? ORDER BY session, seq")
-      .all(`${prefix.replace(/[%_\\]/g, "\\$&")}%`, sinceTs) as { session: string; ts: string }[];
-  }
-
-  /** Every line of one type in sessions with the prefix, from `sinceTs`, with its `ok` flag; only `action` lines when given. */
-  eventsOfType(type: string, prefix: string, sinceTs: string, action?: string): { session: string; ts: string; ok: boolean | null }[] {
-    const rows = this.db
-      .prepare(
-        `SELECT session, ts, json_extract(json, '$.ok') AS ok FROM events WHERE type = ? AND session LIKE ? ESCAPE '\\' AND ts >= ?${action ? " AND json_extract(json, '$.action') = ?" : ""} ORDER BY session, seq`,
-      )
-      .all(type, `${prefix.replace(/[%_\\]/g, "\\$&")}%`, sinceTs, ...(action ? [action] : [])) as { session: string; ts: string; ok: number | null }[];
-    return rows.map((r) => ({ session: r.session, ts: r.ts, ok: r.ok === null ? null : r.ok === 1 }));
-  }
-
-  lastSeq(session: SessionId): number {
-    const r = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS m FROM events WHERE session = ?").get(session) as { m: number };
-    return r.m;
-  }
-
-  listSessions(): SessionId[] {
-    return (this.db.prepare("SELECT DISTINCT session FROM events ORDER BY session").all() as { session: SessionId }[]).map(
-      (r) => r.session,
-    );
-  }
-
   // ---- Entities ----
 
   private table(t: EntityTable): EntityTable {
@@ -271,41 +208,5 @@ export class Store implements Tx {
 
   listTokens(): TokenRow[] {
     return this.db.prepare("SELECT hash, device, created_at, revoked_at FROM tokens ORDER BY created_at").all() as unknown as TokenRow[];
-  }
-
-  // ---- Usage ----
-
-  addUsage(session: SessionId, value: unknown): void {
-    this.db
-      .prepare("INSERT INTO usage (ts, session, json) VALUES (?, ?, ?)")
-      .run(this.now(), session, JSON.stringify(redactDeep(value, this.knownSecrets())));
-  }
-
-  listUsage(sinceTs = ""): UsageRow[] {
-    const rows = this.db.prepare("SELECT id, ts, session, json FROM usage WHERE ts >= ? ORDER BY id").all(sinceTs) as {
-      id: number; ts: string; session: string; json: string;
-    }[];
-    return rows.map((r) => ({ id: r.id, ts: r.ts, session: r.session, value: JSON.parse(r.json) }));
-  }
-
-  // ---- Blobs: files on disk, indexed in SQLite ----
-
-  /** Store a blob and return its id. Strings are redacted; Buffers are stored as given. */
-  putBlob(kind: string, data: string | Uint8Array): string {
-    const bytes = typeof data === "string" ? Buffer.from(redact(data, this.knownSecrets())) : Buffer.from(data);
-    const id = `${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}-${randomUUID().slice(0, 8)}`;
-    const rel = join("blobs", id.slice(0, 2), id);
-    const path = join(this.dataDir, rel);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, bytes);
-    this.db
-      .prepare("INSERT INTO blobs (id, kind, path, bytes, created_at) VALUES (?, ?, ?, ?, ?)")
-      .run(id, kind, rel, bytes.length, this.now());
-    return id;
-  }
-
-  getBlob(id: string): Buffer | undefined {
-    const r = this.db.prepare("SELECT path FROM blobs WHERE id = ?").get(id) as { path: string } | undefined;
-    return r ? readFileSync(join(this.dataDir, r.path)) : undefined;
   }
 }

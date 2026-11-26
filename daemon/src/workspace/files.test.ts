@@ -26,11 +26,11 @@ beforeEach(() => {
   writeFileSync(join(repo, ".env"), "SECRET=1");
   writeFileSync(join(base, "ws", "notes.md"), "notes");
   const ws: Workspace = {
-    id: "w", name: "W", folder: join(base, "ws"), memory: [], agent_provider: "x", worker_provider: "claude-code", archived: false,
+    id: "w", name: "W", folder: join(base, "ws"), archived: false,
     repos: [{ id: "you/app", workspace: "w", path: repo, check: null, default_branch: "main" }],
   };
   h.store.upsert("workspaces", "w", ws, "w");
-  files = new FileReader({ store: h.store, clock: fixedClock() });
+  files = new FileReader({ store: h.store, clock: fixedClock(), userHome: base });
 });
 afterEach(() => h.close());
 
@@ -73,6 +73,18 @@ describe("parseStatusZ", () => {
   it("maps each record kind", () => {
     const m = parseStatusZ(["1 .M N... 1 1 1 a b src/a b.ts", "1 A. N... 0 1 1 0 b n.ts", "2 R. N... 1 1 1 a b R100 to.ts", "from.ts", "? u.txt", ""].join("\0"));
     expect(Object.fromEntries(m)).toEqual({ "src/a b.ts": "modified", "n.ts": "added", "to.ts": "renamed", "u.txt": "untracked" });
+  });
+});
+
+describe("fs.browse", () => {
+  it("lists folders on the Mac with repo badges and parent", async () => {
+    const empty = join(base, "notes-dir");
+    mkdirSync(empty, { recursive: true });
+    const dir = await files.browse(base);
+    expect(dir.path).toContain(base.split("/").pop()!);
+    expect(dir.entries.map((e) => e.name)).toEqual(["notes-dir", "ws"]);
+    const inside = await files.browse("~/ws");
+    expect(inside.entries).toEqual([expect.objectContaining({ name: "app", is_repo: true, has_remote: false })]);
   });
 });
 

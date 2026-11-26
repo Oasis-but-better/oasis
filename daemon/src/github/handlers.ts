@@ -1,180 +1,264 @@
-// Command handlers: pr.merge, pr.close, pr.diff (read). Side effects on GitHub and git happen in
-// `prepare` (async, outside the transaction); `apply` only writes state and the user_action event.
+// Command handlers: repo.fetch, repo.pull, repo.checkout, repo.run_check, pr.merge, pr.close.
+// Side effects on GitHub, git, and local shell checks happen in `prepare` (async, outside tx);
+// `apply` emits fresh `state` frames onto the bus after commit.
 
-import type { CommandArgs, CommandName, FileChange, MergeMethod, PullRequest, Repo, Settings, Task, Workspace } from "../contract/index.ts";
-import type { CommandContext, CommandHandler } from "../core/index.ts";
+import { spawn } from "node:child_process";
+import type {
+  CommandArgs, CommandName, EntityName, GhPrDetail, MergeMethod, Repo, RepoCheckResult, RepoOverview, Settings, Workspace,
+} from "../contract/index.ts";
+import { systemClock, type Clock, type CommandContext, type CommandHandler } from "../core/index.ts";
 import type { Tx } from "../store/index.ts";
-import { type GitHub, parseDiff } from "./gh.ts";
-import { autoRebase, type RebaseResult } from "./rebase.ts";
-import { git, listWorktrees } from "./git.ts";
+import type { GitHub } from "./gh.ts";
+import { git, hasRemote, listWorktrees } from "./git.ts";
+import type { RepoReader } from "./overview.ts";
 
-/**
- * A repo with no remote ends at a reviewed branch, not a GitHub PR (`pr.number` unset). Merging it merges the branch
- * into the default branch of the local checkout, which must be on that branch and clean.
- */
-async function mergeLocal(repo: Repo, pr: PullRequest, method: MergeMethod): Promise<void> {
-  const head = await git(repo.path, "rev-parse", "--abbrev-ref", "HEAD");
-  if (head !== repo.default_branch) throw new Error(`${repo.path} is on ${head}; check out ${repo.default_branch} to merge`);
-  if ((await git(repo.path, "status", "--porcelain", "--untracked-files=no")).length > 0) throw new Error(`${repo.path} has uncommitted changes`);
-  if (method === "squash") {
-    await git(repo.path, "merge", "--squash", pr.branch);
-    await git(repo.path, "commit", "-m", pr.title);
-  } else if (method === "rebase") {
-    await git(repo.path, "merge", "--ff-only", pr.branch);
-  } else {
-    await git(repo.path, "merge", "--no-ff", "-m", `Merge ${pr.branch}: ${pr.title}`, pr.branch);
-  }
-}
+export const SETTINGS_ID = "global";
 
-/**
- * Removes a finished PR's worktree and branch: the worktree, the local branch, and the branch on GitHub.
- * Runs after the merge or close happened, so it never throws; it returns what it could not remove.
- */
-async function cleanupBranch(gh: GitHub, repo: Repo, pr: PullRequest): Promise<string[]> {
-  const failed: string[] = [];
-  const attempt = async (what: string, fn: () => Promise<unknown>) => {
-    try { await fn(); } catch { failed.push(what); }
-  };
-  const wt = (await listWorktrees(repo.path).catch(() => [])).find((w) => w.branch === pr.branch && w.path !== repo.path);
-  if (wt) await attempt("worktree", () => git(repo.path, "worktree", "remove", "--force", wt.path));
-  const head = await git(repo.path, "rev-parse", "--abbrev-ref", "HEAD").catch(() => "");
-  if (head !== pr.branch) await attempt("local branch", () => git(repo.path, "branch", "-D", pr.branch));
-  if (pr.number !== undefined) await attempt("GitHub branch", () => gh.deleteBranch(repo.id, pr.branch));
-  return failed;
+const MAX_CHECK_BYTES = 64 * 1024;
+const CHECK_TIMEOUT_MS = 10 * 60_000;
+
+export type ShellRunner = (
+  command: string,
+  cwd: string,
+) => Promise<{ exitCode: number; output: string; durationMs: number }>;
+
+export function spawnShellRunner(): ShellRunner {
+  return (command, cwd) =>
+    new Promise((resolve, reject) => {
+      const started = Date.now();
+      const child = spawn("sh", ["-lc", command], {
+        cwd,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", CI: "false" },
+      });
+      const chunks: Buffer[] = [];
+      let total = 0;
+      let timedOut = false;
+
+      const append = (chunk: Buffer) => {
+        if (total >= MAX_CHECK_BYTES) return;
+        const room = MAX_CHECK_BYTES - total;
+        const slice = chunk.length > room ? chunk.subarray(0, room) : chunk;
+        chunks.push(slice);
+        total += slice.length;
+      };
+
+      child.stdout?.on("data", append);
+      child.stderr?.on("data", append);
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGTERM");
+      }, CHECK_TIMEOUT_MS);
+
+      child.once("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.once("close", (code, signal) => {
+        clearTimeout(timer);
+        const durationMs = Math.max(0, Date.now() - started);
+        let output = Buffer.concat(chunks).toString("utf8");
+        if (total >= MAX_CHECK_BYTES) output += "\n… output truncated at 64 KB";
+        if (timedOut) output += `\nTimed out after ${CHECK_TIMEOUT_MS / 1000}s`;
+        else if (signal && code === null) output += `\nTerminated by signal ${signal}`;
+        resolve({ exitCode: code ?? 1, output: output.trimEnd(), durationMs });
+      });
+    });
 }
 
 type Ctx = Omit<CommandContext, "tx">;
 
-/** Settings row id. `auto_rebase` is on when the row or field is absent. */
-export const SETTINGS_ID = "global";
-
-export function prNumber(pr: PullRequest): number {
-  return pr.number ?? pr.id;
+function findRepo(
+  get: <T>(table: "workspaces", id: string) => T | undefined,
+  workspaceId: string,
+  repoId: string,
+): { ws: Workspace; repo: Repo } {
+  const ws = get<Workspace>("workspaces", workspaceId);
+  if (!ws) throw new Error(`unknown workspace: ${workspaceId}`);
+  const repo = ws.repos.find((r) => r.id === repoId);
+  if (!repo) throw new Error(`unknown repo in ${workspaceId}: ${repoId}`);
+  return { ws, repo };
 }
 
-function lookup(get: <T>(table: "prs" | "workspaces", id: string) => T | undefined, prId: number) {
-  const pr = get<PullRequest>("prs", String(prId));
-  if (!pr) throw new Error(`unknown pr: ${prId}`);
-  const ws = get<Workspace>("workspaces", pr.workspace);
-  if (!ws) throw new Error(`unknown workspace: ${pr.workspace}`);
-  const repo: Repo | undefined = pr.repo ? ws.repos.find((r) => r.id === pr.repo) : ws.repos[0];
-  if (!repo) throw new Error(`pr ${prId} has no repo in workspace ${ws.id}`);
-  return { pr, ws, repo };
+function isGithubRepo(repo: Repo): boolean {
+  return !repo.id.startsWith("local/") && repo.id.includes("/");
 }
 
-/** Frames go out only after the transaction commits. */
-function emitState(tx: Tx, ctx: Ctx, entity: "pr" | "task" | "pr_diff", id: string, value: unknown): void {
+async function assertCleanTrackedWorktree(repo: Repo): Promise<void> {
+  const dirty = await git(repo.path, "status", "--porcelain", "--untracked-files=no");
+  if (dirty.length > 0) throw new Error(`${repo.id} has uncommitted changes`);
+}
+
+async function cleanupBranch(gh: GitHub, repo: Repo, branch: string): Promise<string[]> {
+  const failed: string[] = [];
+  const attempt = async (what: string, fn: () => Promise<unknown>) => {
+    try { await fn(); } catch { failed.push(what); }
+  };
+  const wt = (await listWorktrees(repo.path).catch(() => [])).find((w) => w.branch === branch && w.path !== repo.path);
+  if (wt) await attempt("worktree", () => git(repo.path, "worktree", "remove", "--force", wt.path));
+  const head = await git(repo.path, "rev-parse", "--abbrev-ref", "HEAD").catch(() => "");
+  if (head !== branch) await attempt("local branch", () => git(repo.path, "branch", "-D", branch));
+  if (isGithubRepo(repo)) await attempt("GitHub branch", () => gh.deleteBranch(repo.id, branch));
+  return failed;
+}
+
+function emitState(tx: Tx, ctx: Ctx, entity: EntityName, id: string, value: unknown): void {
   tx.afterCommit(() => ctx.bus.emit("state", { entity, id, value }));
 }
 
-interface MergePrepared {
-  method: MergeMethod;
-  explicit: boolean;
-  rebased: RebaseResult[];
-  /** Set when the branch was cleaned up: what could not be removed (empty when all went). */
-  cleanup?: string[];
+export interface RepoAndPrHandlerDeps {
+  gh: GitHub;
+  repos?: RepoReader;
+  clock?: Clock;
+  runShell?: ShellRunner;
 }
 
-export function createPrHandlers(deps: { gh: GitHub; onRebaseConflict?: (r: RebaseResult) => void }): CommandHandler<CommandName, never>[] {
-  const { gh } = deps;
+export function createRepoAndPrHandlers(deps: RepoAndPrHandlerDeps): CommandHandler<CommandName, never>[] {
+  const { gh, repos } = deps;
+  const clock = deps.clock ?? systemClock;
+  const runShell = deps.runShell ?? spawnShellRunner();
 
-  const merge: CommandHandler<"pr.merge", MergePrepared> = {
+  const refreshOverview = async (workspace: string, repo: string): Promise<RepoOverview | undefined> => {
+    if (!repos) return undefined;
+    repos.clear();
+    return repos.overview({ workspace, repo, fresh: true }).catch(() => undefined);
+  };
+
+  const fetchRepo: CommandHandler<"repo.fetch", RepoOverview | undefined> = {
+    cmd: "repo.fetch",
+    async prepare(args: CommandArgs<"repo.fetch">, ctx) {
+      const { ws, repo } = findRepo((t, id) => ctx.store.get(t, id), args.workspace, args.repo);
+      if (!(await hasRemote(repo.path))) throw new Error(`${repo.id} has no git remote`);
+      await git(repo.path, "fetch", "--prune");
+      return refreshOverview(ws.id, repo.id);
+    },
+    apply(tx, args, overview, ctx) {
+      if (overview) emitState(tx, ctx, "repo_overview", `${args.workspace}|${args.repo}`, overview);
+      return {
+        ok: true,
+        fetched: true,
+        ...(overview ? { branch: overview.status.branch, ahead: overview.status.ahead, behind: overview.status.behind } : {}),
+      };
+    },
+  };
+
+  const pullRepo: CommandHandler<"repo.pull", RepoOverview | undefined> = {
+    cmd: "repo.pull",
+    async prepare(args: CommandArgs<"repo.pull">, ctx) {
+      const { ws, repo } = findRepo((t, id) => ctx.store.get(t, id), args.workspace, args.repo);
+      if (!(await hasRemote(repo.path))) throw new Error(`${repo.id} has no git remote`);
+      await assertCleanTrackedWorktree(repo);
+      await git(repo.path, "pull", "--ff-only");
+      return refreshOverview(ws.id, repo.id);
+    },
+    apply(tx, args, overview, ctx) {
+      if (overview) emitState(tx, ctx, "repo_overview", `${args.workspace}|${args.repo}`, overview);
+      return {
+        ok: true,
+        pulled: true,
+        ...(overview ? { branch: overview.status.branch, ahead: overview.status.ahead, behind: overview.status.behind } : {}),
+      };
+    },
+  };
+
+  const checkoutBranch: CommandHandler<"repo.checkout", { branch: string; overview?: RepoOverview }> = {
+    cmd: "repo.checkout",
+    async prepare(args: CommandArgs<"repo.checkout">, ctx) {
+      const { ws, repo } = findRepo((t, id) => ctx.store.get(t, id), args.workspace, args.repo);
+      const branch = args.branch.trim();
+      if (!branch) throw new Error("branch cannot be empty");
+      await assertCleanTrackedWorktree(repo);
+      await git(repo.path, "checkout", branch);
+      const overview = await refreshOverview(ws.id, repo.id);
+      return { branch: overview?.status.branch ?? branch, ...(overview ? { overview } : {}) };
+    },
+    apply(tx, args, p, ctx) {
+      if (p.overview) emitState(tx, ctx, "repo_overview", `${args.workspace}|${args.repo}`, p.overview);
+      return { ok: true, branch: p.branch };
+    },
+  };
+
+  const runCheck: CommandHandler<"repo.run_check", RepoCheckResult> = {
+    cmd: "repo.run_check",
+    async prepare(args: CommandArgs<"repo.run_check">, ctx) {
+      const { ws, repo } = findRepo((t, id) => ctx.store.get(t, id), args.workspace, args.repo);
+      const command = repo.check?.trim();
+      if (!command) throw new Error(`no test command set for ${repo.id}`);
+      const res = await runShell(command, repo.path);
+      return {
+        workspace: ws.id,
+        repo: repo.id,
+        command,
+        ok: res.exitCode === 0,
+        exit_code: res.exitCode,
+        duration_ms: res.durationMs,
+        output: res.output,
+        ran_at: clock.now().toISOString(),
+      };
+    },
+    apply(tx, args, result, ctx) {
+      emitState(tx, ctx, "repo_check", `${args.workspace}|${args.repo}`, result);
+      return result;
+    },
+  };
+
+  interface MergePrepared {
+    method: MergeMethod;
+    cleanup?: string[];
+    overview?: RepoOverview;
+    pr?: GhPrDetail;
+  }
+
+  const mergePr: CommandHandler<"pr.merge", MergePrepared> = {
     cmd: "pr.merge",
     async prepare(args: CommandArgs<"pr.merge">, ctx) {
-      const { pr, ws, repo } = lookup((t, id) => ctx.store.get(t, id), args.pr);
-      if (pr.state !== "open") throw new Error(`pr ${pr.id} is ${pr.state}, not open`);
+      const { ws, repo } = findRepo((t, id) => ctx.store.get(t, id), args.workspace, args.repo);
+      if (!isGithubRepo(repo)) throw new Error(`${repo.id} is not connected to GitHub`);
+      const detail = await gh.prDetail(repo.id, args.number);
+      if (detail.state !== "open") throw new Error(`PR #${args.number} is ${detail.state}, not open`);
       const settings = ctx.store.get<Settings>("settings", SETTINGS_ID);
-      const local = pr.number === undefined;
-      const method = args.method ?? settings?.merge_method ?? (local ? "squash" : await gh.defaultMergeMethod(repo.id));
-      if (local) await mergeLocal(repo, pr, method);
-      else await gh.mergePr(repo.id, prNumber(pr), method);
-      let rebased: RebaseResult[] = [];
-      if (settings?.auto_rebase !== false && !local) { // a local repo has no origin to rebase onto
-        // The merge already happened: nothing below may fail the command.
-        const targets = ctx.store
-          .list<PullRequest>("prs", ws.id)
-          .filter((o) => o.id !== pr.id && o.state === "open" && (o.repo ?? ws.repos[0]?.id) === repo.id)
-          .map((o) => ({ pr: o.id, task: o.task, branch: o.branch }));
-        try {
-          rebased = await autoRebase(repo.path, repo.default_branch, targets, deps.onRebaseConflict);
-        } catch (e) {
-          const detail = `rebase failed: ${e instanceof Error ? e.message : String(e)}`;
-          rebased = targets.map((t) => ({ ...t, status: "skipped" as const, detail }));
-        }
-      }
-      // The worktree goes after the rebase, which may still need the repo's other worktrees.
-      const cleanup = settings?.delete_branch !== false ? await cleanupBranch(gh, repo, pr) : undefined;
-      return { method, explicit: args.method !== undefined, rebased, ...(cleanup ? { cleanup } : {}) };
+      const method = args.method ?? settings?.merge_method ?? (await gh.defaultMergeMethod(repo.id));
+      await gh.mergePr(repo.id, args.number, method);
+      const shouldDelete = args.delete_branch ?? settings?.delete_branch !== false;
+      const cleanup = shouldDelete ? await cleanupBranch(gh, repo, detail.branch) : undefined;
+      const overview = await refreshOverview(ws.id, repo.id);
+      const pr = repos ? await repos.view({ workspace: ws.id, repo: repo.id, number: args.number, fresh: true }).catch(() => undefined) : undefined;
+      return { method, ...(cleanup ? { cleanup } : {}), ...(overview ? { overview } : {}), ...(pr ? { pr } : {}) };
     },
-    apply(tx: Tx, args, p, ctx) {
-      const pr = tx.get<PullRequest>("prs", String(args.pr));
-      if (!pr) throw new Error(`unknown pr: ${args.pr}`);
-      const merged: PullRequest = { ...pr, state: "merged" };
-      tx.upsert("prs", String(pr.id), merged, pr.workspace);
-      const task = tx.get<Task>("tasks", String(pr.task));
-      let nextTask: Task | undefined;
-      if (task) {
-        nextTask = { ...task, status: { kind: "merged", pr: pr.id } };
-        tx.upsert("tasks", String(task.id), nextTask, task.workspace);
-      }
-      tx.appendEvent(`agent:${pr.workspace}`, {
-        type: "user_action", action: "merge_pr", pr: pr.id, ...(pr.number ? { pr_number: pr.number } : {}), source: ctx.source ?? "ios",
-        ...(p.explicit ? { method: p.method } : {}),
-        ...(pr.repo ? { repo: pr.repo } : {}),
-      });
-      emitState(tx, ctx, "pr", String(pr.id), merged);
-      if (nextTask) emitState(tx, ctx, "task", String(nextTask.id), nextTask);
-      return { merged: true, method: p.method, rebased: p.rebased, ...(p.cleanup ? { branch_deleted: p.cleanup.length === 0, kept: p.cleanup } : {}) };
+    apply(tx, args, p, ctx) {
+      if (p.overview) emitState(tx, ctx, "repo_overview", `${args.workspace}|${args.repo}`, p.overview);
+      if (p.pr) emitState(tx, ctx, "gh_pr", `${args.workspace}|${args.repo}|${args.number}`, p.pr);
+      return {
+        merged: true,
+        number: args.number,
+        method: p.method,
+        ...(p.cleanup ? { branch_deleted: p.cleanup.length === 0, kept: p.cleanup } : {}),
+      };
     },
   };
 
-  const close: CommandHandler<"pr.close", undefined> = {
+  const closePr: CommandHandler<"pr.close", { cleanup?: string[]; overview?: RepoOverview; pr?: GhPrDetail }> = {
     cmd: "pr.close",
     async prepare(args: CommandArgs<"pr.close">, ctx) {
-      const { pr, repo } = lookup((t, id) => ctx.store.get(t, id), args.pr);
-      if (pr.state !== "open") throw new Error(`pr ${pr.id} is ${pr.state}, not open`);
-      if (pr.number !== undefined) await gh.closePr(repo.id, pr.number); // a local reviewed branch has nothing to close on GitHub
-      if (args.delete_branch) await cleanupBranch(gh, repo, pr);
+      const { ws, repo } = findRepo((t, id) => ctx.store.get(t, id), args.workspace, args.repo);
+      if (!isGithubRepo(repo)) throw new Error(`${repo.id} is not connected to GitHub`);
+      const detail = await gh.prDetail(repo.id, args.number);
+      if (detail.state !== "open") throw new Error(`PR #${args.number} is ${detail.state}, not open`);
+      await gh.closePr(repo.id, args.number);
+      const cleanup = args.delete_branch ? await cleanupBranch(gh, repo, detail.branch) : undefined;
+      const overview = await refreshOverview(ws.id, repo.id);
+      const pr = repos ? await repos.view({ workspace: ws.id, repo: repo.id, number: args.number, fresh: true }).catch(() => undefined) : undefined;
+      return { ...(cleanup ? { cleanup } : {}), ...(overview ? { overview } : {}), ...(pr ? { pr } : {}) };
     },
-    apply(tx, args, _p, ctx) {
-      const pr = tx.get<PullRequest>("prs", String(args.pr));
-      if (!pr) throw new Error(`unknown pr: ${args.pr}`);
-      const closed: PullRequest = { ...pr, state: "closed" };
-      tx.upsert("prs", String(pr.id), closed, pr.workspace);
-      // The branch is kept; the task ends as stopped (workers.md).
-      const task = tx.get<Task>("tasks", String(pr.task));
-      let nextTask: Task | undefined;
-      if (task) {
-        nextTask = { ...task, status: { kind: "stopped" } };
-        tx.upsert("tasks", String(task.id), nextTask, task.workspace);
-      }
-      tx.appendEvent(`agent:${pr.workspace}`, {
-        type: "user_action", action: "close_pr", pr: pr.id, ...(pr.number ? { pr_number: pr.number } : {}), source: ctx.source ?? "ios", ...(pr.repo ? { repo: pr.repo } : {}),
-      });
-      emitState(tx, ctx, "pr", String(pr.id), closed);
-      if (nextTask) emitState(tx, ctx, "task", String(nextTask.id), nextTask);
-      return { closed: true };
+    apply(tx, args, p, ctx) {
+      if (p.overview) emitState(tx, ctx, "repo_overview", `${args.workspace}|${args.repo}`, p.overview);
+      if (p.pr) emitState(tx, ctx, "gh_pr", `${args.workspace}|${args.repo}|${args.number}`, p.pr);
+      return {
+        closed: true,
+        number: args.number,
+        ...(p.cleanup ? { branch_deleted: p.cleanup.length === 0, kept: p.cleanup } : {}),
+      };
     },
   };
 
-  const diff: CommandHandler<"pr.diff", FileChange[]> = {
-    cmd: "pr.diff",
-    async prepare(args: CommandArgs<"pr.diff">, ctx) {
-      const { pr, repo } = lookup((t, id) => ctx.store.get(t, id), args.pr);
-      if (pr.number === undefined) {
-        // A local reviewed branch: the diff against its base, from git.
-        const base = pr.base ?? repo.default_branch;
-        return parseDiff(await git(repo.path, "diff", `${base}...${pr.branch}`));
-      }
-      return gh.diffPr(repo.id, prNumber(pr));
-    },
-    apply(tx, args, files, ctx) {
-      // A read: nothing is stored. The reply is a state frame.
-      const value = { pr: args.pr, files };
-      emitState(tx, ctx, "pr_diff", String(args.pr), value);
-      return { files: files.length };
-    },
-  };
-
-  return [merge, close, diff] as unknown as CommandHandler<CommandName, never>[];
+  return [fetchRepo, pullRepo, checkoutBranch, runCheck, mergePr, closePr] as unknown as CommandHandler<CommandName, never>[];
 }

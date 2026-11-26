@@ -9,8 +9,32 @@ import { join } from "node:path";
 import type { WorkerCliStatus, WorkerModel, WorkerProvider } from "../contract/index.ts";
 import type { Runner } from "../cli/runner.ts";
 import { agyUsageOk } from "../cli/checks.ts";
-import { HOME_ENV } from "../workers/homes.ts";
-import { ACP_AGENTS, type AcpAgent, acpModels } from "../workers/acp.ts";
+import { HOME_ENV } from "./workerHomes.ts";
+
+interface AcpAgent {
+  provider: WorkerProvider;
+  bin: string;
+  account: string;
+  authHint: string;
+  args(cwd: string): string[];
+}
+
+const ACP_KIMI: AcpAgent = {
+  provider: "kimi",
+  bin: "kimi",
+  account: "Kimi account",
+  authHint: "Run kimi on the Mac and sign in (/login)",
+  args: () => ["acp"],
+};
+
+function acpModels(res: Record<string, unknown>): WorkerModel[] {
+  const raw = (res.models as { availableModels?: unknown[] } | undefined)?.availableModels;
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((m) => {
+    const o = m as { modelId?: unknown; name?: unknown };
+    return typeof o.modelId === "string" ? [{ id: o.modelId, name: typeof o.name === "string" ? o.name : o.modelId }] : [];
+  });
+}
 
 /** Where one probe runs: the user's home, the CLI's config folder (`worker_homes`) when set, and the env that points at it. */
 interface ProbeEnv {
@@ -142,7 +166,7 @@ export const PROBES: readonly Probe[] = [
       return { models: r.code === 0 ? parseAgyModels(r.stdout) : [] };
     },
   },
-  acpProbe(ACP_AGENTS.kimi),
+  acpProbe(ACP_KIMI),
 ];
 
 /**

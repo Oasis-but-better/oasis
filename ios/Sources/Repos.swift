@@ -1,7 +1,7 @@
 import SwiftUI
 
-// The Repos tab: GitHub as seen from the Mac. Live mode reads `repo.overview`, `repo.prs` and `pr.view`
-// (docs/protocol.md); demo mode builds plausible stand-ins from the scripted store.
+// The Repos tab: GitHub, git actions, and local Mac checks. Reads `repo.overview`, `repo.prs`, `pr.view`, and runs
+// `repo.fetch`, `repo.pull`, `repo.checkout`, `repo.run_check`, `pr.merge`, `pr.close` (docs/protocol.md).
 
 // MARK: - Model
 
@@ -19,9 +19,6 @@ struct GhPR: Identifiable, Hashable {
     /// approved, changes_requested or review_required.
     var review: String?
     var url: URL?
-    /// Set when an Oasis task opened this PR.
-    var oasisPR: Int?
-    var oasisTask: Int?
 }
 
 struct RepoStatusInfo: Hashable {
@@ -49,8 +46,6 @@ struct RepoBranchInfo: Identifiable, Hashable {
     var isDefault = false
     var current = false
     var pr: Int?
-    var oasisPR: Int?
-    var oasisTask: Int?
 }
 
 struct RepoCommitInfo: Identifiable, Hashable {
@@ -94,6 +89,17 @@ struct PRPage {
     var loaded = false
 }
 
+struct RepoCheckResultInfo: Equatable {
+    var workspace: String
+    var repo: String
+    var command: String
+    var ok: Bool
+    var exitCode: Int
+    var durationMs: Int
+    var output: String
+    var ranAt: Date?
+}
+
 // MARK: - Hub
 
 /// What the Mac last sent for the Repos tab, by `machine|workspace|repo[|state|number]`. Written by `LiveSync`.
@@ -103,6 +109,8 @@ final class RepoHub {
     var overviews: [String: RepoOverviewInfo] = [:]
     var pages: [String: PRPage] = [:]
     var details: [String: GhPRDetail] = [:]
+    var checks: [String: RepoCheckResultInfo] = [:]
+    var runningChecks: Set<String> = []
     var loading: Set<String> = []
     var errors: [String: String] = [:]
     /// Reloads of the screens on view, run after a pull to refresh.
@@ -121,7 +129,7 @@ final class RepoHub {
         let state: PRState = switch j["state"]?.string { case "merged": .merged; case "closed": .closed; default: .open }
         return GhPR(number: n, title: j["title"]?.string ?? "PR #\(n)", author: j["author"]?.string ?? "", state: state, draft: j["draft"]?.bool ?? false,
                     branch: j["branch"]?.string ?? "", updatedAt: j["updated_at"]?.string.flatMap(Wire.date), checks: j["checks"]?.string, review: j["review"]?.string,
-                    url: j["url"]?.string.flatMap(URL.init(string:)), oasisPR: j["oasis_pr"]?.int, oasisTask: j["oasis_task"]?.int)
+                    url: j["url"]?.string.flatMap(URL.init(string:)))
     }
 
     func apply(overview v: JSON, machine: String) {
@@ -141,7 +149,7 @@ final class RepoHub {
             let presence: RepoBranchInfo.Presence = switch b["presence"]?.string { case "local": .local; case "remote": .remote; default: .both }
             return RepoBranchInfo(name: name, subject: b["subject"]?.string ?? "", date: b["date"]?.string.flatMap(Wire.date), ahead: b["ahead"]?.int ?? 0, behind: b["behind"]?.int ?? 0,
                                   presence: presence, isDefault: b["is_default"]?.bool ?? false, current: b["current"]?.bool ?? false,
-                                  pr: b["pr"]?.int, oasisPR: b["oasis_pr"]?.int, oasisTask: b["oasis_task"]?.int)
+                                  pr: b["pr"]?.int)
         }
         o.commits = (v["commits"]?.array ?? []).compactMap { c in
             guard let sha = c["sha"]?.string else { return nil }
@@ -187,16 +195,33 @@ final class RepoHub {
         loading.remove(key)
         errors[key] = nil
     }
+
+    func apply(check v: JSON, machine: String) {
+        guard let ws = v["workspace"]?.string, let repo = v["repo"]?.string, let cmd = v["command"]?.string else { return }
+        let res = RepoCheckResultInfo(
+            workspace: ws,
+            repo: repo,
+            command: cmd,
+            ok: v["ok"]?.bool ?? false,
+            exitCode: v["exit_code"]?.int ?? 1,
+            durationMs: v["duration_ms"]?.int ?? 0,
+            output: v["output"]?.string ?? "",
+            ranAt: v["ran_at"]?.string.flatMap(Wire.date) ?? .now
+        )
+        let key = Self.key(machine, ws, repo)
+        checks[key] = res
+        runningChecks.remove(key)
+    }
 }
 
 // MARK: - Reads
 
 extension AppStore {
-    /// Asks the Mac for the repo's overview. Demo mode has nothing to ask.
     func loadRepoOverview(_ ws: String, _ repo: String, fresh: Bool = false) {
-        guard mode == .live, let live else { return }
+        guard let live else { return }
         let m = machine(of: ws)
         let key = RepoHub.key(m, ws, repo)
+        repoHub.errors[key] = nil
         repoHub.loading.insert(key)
         live.read("repo.overview", .obj(["workspace": .string(ws), "repo": .string(repo), "fresh": fresh ? .bool(true) : nil]), machine: m) { [weak self] err in
             self?.repoHub.loading.remove(key); self?.repoHub.errors[key] = err
@@ -205,9 +230,10 @@ extension AppStore {
 
     /// One page of the PR list; `cursor` nil starts again from the top.
     func loadRepoPRs(_ ws: String, _ repo: String, state: PRState, cursor: String? = nil, fresh: Bool = false) {
-        guard mode == .live, let live else { return }
+        guard let live else { return }
         let m = machine(of: ws)
         let key = RepoHub.key(m, ws, repo, state.wire)
+        repoHub.errors[key] = nil
         repoHub.loading.insert(key)
         live.read("repo.prs", .obj(["workspace": .string(ws), "repo": .string(repo), "state": .string(state.wire), "cursor": cursor.map { .string($0) }, "fresh": fresh ? .bool(true) : nil]), machine: m) { [weak self] err in
             self?.repoHub.loading.remove(key); self?.repoHub.errors[key] = err
@@ -215,9 +241,10 @@ extension AppStore {
     }
 
     func loadGhPR(_ ws: String, _ repo: String, number: Int, fresh: Bool = false) {
-        guard mode == .live, let live else { return }
+        guard let live else { return }
         let m = machine(of: ws)
         let key = RepoHub.key(m, ws, repo, String(number))
+        repoHub.errors[key] = nil
         repoHub.loading.insert(key)
         live.read("pr.view", .obj(["workspace": .string(ws), "repo": .string(repo), "number": .number(Double(number)), "fresh": fresh ? .bool(true) : nil]), machine: m) { [weak self] err in
             self?.repoHub.loading.remove(key); self?.repoHub.errors[key] = err
@@ -225,96 +252,24 @@ extension AppStore {
     }
 
     func repoOverview(_ ws: String, _ repo: String) -> RepoOverviewInfo? {
-        mode == .live ? repoHub.overviews[RepoHub.key(machine(of: ws), ws, repo)] : DemoRepos.overview(self, ws, repo)
+        repoHub.overviews[RepoHub.key(machine(of: ws), ws, repo)]
     }
 
     func repoPage(_ ws: String, _ repo: String, _ state: PRState) -> PRPage? {
-        mode == .live ? repoHub.pages[RepoHub.key(machine(of: ws), ws, repo, state.wire)] : DemoRepos.page(self, ws, repo, state)
+        repoHub.pages[RepoHub.key(machine(of: ws), ws, repo, state.wire)]
     }
 
     func ghPRDetail(_ ws: String, _ repo: String, _ number: Int) -> GhPRDetail? {
-        mode == .live ? repoHub.details[RepoHub.key(machine(of: ws), ws, repo, String(number))] : DemoRepos.detail(self, ws, repo, number)
+        repoHub.details[RepoHub.key(machine(of: ws), ws, repo, String(number))]
+    }
+
+    func repoCheck(_ ws: String, _ repo: String) -> RepoCheckResultInfo? {
+        repoHub.checks[RepoHub.key(machine(of: ws), ws, repo)]
     }
 }
 
 extension PRState {
     var wire: String { switch self { case .open: "open"; case .merged: "merged"; case .closed: "closed" } }
-}
-
-// MARK: - Demo data
-
-/// Demo mode's repo data: the scripted Oasis PRs plus a few from other people, so the tab reads like a real repo.
-@MainActor
-enum DemoRepos {
-    private static func ago(_ hours: Double) -> Date { Date().addingTimeInterval(-hours * 3600) }
-
-    private static func oasisRows(_ store: AppStore, _ ws: String, _ repo: String) -> [GhPR] {
-        let first = store.workspace(ws)?.allRepos.first
-        return store.prs(in: ws).filter { ($0.repo ?? first) == repo }.map { p in
-            GhPR(number: p.number ?? p.id, title: p.title, author: store.github, state: p.state, branch: p.branch, updatedAt: ago(Double(p.id % 7) + 1),
-                 checks: p.state == .open ? (p.githubChecks ?? "passing") : nil, review: p.review, url: p.url, oasisPR: p.id, oasisTask: p.taskID)
-        }
-    }
-
-    private static func others(_ store: AppStore, _ repo: String) -> [GhPR] {
-        let top = store.prs.map { $0.number ?? $0.id }.max() ?? 50
-        let name = repo.repoName
-        return [
-            GhPR(number: top + 3, title: "Tighten the README setup steps", author: "maya", state: .open, branch: "docs/setup-steps", updatedAt: ago(5), checks: "passing", review: "review_required"),
-            GhPR(number: top + 2, title: "Bump dependencies for \(name)", author: "dependabot[bot]", state: .open, branch: "dependabot/weekly", updatedAt: ago(30), checks: "pending"),
-            GhPR(number: top - 9, title: "Fix a typo in the onboarding copy", author: "maya", state: .merged, branch: "fix/onboarding-typo", updatedAt: ago(70)),
-            GhPR(number: top - 13, title: "Try a new empty state", author: "sam", state: .closed, branch: "exp/empty-state", updatedAt: ago(240)),
-        ]
-    }
-
-    private static func all(_ store: AppStore, _ ws: String, _ repo: String) -> [GhPR] {
-        (oasisRows(store, ws, repo) + others(store, repo)).sorted { $0.number > $1.number }
-    }
-
-    static func overview(_ store: AppStore, _ ws: String, _ repo: String) -> RepoOverviewInfo {
-        let rows = all(store, ws, repo)
-        let open = rows.filter { $0.state == .open }
-        var o = RepoOverviewInfo(repo: repo)
-        o.url = URL(string: "https://github.com/\(repo)")
-        o.prs = Array(open.prefix(5))
-        o.counts = (open.count, rows.filter { $0.state == .merged }.count + 14, rows.filter { $0.state == .closed }.count + 2)
-        let first = store.workspace(ws)?.allRepos.first
-        let tasks = store.tasks(in: ws).filter { ($0.repo ?? first) == repo }
-        var branches = [RepoBranchInfo(name: "main", subject: "feat(plates): plate math for kg and lb", date: ago(1), isDefault: true, current: true)]
-        for t in tasks {
-            if case .merged = t.status { continue }
-            let pr = open.first { $0.branch == t.branch }
-            branches.append(RepoBranchInfo(name: t.branch, subject: t.title, date: ago(Double(t.id % 5) + 0.5), ahead: 2 + t.id % 3, behind: 0, presence: pr == nil ? .local : .both,
-                                           pr: pr?.number, oasisPR: pr?.oasisPR, oasisTask: t.id))
-        }
-        branches.append(RepoBranchInfo(name: "docs/setup-steps", subject: "Tighten the README setup steps", date: ago(5), ahead: 1, behind: 2, presence: .remote, pr: open.first { $0.branch == "docs/setup-steps" }?.number))
-        branches.append(RepoBranchInfo(name: "wip/scratch", subject: "Try plate rounding", date: ago(48), ahead: 1, behind: 4, presence: .local))
-        o.branches = branches
-        o.commits = [
-            RepoCommitInfo(sha: "a41c9e2", subject: "feat(plates): plate math for kg and lb", author: store.github, date: ago(1)),
-            RepoCommitInfo(sha: "7be0f13", subject: "fix(review): handle an empty week", author: store.github, date: ago(48)),
-            RepoCommitInfo(sha: "3d90b6a", subject: "Fix a typo in the onboarding copy", author: "maya", date: ago(70)),
-            RepoCommitInfo(sha: "c18e2f4", subject: "chore: bump the toolchain", author: "dependabot[bot]", date: ago(150)),
-            RepoCommitInfo(sha: "90ab11d", subject: "feat(sets): remember the last rest time", author: store.github, date: ago(200)),
-        ]
-        o.readAt = Date()
-        return o
-    }
-
-    static func page(_ store: AppStore, _ ws: String, _ repo: String, _ state: PRState) -> PRPage {
-        PRPage(prs: all(store, ws, repo).filter { $0.state == state }, next: nil, loaded: true)
-    }
-
-    static func detail(_ store: AppStore, _ ws: String, _ repo: String, _ number: Int) -> GhPRDetail? {
-        guard let pr = all(store, ws, repo).first(where: { $0.number == number }) else { return nil }
-        var d = GhPRDetail(pr: pr)
-        d.body = "Small change from \(pr.author). See the diff for the details."
-        d.additions = 14; d.deletions = 3
-        d.files = [("README.md", 12, 3), ("docs/setup.md", 2, 0)]
-        d.checkRuns = [("build", pr.checks == "pending" ? "pending" : "passing", nil), ("lint", "passing", nil)]
-        if pr.review == "approved" { d.reviews = [(store.github, "approved", ago(2))] }
-        return d
-    }
 }
 
 // MARK: - Helpers
@@ -324,7 +279,9 @@ func checksColor(_ c: String?) -> Color {
 }
 
 extension Date {
-    var shortAgo: String { formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)) }
+    var shortAgo: String {
+        abs(timeIntervalSinceNow) < 5 ? "just now" : formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
+    }
 }
 
 /// A PR row for the Repos tab and the full list: GitHub's number, author, branch, and what GitHub says about checks and review.
@@ -341,7 +298,6 @@ struct GhPRRow: View {
             }
             Spacer(minLength: 8)
             HStack(spacing: 8) {
-                if pr.oasisPR != nil { Tag(text: "Oasis", color: T.accent) }
                 if pr.draft { Tag(text: "Draft", color: T.ink2) }
                 if let c = pr.checks { StatusDot(color: checksColor(c)).accessibilityLabel("Checks \(c)") }
                 if pr.review == "approved" { Icon("check-circle", size: 18, color: T.success).accessibilityLabel("Approved") }
@@ -367,7 +323,7 @@ struct GhPRRow: View {
 struct RepoView: View {
     @Environment(AppStore.self) private var store
     let ws: Workspace
-    @State private var picked: String?
+    @Binding var picked: String?
 
     var body: some View {
         Page {
@@ -389,8 +345,6 @@ struct RepoView: View {
                         if i > 0 { Hairline() }
                         Button { withAnimation(.snappy) { picked = r } } label: { RepoSummaryRow(ws: ws, repo: r) }.buttonStyle(.plain)
                     }
-                    Hairline()
-                    Link(destination: URL(string: "https://github.com")!) { Row(icon: "open-new-window", title: "Open GitHub") { Chevron() } }.buttonStyle(.plain)
                 }
             }
         }
@@ -439,6 +393,11 @@ private struct RepoDetail: View {
     let ws: Workspace
     let repo: String
     @State private var allBranches = false
+    @State private var syncingGit: String?
+    @State private var branchChoice: RepoBranchInfo?
+    @State private var editingCheck = false
+    @State private var checkDraft = ""
+    @State private var showAllCheckOutput = false
 
     private var key: String { RepoHub.key(store.machine(of: ws.id), ws.id, repo) }
     private let branchPreview = 8
@@ -447,6 +406,8 @@ private struct RepoDetail: View {
         let o = store.repoOverview(ws.id, repo)
         VStack(alignment: .leading, spacing: 26) {
             header(o)
+            gitActions(o)
+            localTests()
             if let o {
                 if let err = o.githubError {
                     Card(padding: 16) { Text("GitHub did not answer on your Mac: \(err)").font(.sans(14)).foregroundStyle(T.ink2) }
@@ -463,7 +424,7 @@ private struct RepoDetail: View {
                 Card(padding: 16) {
                     if let err = store.repoHub.errors[key] {
                         Text(err).font(.sans(15)).foregroundStyle(T.ink2)
-                    } else if store.mode == .live && store.link(of: store.machine(of: ws.id)) != .live {
+                    } else if store.link(of: store.machine(of: ws.id)) != .live {
                         Text("Waiting for your Mac").font(.sans(15)).foregroundStyle(T.ink2)
                     } else {
                         HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Reading the repo on your Mac").font(.sans(15)).foregroundStyle(T.ink2) }
@@ -476,27 +437,204 @@ private struct RepoDetail: View {
             store.repoHub.watch(key) { store.loadRepoOverview(ws.id, repo, fresh: true) }
         }
         .onDisappear { store.repoHub.unwatch(key) }
+        .alert("Local test command for \(repo.repoName)", isPresented: $editingCheck) {
+            TextField("e.g. npm test or swift test", text: $checkDraft)
+            Button("Save") { store.setCheck(for: repo, in: ws.id, command: checkDraft) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Runs locally on \(store.machineName(for: ws.id)) inside this repo — saves GitHub Actions minutes.")
+        }
+        .confirmationDialog(branchChoice?.name ?? "",
+                            isPresented: Binding(get: { branchChoice != nil }, set: { if !$0 { branchChoice = nil } }),
+                            titleVisibility: .visible) {
+            if let b = branchChoice {
+                if !b.current {
+                    Button("Checkout \(b.name)") { checkout(b.name) }
+                }
+                if let n = b.pr {
+                    Button("Open PR #\(n)") { push(.ghPR(workspace: ws.id, repo: repo, number: n)) }
+                }
+            }
+        }
     }
 
     private func header(_ o: RepoOverviewInfo?) -> some View {
-        let running = store.tasks(in: ws.id).filter { ($0.repo ?? ws.allRepos[0]) == repo && $0.status.isLive }.count
-        let url = o?.url ?? URL(string: "https://github.com/\(repo)")!
         return Card {
             Row(icon: "github", title: ws.isMultiRepo ? repo.repoName : repo,
-                detail: o.flatMap { $0.defaultBehind > 0 ? "Checkout is \($0.defaultBehind) commit\($0.defaultBehind == 1 ? "" : "s") behind origin" : nil }) {
-                if let o { Text(repoStatusLine(o.status) + (running > 0 ? " · \(running) worker\(running == 1 ? "" : "s")" : "")).font(.mono(12)).foregroundStyle(T.ink2).lineLimit(1) }
+                detail: o.flatMap { $0.defaultBehind > 0 ? "\($0.defaultBehind) commit\($0.defaultBehind == 1 ? "" : "s") behind origin" : nil }) {
+                if let o { Text(repoStatusLine(o.status)).font(.mono(12)).foregroundStyle(T.ink2).lineLimit(1) }
             }
             Hairline()
             Button { push(.files(workspace: ws.id, path: ws.dir(of: repo))) } label: { Row(icon: "folder", title: "Browse files") { Chevron() } }.buttonStyle(.plain)
             Hairline()
-            Button { push(.commitGraph(workspace: ws.id, repo: repo)) } label: { Row(icon: "git-merge", title: "Commit graph", detail: "Every branch, as a tree") { Chevron() } }.buttonStyle(.plain)
-            Hairline()
-            Link(destination: url) { Row(icon: "open-new-window", title: "Open on GitHub") { Chevron() } }.buttonStyle(.plain)
+            Button { push(.commitGraph(workspace: ws.id, repo: repo)) } label: { Row(icon: "git-merge", title: "Commit graph", detail: "Branches & commit history") { Chevron() } }.buttonStyle(.plain)
+        }
+    }
+
+    @ViewBuilder private func gitActions(_ o: RepoOverviewInfo?) -> some View {
+        let busyFetch = syncingGit == "fetch"
+        let busyPull = syncingGit == "pull"
+        let behind = o?.status.behind ?? 0
+        let clean = o?.status.clean ?? true
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Button { runGit("fetch") } label: {
+                    HStack(spacing: 7) {
+                        if busyFetch { ProgressView().controlSize(.small) }
+                        else { Icon("refresh-double", size: 16, color: T.ink) }
+                        Text("Fetch").font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(T.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
+                }
+                .buttonStyle(.plain)
+                .disabled(syncingGit != nil)
+                .needsMac("Fetching remote")
+                .environment(\.machine, ws.machine)
+
+                Button { runGit("pull") } label: {
+                    HStack(spacing: 7) {
+                        if busyPull { ProgressView().controlSize(.small) }
+                        else { Icon("download", size: 16, color: behind > 0 ? T.accent : T.ink) }
+                        Text(behind > 0 ? "Pull ↓\(behind)" : "Pull")
+                            .font(.sans(15, .semibold))
+                            .foregroundStyle(behind > 0 ? T.accent : T.ink)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(behind > 0 ? T.accentSoft : T.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(behind > 0 ? T.accent.opacity(0.35) : T.hairline, lineWidth: 0.5))
+                }
+                .buttonStyle(.plain)
+                .disabled(syncingGit != nil || !clean)
+                .needsMac("Pulling latest commits")
+                .environment(\.machine, ws.machine)
+            }
+            if !clean {
+                Text("Commit or stash uncommitted changes on your Mac before pulling or switching branches.")
+                    .font(.sans(12)).foregroundStyle(T.ink3).padding(.horizontal, 4)
+            }
+        }
+    }
+
+    private func localTests() -> some View {
+        let cmd = ws.checks[repo]
+        let running = store.repoHub.runningChecks.contains(key)
+        let res = store.repoCheck(ws.id, repo)
+        return VStack(alignment: .leading, spacing: 26) {
+            SectionLabel(text: "Local checks", actionTitle: cmd == nil ? "Set" : "Edit") {
+                checkDraft = cmd ?? ""
+                editingCheck = true
+            }
+            Card {
+                if let cmd, !cmd.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        CodeBlock(text: cmd, copyable: true)
+                    }
+                    .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 10)
+                    Hairline(inset: 16)
+                    Button { runTests() } label: {
+                        Row(icon: "play", title: running ? "Running on \(store.machineName(for: ws.id))…" : "Run tests on \(store.machineName(for: ws.id))",
+                            detail: "Runs locally — saves GitHub minutes",
+                            iconColor: T.accent, titleColor: T.accent) {
+                            if running { ProgressView().controlSize(.small) } else { Chevron() }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(running)
+                    .needsMac("Running local tests")
+                    .environment(\.machine, ws.machine)
+                } else {
+                    Button {
+                        checkDraft = ""
+                        editingCheck = true
+                    } label: {
+                        Row(icon: "terminal", title: "Set local test command",
+                            detail: "Runs locally — saves GitHub minutes",
+                            iconColor: T.accent, titleColor: T.accent) { Chevron() }
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if let res {
+                    Hairline(inset: 16)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Tag(text: res.ok ? "Passed" : "Exit \(res.exitCode)", color: res.ok ? T.success : T.danger)
+                            Text(String(format: "%.1fs", Double(res.durationMs) / 1000)).font(.mono(12)).foregroundStyle(T.ink2)
+                            Spacer()
+                            if let at = res.ranAt {
+                                Text(at.shortAgo).font(.sans(12)).foregroundStyle(T.ink3)
+                            }
+                        }
+                        if !res.output.isEmpty {
+                            let lines = res.output.split(separator: "\n", omittingEmptySubsequences: false)
+                            let truncated = !showAllCheckOutput && lines.count > 12
+                            let shown = truncated ? lines.suffix(12).joined(separator: "\n") : res.output
+                            CodeBlock(text: shown, isError: !res.ok, copyable: true, copyText: res.output)
+                            if lines.count > 12 {
+                                Button(showAllCheckOutput ? "Show tail" : "Show all \(lines.count) lines") {
+                                    withAnimation(.snappy) { showAllCheckOutput.toggle() }
+                                }
+                                .font(.sans(13, .semibold)).foregroundStyle(T.accent)
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+        }
+    }
+
+    private func runGit(_ mode: String) {
+        guard syncingGit == nil else { return }
+        syncingGit = mode
+        Task {
+            defer { syncingGit = nil }
+            do {
+                if mode == "fetch" {
+                    try await store.fetchRepo(ws.id, repo)
+                    store.flash("Fetched \(repo.repoName)")
+                } else {
+                    try await store.pullRepo(ws.id, repo)
+                    store.flash("Pulled \(repo.repoName)")
+                }
+            } catch {
+                store.flash(error.localizedDescription, error: true)
+            }
+        }
+    }
+
+    private func checkout(_ branch: String) {
+        guard syncingGit == nil else { return }
+        syncingGit = "checkout"
+        Task {
+            defer { syncingGit = nil }
+            do {
+                try await store.checkoutBranch(ws.id, repo, branch: branch)
+                store.flash("Checked out \(branch)")
+            } catch {
+                store.flash(error.localizedDescription, error: true)
+            }
+        }
+    }
+
+    private func runTests() {
+        Task {
+            do {
+                try await store.runRepoCheck(ws.id, repo)
+                if let res = store.repoCheck(ws.id, repo) {
+                    store.flash(res.ok ? "Tests passed" : "Tests exited \(res.exitCode)", error: !res.ok)
+                }
+            } catch {
+                store.flash(error.localizedDescription, error: true)
+            }
         }
     }
 
     private func open(_ pr: GhPR) {
-        if let id = pr.oasisPR, store.pr(id) != nil { push(.pr(id)) } else { push(.ghPR(workspace: ws.id, repo: repo, number: pr.number)) }
+        push(.ghPR(workspace: ws.id, repo: repo, number: pr.number))
     }
 
     private func pulls(_ o: RepoOverviewInfo) -> some View {
@@ -541,9 +679,11 @@ private struct RepoDetail: View {
     }
 
     private func openBranch(_ b: RepoBranchInfo) {
-        if let id = b.oasisPR, store.pr(id) != nil { push(.pr(id)) }
-        else if let n = b.pr { push(.ghPR(workspace: ws.id, repo: repo, number: n)) }
-        else if let t = b.oasisTask, store.task(t) != nil { push(.task(t)) }
+        if !b.current {
+            branchChoice = b
+        } else if let n = b.pr {
+            push(.ghPR(workspace: ws.id, repo: repo, number: n))
+        }
     }
 
     private func commits(_ o: RepoOverviewInfo) -> some View {
@@ -592,7 +732,6 @@ private struct BranchRow: View {
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 4) {
                 if let n = branch.pr { Text("#\(n)").font(.mono(12, .medium)).foregroundStyle(T.accent) }
-                if branch.oasisTask != nil { Tag(text: "Oasis", color: T.accent) }
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
@@ -616,12 +755,19 @@ struct RepoPRsView: View {
     @Environment(\.push) private var push
     let workspace: String
     let repo: String
-    @State private var state: PRState = .open
+    @State private var state: PRState
+
+    init(workspace: String, repo: String, initialState: PRState = .open) {
+        self.workspace = workspace
+        self.repo = repo
+        _state = State(initialValue: initialState)
+    }
 
     private var key: String { RepoHub.key(store.machine(of: workspace), workspace, repo, state.wire) }
-    private var watchKey: String { RepoHub.key("prs", store.machine(of: workspace), workspace, repo) }
+    private var watchKey: String { RepoHub.key("prs", store.machine(of: workspace), workspace, repo, state.wire) }
 
     var body: some View {
+        let machine = store.machine(of: workspace)
         let page = store.repoPage(workspace, repo, state)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
@@ -643,31 +789,45 @@ struct RepoPRsView: View {
                     }
                 } else {
                     Card(padding: 16) {
-                        if let err = store.repoHub.errors[key] { Text(err).font(.sans(15)).foregroundStyle(T.ink2) }
-                        else { HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Reading from your Mac").font(.sans(15)).foregroundStyle(T.ink2) } }
+                        if let err = store.repoHub.errors[key] {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(err).font(.sans(15)).foregroundStyle(T.ink2)
+                                Button("Try again") { store.loadRepoPRs(workspace, repo, state: state, fresh: true) }
+                                    .buttonStyle(.oasis(.secondary, compact: true))
+                            }
+                        } else if store.link(of: machine) != .live {
+                            Text("Waiting for \(store.machineName(for: workspace))").font(.sans(15)).foregroundStyle(T.ink2)
+                        } else {
+                            HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Reading from \(store.machineName(for: workspace))").font(.sans(15)).foregroundStyle(T.ink2) }
+                        }
                     }
                 }
             }
             .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 32)
         }
         .background(T.canvas)
-        .refreshable { await store.refreshLive() }
         .task(id: state) {
             store.loadRepoPRs(workspace, repo, state: state)
             store.repoHub.watch(watchKey) { store.loadRepoPRs(workspace, repo, state: state, fresh: true) }
         }
+        .onChange(of: store.link(of: machine)) { _, now in
+            if now == .live, store.repoPage(workspace, repo, state)?.loaded != true {
+                store.loadRepoPRs(workspace, repo, state: state)
+            }
+        }
         .onDisappear { store.repoHub.unwatch(watchKey) }
-        .floatingHeader { BackButton() } center: { HeaderTitle(title: "Pull requests", subtitle: repo.repoName) } trailing: { HeaderSpacer() }
+        .floatingHeader { BackButton() } center: { HeaderTitle(title: "Pull requests", subtitle: repo.repoName) } trailing: {
+            RefreshButton { store.loadRepoPRs(workspace, repo, state: state, fresh: true) }
+        }
     }
 
     private func open(_ pr: GhPR) {
-        if let id = pr.oasisPR, store.pr(id) != nil { push(.pr(id)) } else { push(.ghPR(workspace: workspace, repo: repo, number: pr.number)) }
+        push(.ghPR(workspace: workspace, repo: repo, number: pr.number))
     }
 }
 
-// MARK: - A pull request nobody here opened
+// MARK: - Pull request detail
 
-/// Read-only: Merge and Close act on Oasis's own PR ids, so a PR from anyone else is reviewed on GitHub.
 struct GhPRDetailView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openURL) private var openURL
@@ -675,6 +835,12 @@ struct GhPRDetailView: View {
     let repo: String
     let number: Int
 
+    @State private var method: MergeMethod?
+    @State private var deleteBranch = true
+    @State private var busyAction: String?
+    @State private var confirmClose = false
+
+    private var activeMethod: MergeMethod { method ?? store.mergeMethod }
     private var key: String { RepoHub.key(store.machine(of: workspace), workspace, repo, String(number)) }
     private var url: URL { store.ghPRDetail(workspace, repo, number)?.pr.url ?? URL(string: "https://github.com/\(repo)/pull/\(number)")! }
 
@@ -682,11 +848,17 @@ struct GhPRDetailView: View {
         Group {
             if let d = store.ghPRDetail(workspace, repo, number) {
                 Page { content(d) }
+                    .confirmSheet("Close PR #\(number)?", isPresented: $confirmClose,
+                                  message: "Closes #\(number) on GitHub without merging into \(d.base).",
+                                  confirm: "Close pull request") {
+                        close(d)
+                    }
             } else {
                 EmptyState(icon: "git-pull-request", title: store.repoHub.errors[key] == nil ? "Reading PR #\(number)" : "Not available",
                            detail: store.repoHub.errors[key] ?? "Asking your Mac for it.")
             }
         }
+        .onAppear { deleteBranch = store.deleteBranch }
         .task(id: key) {
             store.loadGhPR(workspace, repo, number: number)
             store.repoHub.watch(key) { store.loadGhPR(workspace, repo, number: number, fresh: true) }
@@ -749,8 +921,72 @@ struct GhPRDetailView: View {
                 .padding(.horizontal, 16).padding(.vertical, 11)
             }
         }
+        if d.pr.state == .open {
+            SectionLabel(text: "Actions")
+            Card {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Merge method").font(.sans(13, .semibold)).foregroundStyle(T.ink2)
+                    Segmented(
+                        options: MergeMethod.allCases.map { ($0, $0 == .merge ? "Merge" : $0.rawValue) },
+                        selection: Binding(get: { activeMethod }, set: { method = $0 })
+                    )
+                }
+                .padding(16)
+                Hairline(inset: 16)
+                Row(icon: "git-branch", title: "Delete branch after merge", detail: d.pr.branch) {
+                    Toggle("", isOn: $deleteBranch).labelsHidden().tint(T.toggle)
+                }
+            }
+            VStack(spacing: 10) {
+                Button { merge(d) } label: {
+                    HStack(spacing: 8) {
+                        if busyAction == "merge" { ProgressView().controlSize(.small).tint(T.onAccent) }
+                        Text(activeMethod.action)
+                    }
+                }
+                .buttonStyle(.oasis(.primary))
+                .disabled(busyAction != nil)
+                .needsMac("Merging pull requests")
+                .environment(\.machine, store.machine(of: workspace))
+
+                Button("Close pull request") { confirmClose = true }
+                    .buttonStyle(.oasis(.destructive))
+                    .disabled(busyAction != nil)
+                    .needsMac("Closing pull requests")
+                    .environment(\.machine, store.machine(of: workspace))
+            }
+            .environment(\.fullWidthButtons, true)
+        }
         Card {
-            Link(destination: url) { Row(icon: "open-new-window", title: "Open on GitHub", detail: "Merge, close and review there") { Chevron() } }.buttonStyle(.plain)
+            Link(destination: url) { Row(icon: "open-new-window", title: "Open on GitHub", detail: "View conversation and review diff on GitHub") { Chevron() } }.buttonStyle(.plain)
+        }
+    }
+
+    private func merge(_ d: GhPRDetail) {
+        guard busyAction == nil else { return }
+        busyAction = "merge"
+        Task {
+            defer { busyAction = nil }
+            do {
+                try await store.mergeGitHubPR(workspace, repo, number: d.pr.number, method: activeMethod, deleteBranch: deleteBranch)
+                store.flash("Merged PR #\(d.pr.number)")
+            } catch {
+                store.flash(error.localizedDescription, error: true)
+            }
+        }
+    }
+
+    private func close(_ d: GhPRDetail) {
+        guard busyAction == nil else { return }
+        busyAction = "close"
+        Task {
+            defer { busyAction = nil }
+            do {
+                try await store.closeGitHubPR(workspace, repo, number: d.pr.number, deleteBranch: deleteBranch)
+                store.flash("Closed PR #\(d.pr.number)")
+            } catch {
+                store.flash(error.localizedDescription, error: true)
+            }
         }
     }
 }

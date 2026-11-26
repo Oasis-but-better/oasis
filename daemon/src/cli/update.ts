@@ -6,7 +6,6 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import { dirname, join } from "node:path";
 import type { CliContext } from "./context.ts";
 import type { RunResult } from "./runner.ts";
-import { installVault } from "./vaultSetup.ts";
 import { idleSlot, liveSlot, pointCurrent, readState, writeState } from "./slots.ts";
 import type { Slot } from "./slots.ts";
 
@@ -130,10 +129,6 @@ async function updateLocked(ctx: CliContext, opts: UpdateOptions): Promise<Updat
   if (!existsSync(main)) return fail(`build left no ${main}`);
   const ver = await step("main.js --version", await runner.run(ctx.nodePath, [main, "--version"], { cwd: daemonDir }));
   if (ver.code !== 0) return fail(`new build does not start: ${tail(ver)} (log ${log})`);
-
-  // ---- vault helper: rebuilt and signed from the new commit; a failure keeps the old helper and never blocks the update ----
-  const vault = await installVault(ctx, join(daemonDir, "vault"));
-  appendFileSync(log, `\n[vault] ${vault.message}\n`);
 
   // ---- swap ----
   const wasRunning = opts.isRunning();

@@ -17,20 +17,15 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-describe("removed provider (Gemini CLI)", () => {
-  it("a stored gemini setting, limit and task is ignored, not a crash", () => {
-    store.upsert("settings", "global", { worker_provider: "gemini", worker_models: { gemini: "x", kimi: "k" }, worker_homes: { gemini: "~/g" } });
+describe("removed provider (Gemini CLI) & workspace_root", () => {
+  it("filters inactive provider rows cleanly and includes workspace_root", () => {
+    store.upsert("settings", "global", { worker_homes: { gemini: "~/g", codex: "~/.codex" } });
     store.upsert("limits", "gemini", { provider: "gemini", windows: [], read_at: "2026-11-25T00:00:00Z" });
     store.upsert("limits", "kimi", { provider: "kimi", windows: [], read_at: "2026-11-25T00:00:00Z" });
     store.upsert("limits", "claude-code", { provider: "claude-code", windows: [], read_at: "2026-11-25T00:00:00Z" });
-    store.upsert("tasks", "t1", { id: "t1", provider: "gemini" });
-    store.upsert("tasks", "t2", { id: "t2", provider: "kimi" });
-    const s = buildSnapshot(store, { id: "m", name: "m", model: "m", version: "1" });
-    expect(s.settings.worker_provider).toBe("antigravity");
-    expect(s.settings.worker_models).toEqual({ kimi: "k" });
-    expect(s.settings.worker_homes).toEqual({});
-    // Only turned-on vendors' limits go out (a turned-off vendor's old row stays stored).
+    const s = buildSnapshot(store, { id: "m", name: "m", model: "m", version: "1", workspace_root: "/Users/h/Workspaces" });
+    expect(s.machine.workspace_root).toBe("/Users/h/Workspaces");
+    expect(s.settings.worker_homes).toEqual({ codex: "~/.codex" });
     expect(s.plan_limits.map((l) => l.provider)).toEqual(["claude-code"]);
-    expect(s.tasks.map((t) => t.id)).toEqual(["t2"]);
   });
 });

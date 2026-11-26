@@ -77,7 +77,6 @@ interface WorkerCli {
 
 export const WORKER_CLIS: readonly WorkerCli[] = [
   { id: "claude", label: "Claude Code", version: ["--version"], login: ["auth", "status"], loginHint: "Run: claude auth login", installHint: "Run: npm i -g @anthropic-ai/claude-code" },
-  // Codex is turned off for now (daemon/workers.md, "Turned-off vendors"); its check comes back with it.
   {
     id: "agy",
     label: "Antigravity",
@@ -85,7 +84,9 @@ export const WORKER_CLIS: readonly WorkerCli[] = [
     // `/usage` is a local command: no model call. It reports quota only when signed in.
     login: ["-p", "/usage", "--output-format", "json"],
     loginOk: agyUsageOk,
-    loginHint: "Run: agy, and sign in", installHint: "Install Antigravity from antigravity.google" },
+    loginHint: "Run: agy, and sign in", installHint: "Install Antigravity from antigravity.google",
+  },
+  { id: "codex", label: "Codex", version: ["--version"], login: ["login", "status"], loginHint: "Run: codex login", installHint: "Run: npm i -g @openai/codex" },
 ];
 
 export function agyUsageOk(stdout: string): boolean {

@@ -7,9 +7,7 @@ targets:
   Oasis:
     type: application
     platform: iOS
-    sources: [Sources, Shared]
-    dependencies:
-      - target: OasisWidgets
+    sources: [Sources]
     # Merged with the generated Info.plist. Plain ws:// reaches Macs by tailnet name: unqualified names and
     # Tailscale IPs (local networking) and *.ts.net (exception). WireGuard encrypts the tailnet.
     info:
@@ -17,6 +15,10 @@ targets:
       properties:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.oasis.app
+            CFBundleURLSchemes:
+              - oasis
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
           NSExceptionDomains:
@@ -30,11 +32,6 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Oasis
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: Oasis listens while you dictate a message.
-        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Oasis turns your dictation into text when your Mac is out of reach.
-        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Oasis shows your recent photos so you can attach them to a message.
-        INFOPLIST_KEY_NSCameraUsageDescription: Oasis takes a photo to attach to a message.
-        INFOPLIST_KEY_NSSupportsLiveActivities: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
@@ -45,44 +42,3 @@ targets:
         "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": YES
         "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        # Push is off by default: the entitlement needs a paid developer account's signing.
-        # Enable: OASIS_PUSH_ENTITLEMENTS=Push/Oasis.push.entitlements xcodegen generate (see README).
-        CODE_SIGN_ENTITLEMENTS: ${OASIS_PUSH_ENTITLEMENTS}
-
-  # The Live Activity for running worker tasks (Lock Screen and Dynamic Island). The app updates it locally from
-  # live sync; there is no push-token server. Theme.swift, the fonts and the icons are shared with the app.
-  OasisWidgets:
-    type: app-extension
-    platform: iOS
-    sources:
-      - Widget
-      - Shared
-      - Sources/Theme.swift
-      - Sources/Fonts
-      - Sources/Icons.xcassets
-    info:
-      path: Widget/Info.plist
-      properties:
-        CFBundleDisplayName: Oasis
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.widgetkit-extension
-        UIAppFonts:
-          - PlusJakartaSans-Regular.ttf
-          - PlusJakartaSans-Medium.ttf
-          - PlusJakartaSans-SemiBold.ttf
-          - PlusJakartaSans-Bold.ttf
-          - DMMono-Regular.ttf
-          - DMMono-Medium.ttf
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.oasis.app.widgets
-        PRODUCT_NAME: OasisWidgets
-        TARGETED_DEVICE_FAMILY: "1"
-        SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "0.1"
-        CURRENT_PROJECT_VERSION: "1"
-        CODE_SIGNING_ALLOWED: NO
-        "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": YES
-        "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"

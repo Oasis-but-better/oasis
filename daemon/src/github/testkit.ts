@@ -50,7 +50,7 @@ export interface FakeGh {
   calls: string[];
   remotes: Map<string, string>;
   /** PR number -> branch. Register before `pr merge`. */
-  prs: Map<number, { repo: string; branch: string }>;
+  prs: Map<number, { repo: string; branch: string; state?: "OPEN" | "MERGED" | "CLOSED" }>;
   methods: { squash: boolean; merge: boolean; rebase: boolean };
 }
 
@@ -102,7 +102,35 @@ export function fakeGh(base: string): FakeGh {
       const w = join(work, "w");
       sh(w, "merge", "--no-ff", "-m", `Merge ${pr.branch}`, `origin/${pr.branch}`);
       sh(w, "push", "origin", "main");
+      pr.state = "MERGED";
       return ok();
+    }
+    if (a === "pr" && b === "close") {
+      const pr = f.prs.get(Number(args[2]));
+      if (pr) pr.state = "CLOSED";
+      return ok();
+    }
+    if (a === "pr" && b === "view") {
+      const n = Number(args[2]);
+      const pr = f.prs.get(n);
+      if (!pr) throw new Error(`fake gh: unknown PR ${args[2]}`);
+      return ok(JSON.stringify({
+        number: n,
+        title: `t${n}`,
+        author: { login: "you" },
+        state: pr.state ?? "OPEN",
+        isDraft: false,
+        headRefName: pr.branch,
+        baseRefName: "main",
+        body: "",
+        createdAt: "2026-11-26T00:00:00Z",
+        updatedAt: "2026-11-26T00:00:00Z",
+        additions: 1,
+        deletions: 0,
+        files: [],
+        reviews: [],
+        statusCheckRollup: [],
+      }));
     }
     if (a === "pr" && b === "diff") {
       return ok(
@@ -140,7 +168,7 @@ let seq = 0;
 /** What the router does: prepare outside the transaction, apply inside `runCommand`. */
 export async function exec(h: Harness, handler: CommandHandler<never, never>, args: unknown, id = `cmd-${++seq}`): Promise<unknown> {
   const ctx = { store: h.store, clock: fixedClock(), bus: h.bus };
-  const hh = handler as unknown as CommandHandler<"chat.send", unknown>;
+  const hh = handler as unknown as CommandHandler<"workspace.create", unknown>;
   const prepared = hh.prepare ? await hh.prepare(args as never, ctx) : undefined;
   return h.store.runCommand(id, (tx) => hh.apply(tx, args as never, prepared, ctx)).result;
 }

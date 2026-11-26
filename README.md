@@ -1,19 +1,20 @@
 # Oasis
 
-A personal meta harness. A daemon on the Mac Mini drives agent CLIs (Claude Code, Codex, Antigravity) in git worktrees. The iPhone app is the only interface.
+A remote workspace and Mac manager. Each Mac runs the `oasis` daemon locally to clone GitHub repositories, manage local project folders, inspect git status and commit graphs, and verify developer tools and AI coding CLIs; the iPhone app connects directly over Tailscale.
 
 | Folder | Holds | Entry |
 |---|---|---|
-| `ios/` | SwiftUI app: live on a paired Mac, plus a demo mode on mock data | [ios/README.md](ios/README.md) |
-| `daemon/` | The backend that runs on each Mac. Not built yet | [daemon/README.md](daemon/README.md) |
-| `docs/` | The spec both sides follow: session events, connection, cache | [docs/README.md](docs/README.md) |
+| `ios/` | SwiftUI app for iPhone | [ios/README.md](ios/README.md) |
+| `daemon/` | Node.js TypeScript daemon & Ink TUI (`oasis`) | [daemon/README.md](daemon/README.md) |
+| `docs/` | Daemon–app WebSocket protocol and connection/cache contract | [docs/README.md](docs/README.md) |
 
-## How the pieces fit
+## Install & quick start
 
-1. You message a workspace's agent from the iPhone.
-2. The daemon runs the agent loop on a model API. The agent plans, asks you questions, and starts workers.
-3. Each worker is a vendor CLI in its own worktree. The daemon maps its output to one worker event schema.
-4. Every event goes to the session log on the Mac. The app streams the log over Tailscale and keeps a cached snapshot.
-5. You review PRs, answer asks and approvals, and merge from the iPhone.
+```sh
+curl -fsSL https://raw.githubusercontent.com/Oasis-but-better/oasis/main/install.sh | bash
+oasis
+```
 
-The old harness (`Oasis-but-better/oasis-deprecated` on GitHub; no longer cloned on this Mac) is reference only. Nothing here imports it.
+1. `oasis` runs interactive setup on the Mac, checks `git`, `gh`, `xcodebuild`, `tailscale`, AI CLIs (`claude-code`, `antigravity`), and `@agents` skills (`~/.agents/skills`), and displays a scannable QR code (`oasis://connect?host=<MagicDNS>`).
+2. Scan the QR code from iPhone Camera (or enter the Tailscale MagicDNS name in the Oasis app) to pair directly over your tailnet.
+3. New workspaces default to `~/Workspaces` (or keep `~/Oasis` if already configured on that Mac).

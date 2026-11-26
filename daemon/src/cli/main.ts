@@ -11,26 +11,23 @@ import type { CliContext, Io } from "./context.ts";
 import { daemonRunning, restartDaemon, runDaemon, startDaemon, statusLines, stopDaemon } from "./daemonctl.ts";
 import { autostartOff, autostartOn } from "./launchd.ts";
 import { runLogs } from "./logs.ts";
-import { runEnv, runProfile } from "./env.ts";
 import { isSetUp, runOnboarding } from "./onboarding.ts";
 import { pairCode, pairList, pairRevoke } from "./pair.ts";
 import { resolvePaths } from "./paths.ts";
 import { realRunner } from "./runner.ts";
 import { updateDaemon } from "./update.ts";
 
-export const HELP = `oasis: the Oasis daemon
+export const HELP = `oasis: the Oasis Mac & workspace manager
 
-  oasis                      terminal UI: setup on a new Mac, then chat, workspaces, tasks, settings, logs
+  oasis                      terminal UI: setup on a new Mac, then workspaces & settings
                              (without a terminal: set up or show status)
   oasis setup                run the setup again
   oasis start [--foreground] start the daemon (detached by default)
   oasis stop | restart | status
-  oasis logs [--session <id>] [--follow] [-n <lines>]   session log as JSONL
-  oasis pair [--list] [--revoke <id>]   pairing code, paired devices
+  oasis logs [--follow] [-n <lines>]   daemon log output
+  oasis pair [--list] [--revoke <id>]   pairing code, Tailscale QR link, paired devices
   oasis update [--ref <git-ref>] [--no-fetch]   build the new version into the idle slot, swap, restart
   oasis autostart on|off     launchd agent: start at login, restart after a crash
-  oasis env list|set|remove|approve <workspace> ...   workspace environment values and approvals
-  oasis run <profile> [--repo <repo>] [--stop] [--setup]   run an approved profile with its values
 `;
 
 interface Args {
@@ -38,7 +35,7 @@ interface Args {
   flags: Map<string, string | true>;
 }
 
-const VALUE_FLAGS = new Set(["--session", "--revoke", "--ref", "-n", "--repo", "--workspace"]);
+const VALUE_FLAGS = new Set(["--revoke", "--ref", "-n"]);
 
 export function parseArgs(argv: readonly string[]): Args {
   const positional: string[] = [];
@@ -100,9 +97,7 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
       return 0;
     case "logs": {
       const n = flagStr(args, "-n");
-      const session = flagStr(args, "--session");
       await runLogs(ctx, {
-        ...(session ? { session } : {}),
         follow: args.flags.has("--follow") || args.flags.has("-f"),
         ...(n !== undefined ? { tail: Number(n) } : {}),
       });
@@ -112,7 +107,7 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
       if (args.flags.has("--list")) return (pairList(ctx), 0);
       const revoke = flagStr(args, "--revoke");
       if (args.flags.has("--revoke")) return revoke ? report(pairRevoke(ctx, revoke)) : (io.say("usage: oasis pair --revoke <id>"), 1);
-      pairCode(ctx);
+      await pairCode(ctx);
       return 0;
     }
     case "update": {
@@ -133,18 +128,12 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
       if (sub === "off") return report(await autostartOff(ctx));
       io.say("usage: oasis autostart on|off");
       return 1;
-    case "env":
-      return runEnv(ctx, args.positional.slice(1), args);
-    case "run":
-      return runProfile(ctx, args.positional.slice(1), args);
     default:
       io.say(`unknown command: ${cmd}`);
       io.say(HELP);
       return 1;
   }
 }
-
-// ---- real terminal ----
 
 function terminalIo(): Io {
   let muted = false;
@@ -163,7 +152,7 @@ function terminalIo(): Io {
     ask,
     async askSecret(q) {
       const answer = new Promise<string>((res) => line().question(q, res));
-      muted = true; // the prompt is out; hide what is typed
+      muted = true;
       const value = await answer;
       muted = false;
       process.stdout.write("\n");
@@ -176,7 +165,6 @@ function terminalIo(): Io {
   };
 }
 
-/** `0.0.0+f7e5e3d`: the package version plus the commit the daemon was built from, so the app can tell builds apart. */
 function buildVersion(pkg: string): string {
   try {
     const dir = fileURLToPath(new URL("../..", import.meta.url));
@@ -210,26 +198,6 @@ export function realContext(): CliContext {
       return child.pid ?? 0;
     },
   };
-  ctx.link = async (taskToken) => {
-    const { DaemonClient } = await import("../tui/client.ts");
-    const { connectLocal, daemonUrl } = await import("../tui/localPair.ts");
-    // A task token, even a bad one, never falls back to the device token or local pairing.
-    if (taskToken !== undefined) {
-      if (!taskToken.trim()) throw new Error("OASIS_TASK_TOKEN is empty");
-      const port = Number(ctx.env.OASIS_PORT) || undefined;
-      const url = port ? `ws://127.0.0.1:${port}` : daemonUrl(ctx);
-      const c = new DaemonClient({ url, token: taskToken, appVersion: ctx.version, noSnapshot: true });
-      await c.connect();
-      return c;
-    }
-    return connectLocal(ctx);
-  };
-  ctx.readStdin = async () => {
-    const chunks: Buffer[] = [];
-    for await (const c of process.stdin) chunks.push(c as Buffer);
-    return Buffer.concat(chunks).toString("utf8");
-  };
-  // Ink and React load only when the terminal UI opens.
   if (interactive) ctx.tui = async (screen) => (await import("../tui/run.tsx")).runTui(ctx, screen);
   return ctx;
 }

@@ -1,24 +1,14 @@
-// What the screens need from outside: the pi-ai registry, key status, the daemon connection, fetch.
-// Tests pass fakes; `realServices` wires the real ones.
+// What the terminal screens need from outside: CliContext, daemon connection, and exit.
 
 import { createContext, useContext, useEffect, useState } from "react";
 import type { CliContext } from "../cli/context.ts";
 import { daemonRunning, startDaemon } from "../cli/daemonctl.ts";
-import { keychainCredentialStore, keychainKeySource, piAiCatalog } from "../daemon/index.ts";
-import type { KeySource } from "../daemon/index.ts";
 import type { DaemonClient } from "./client.ts";
 import { connectLocal } from "./localPair.ts";
-import type { Registry } from "./registry.ts";
 
 export interface Services {
   ctx: CliContext;
-  models: Registry;
-  /** Key status only: the UI never reads a key value. */
-  keys: Pick<KeySource, "has">;
-  fetch: typeof globalThis.fetch;
-  /** Starts the daemon when it is down, then connects (cached while the socket is open). */
   connect(): Promise<DaemonClient>;
-  /** Called when the user quits. */
   exit(): void;
 }
 
@@ -31,15 +21,9 @@ export function useServices(): Services {
 }
 
 export function realServices(ctx: CliContext, exit: () => void): Services {
-  const keys = keychainKeySource(ctx.runner);
-  const models = piAiCatalog(keychainCredentialStore(keys));
   let client: DaemonClient | undefined;
   return {
     ctx,
-    models,
-    // A key lives in the daemon's vault: the daemon's status says it is set. The Keychain still answers for one `oasis setup` just saved.
-    keys: { has: async (p) => Boolean(client?.state.settings.api_keys?.[p]?.set) || keys.has(p) },
-    fetch: globalThis.fetch,
     async connect() {
       if (client && !client.closed) return client;
       if (!daemonRunning(ctx)) {
@@ -52,7 +36,6 @@ export function realServices(ctx: CliContext, exit: () => void): Services {
   };
 }
 
-/** The daemon connection for a screen: `connecting`, then the client, or an error. Re-renders on every change. */
 export function useDaemon(): { client: DaemonClient | undefined; error: string | undefined; rev: number } {
   const svc = useServices();
   const [client, setClient] = useState<DaemonClient>();

@@ -10,7 +10,6 @@ import { consumePairCode } from "../server/pairing.ts";
 import { Store } from "../store/index.ts";
 import { agyUsageOk, blockingFailures, checkNode, runChecks } from "./checks.ts";
 import type { CliContext, Io } from "./context.ts";
-import { hasKey, setKey } from "./keychain.ts";
 import { autostartOff, autostartOn, plistContent } from "./launchd.ts";
 import { machineHost } from "./daemonctl.ts";
 import { runLogs } from "./logs.ts";
@@ -18,6 +17,7 @@ import { runCli } from "./main.ts";
 import { isSetUp, runOnboarding } from "./onboarding.ts";
 import { pairCode, pairList, pairRevoke } from "./pair.ts";
 import { LAUNCHD_LABEL, resolvePaths } from "./paths.ts";
+import { renderQrLines } from "./qr.ts";
 import type { RunOptions, RunResult, Runner } from "./runner.ts";
 import { liveSlot, readState } from "./slots.ts";
 import { updateDaemon } from "./update.ts";
@@ -55,20 +55,7 @@ const healthyMac: Handler = (cmd, args) => {
   return undefined;
 };
 
-/** healthyMac with a working Keychain: `security -i` stores, find-generic-password finds. */
-function keychainMac(): Handler {
-  const stored = new Set<string>();
-  return (cmd, args, opts) => {
-    if (cmd === "security" && args[0] === "-i") {
-      const m = /-a "([^"]+)"/.exec(opts.input ?? "");
-      if (m) stored.add(m[1]!);
-      return ok();
-    }
-    if (cmd === "security" && args[0] === "find-generic-password") return stored.has(args[args.indexOf("-a") + 1]!) ? ok() : bad("not found", 44);
-    return healthyMac(cmd, args, opts);
-  };
-}
-
+/** Healthy Mac with Tailscale running. */
 function scriptedIo(answers: { secrets?: string[]; confirms?: boolean[] } = {}): Io & { out: string[] } {
   const out: string[] = [];
   const secrets = [...(answers.secrets ?? [])];
@@ -146,7 +133,7 @@ describe("onboarding checks", () => {
     expect(by.gh?.status).toBe("warn");
     expect(by.tailscale?.status).toBe("warn");
     expect(by.claude?.status).toBe("warn");
-    expect(by.codex).toBeUndefined(); // turned off: setup does not check it
+    expect(by.codex?.status).toBe("ok");
     expect(by.docker?.status).toBe("missing");
     expect(by.docker?.required).toBe(false);
     expect(by.agy?.status).toBe("warn");
@@ -171,44 +158,21 @@ describe("onboarding checks", () => {
   });
 });
 
-// ---- keychain ----
+// ---- qr + onboarding ----
 
-describe("keychain", () => {
-  it("writes the key on stdin, never in arguments, and probes without -w", async () => {
-    const runner = fakeRunner(() => ok());
-    expect(await setKey(runner, "deepseek", 'sk-"secret"\\value')).toBe(true);
-    const call = runner.calls[0]!;
-    expect(call.args).toEqual(["-i"]);
-    expect(call.args.join(" ")).not.toContain("secret");
-    expect(call.input).toContain('-w "sk-\\"secret\\"\\\\value"');
-    await hasKey(runner, "deepseek");
-    const probe = runner.calls[1]!.args;
-    expect(probe).not.toContain("-w");
-    expect(probe).not.toContain("-g");
-  });
-
-  it("reports failure when security exits 0 but stored nothing", async () => {
-    const runner = fakeRunner(() => bad("not found", 44)); // `security -i` ok? no: every call fails the probe
-    const liar = fakeRunner((_c, args) => (args[0] === "-i" ? ok() : bad("not found", 44)));
-    expect(await setKey(liar, "deepseek", "v")).toBe(false);
-    expect(await setKey(runner, "deepseek", "v")).toBe(false);
-    const stderrLiar = fakeRunner((_c, args) => (args[0] === "-i" ? { code: 0, stdout: "", stderr: "SecKeychainItemCreate failed" } : ok()));
-    expect(await setKey(stderrLiar, "deepseek", "v")).toBe(false);
-    const honest = fakeRunner(() => ok());
-    expect(await setKey(honest, "deepseek", "v")).toBe(true);
-  });
-
-  it("refuses a multi-line value", async () => {
-    expect(await setKey(fakeRunner(() => ok()), "x", "a\nb")).toBe(false);
+describe("qr", () => {
+  it("renders a compact scannable Unicode QR block for oasis://connect URLs", () => {
+    const lines = renderQrLines("oasis://connect?host=mac-mini.tail1.ts.net");
+    expect(lines.length).toBeGreaterThan(10);
+    expect(new Set(lines.map((l) => l.length)).size).toBe(1);
+    expect(lines.join("")).toMatch(/[█▀▄ ]+/);
   });
 });
 
-// ---- onboarding ----
-
 describe("onboarding", () => {
-  it("runs end to end, never prints a key, writes folders, plist and setup marker", async () => {
-    const runner = fakeRunner(keychainMac());
-    const io = scriptedIo({ secrets: ["sk-test-SECRET-123", ""], confirms: [true] });
+  it("runs end to end, writes folders, plist, Tailscale QR link and setup marker", async () => {
+    const runner = fakeRunner(healthyMac);
+    const io = scriptedIo({ confirms: [true] });
     const ctx = makeCtx(runner, io);
     expect(isSetUp(ctx)).toBe(false);
     expect(await runOnboarding(ctx)).toBe(true);
@@ -216,19 +180,15 @@ describe("onboarding", () => {
     for (const d of [ctx.paths.root, ctx.paths.data, ctx.paths.logs, ctx.paths.workspaces]) expect(existsSync(d)).toBe(true);
     expect(existsSync(ctx.paths.plist)).toBe(true);
     const joined = io.out.join("\n");
-    expect(joined).not.toContain("SECRET");
-    expect(joined).toContain("This Mac on your tailnet: mac-mini.");
+    expect(joined).toContain("This Mac on your tailnet: mac-mini.tail1.ts.net");
+    expect(joined).toContain("oasis://connect?host=mac-mini.tail1.ts.net");
     expect(joined).not.toContain("Pairing code");
-    expect(joined).toContain("deepseek: saved to Keychain");
-    expect(joined).toContain("groq: skipped");
-    const keychainWrite = runner.calls.find((c) => c.cmd === "security" && c.args[0] === "-i");
-    expect(keychainWrite?.input).toContain("sk-test-SECRET-123");
     expect(runner.calls.some((c) => c.cmd === "launchctl" && c.args[0] === "bootstrap")).toBe(true);
   });
 
   it("asks to check again while Tailscale is not running", async () => {
     const off: Handler = (cmd, args, opts) => (cmd === "tailscale" ? ok(JSON.stringify({ BackendState: "NeedsLogin" })) : healthyMac(cmd, args, opts));
-    const io = scriptedIo({ secrets: ["", ""], confirms: [true, true, false] });
+    const io = scriptedIo({ confirms: [true, false] });
     const ctx = makeCtx(fakeRunner(off), io, { spawnDetached: () => 1 });
     expect(await runOnboarding(ctx)).toBe(true);
     const joined = io.out.join("\n");
@@ -244,8 +204,7 @@ describe("onboarding", () => {
   });
 
   it("bare `oasis` runs setup first, then shows status", async () => {
-    const io = scriptedIo({ secrets: ["", ""], confirms: [false, false] });
-    // Not set up: the declined autostart calls startDaemon, which would spawn; give it a spawn that records.
+    const io = scriptedIo({ confirms: [false, false] });
     const ctx = makeCtx(fakeRunner(healthyMac), io, { spawnDetached: () => 1 });
     expect(await runCli([], ctx)).toBe(0);
     expect(isSetUp(ctx)).toBe(true);
@@ -295,12 +254,14 @@ describe("launchd plist", () => {
 // ---- pair ----
 
 describe("pair", () => {
-  it("writes a code the server-side check accepts once, and lists and revokes devices", () => {
+  it("writes a code and prints Tailscale deep link when running, lists and revokes devices", async () => {
     const io = scriptedIo();
-    const ctx = makeCtx(fakeRunner(() => ok()), io);
-    const { code } = pairCode(ctx);
+    const ctx = makeCtx(fakeRunner(healthyMac), io);
+    const { code, connectUrl } = await pairCode(ctx);
     expect(code).toMatch(/^\d{6}$/);
+    expect(connectUrl).toBe("oasis://connect?host=mac-mini.tail1.ts.net");
     expect(io.out.join("\n")).toContain(code);
+    expect(io.out.join("\n")).toContain("oasis://connect?host=mac-mini.tail1.ts.net");
 
     const store = new Store({ dataDir: ctx.paths.data, clock: ctx.clock });
     expect(consumePairCode(store, code, ctx.clock)).toBe(true);
@@ -318,9 +279,9 @@ describe("pair", () => {
     expect(io.out.join("\n")).toContain("revoked");
   });
 
-  it("an expired code is refused", () => {
+  it("an expired code is refused", async () => {
     const ctx = makeCtx(fakeRunner(() => ok()));
-    const { code } = pairCode(ctx);
+    const { code } = await pairCode(ctx);
     const clock = fixedClock();
     clock.advance(6 * 60_000);
     const store = new Store({ dataDir: ctx.paths.data });
@@ -468,52 +429,28 @@ describe("update", () => {
 // ---- logs ----
 
 describe("logs", () => {
-  const msg = (text: string) => ({ type: "user_message" as const, source: "ios", text });
-
-  function seed(ctx: CliContext) {
-    const clock = fixedClock();
-    const store = new Store({ dataDir: ctx.paths.data, clock });
-    store.appendEvent("agent:a", msg("one"));
-    clock.advance(1000);
-    store.appendEvent("worker:7", { type: "assistant_text", text: "two" });
-    clock.advance(1000);
-    store.appendEvent("agent:a", msg("three"));
-    return store;
-  }
-
-  it("prints every session as JSONL in time order; --session filters; -n tails", async () => {
+  it("prints daemon.log lines and tails with -n; --follow prints new lines", async () => {
     const ctx = makeCtx(fakeRunner(() => ok()));
-    seed(ctx).close();
+    mkdirSync(ctx.paths.logs, { recursive: true });
+    const file = join(ctx.paths.logs, "daemon.log");
+    writeFileSync(file, "line-1\nline-2\nline-3\n");
     const lines: string[] = [];
     await runLogs(ctx, {}, (l) => lines.push(l));
-    const parsed = lines.map((l) => JSON.parse(l) as { session: string; seq: number });
-    expect(parsed.map((e) => `${e.session}#${e.seq}`)).toEqual(["agent:a#1", "worker:7#1", "agent:a#2"]);
-
-    const only: string[] = [];
-    await runLogs(ctx, { session: "agent:a" }, (l) => only.push(l));
-    expect(only).toHaveLength(2);
+    expect(lines).toEqual(["line-1", "line-2", "line-3"]);
 
     const tail: string[] = [];
     await runLogs(ctx, { tail: 1 }, (l) => tail.push(l));
-    expect(tail).toHaveLength(1);
-    expect(JSON.parse(tail[0]!)).toMatchObject({ session: "agent:a", seq: 2, text: "three" });
-  });
+    expect(tail).toEqual(["line-3"]);
 
-  it("--follow prints new events as they arrive", async () => {
-    const ctx0 = makeCtx(fakeRunner(() => ok()));
-    seed(ctx0).close();
-    const writer = new Store({ dataDir: ctx0.paths.data, clock: fixedClock("2026-11-21T09:00:00.000Z") });
     let polls = 0;
-    const ctx = makeCtx(fakeRunner(() => ok()), scriptedIo(), {
+    const followCtx = makeCtx(fakeRunner(() => ok()), scriptedIo(), {
       sleep: async () => {
-        if (++polls === 1) writer.appendEvent("agent:a", msg("four"));
+        if (++polls === 1) writeFileSync(file, "line-1\nline-2\nline-3\nline-4\n");
       },
     });
-    const lines: string[] = [];
-    await runLogs(ctx, { follow: true, shouldStop: () => polls >= 2 }, (l) => lines.push(l));
-    writer.close();
-    expect(lines).toHaveLength(4);
-    expect(JSON.parse(lines[3]!)).toMatchObject({ text: "four", seq: 3 });
+    const flines: string[] = [];
+    await runLogs(followCtx, { follow: true, shouldStop: () => polls >= 2 }, (l) => flines.push(l));
+    expect(flines).toEqual(["line-1", "line-2", "line-3", "line-4"]);
   });
 });
 

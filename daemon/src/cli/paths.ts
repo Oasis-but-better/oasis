@@ -1,9 +1,9 @@
 // All CLI paths, rooted at a configurable home so tests never touch the real `~`.
-//   OASIS_HOME       the Oasis root (default ~/.oasis). The Store's own default dir is OASIS_HOME itself,
-//                    but the CLI always passes `<root>/data`, so the database lives in `data/`.
-//   OASIS_USER_HOME  stands in for `~` (workspaces, LaunchAgents, ~/.local/bin).
-//                    When OASIS_HOME is set and this is not, it is `<OASIS_HOME>/home`, never the real `~`.
+//   OASIS_HOME       the Oasis root (default ~/.oasis)
+//   OASIS_USER_HOME  stands in for `~` (workspaces, LaunchAgents, ~/.local/bin)
+//   OASIS_WORKSPACES optional override for the Workspace Home folder
 
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -12,20 +12,25 @@ export const DEFAULT_PORT = 7878;
 
 export interface Paths {
   userHome: string;
-  /** `~/.oasis` */
   root: string;
-  /** Store data dir: oasis.db, blobs, attachments */
   data: string;
   logs: string;
-  /** `~/Oasis`: workspaces */
+  /** Default `~/Workspaces` on fresh installs; keeps `~/Oasis` if already set up there. */
   workspaces: string;
   pidFile: string;
   setupFile: string;
-  /** Two-slot install: slots/a, slots/b, current symlink, state.json, logs/ */
   app: { dir: string; lock: string; slots: string; current: string; state: string; logs: string };
   launchAgents: string;
   plist: string;
   binDir: string;
+}
+
+export function resolveWorkspacesDir(userHome: string, root: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (env.OASIS_WORKSPACES) return env.OASIS_WORKSPACES;
+  const modern = join(userHome, "Workspaces");
+  const legacy = join(userHome, "Oasis");
+  if (!existsSync(modern) && (existsSync(legacy) || existsSync(join(root, "data", "oasis.db")))) return legacy;
+  return modern;
 }
 
 export function resolvePaths(env: NodeJS.ProcessEnv = process.env): Paths {
@@ -38,7 +43,7 @@ export function resolvePaths(env: NodeJS.ProcessEnv = process.env): Paths {
     root,
     data: join(root, "data"),
     logs: join(root, "logs"),
-    workspaces: join(userHome, "Oasis"),
+    workspaces: resolveWorkspacesDir(userHome, root, env),
     pidFile: join(root, "daemon.pid"),
     setupFile: join(root, "setup.json"),
     app: {

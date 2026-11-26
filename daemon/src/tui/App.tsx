@@ -1,19 +1,16 @@
-// The terminal UI shell: Home and the screens. Esc goes back, `q` quits (not while typing).
+// Terminal UI shell: setup and Mac/workspace management (no agent flows).
 
 import { Box, Text, useInput } from "ink";
 import { useRef, useState } from "react";
 import { isSetUp } from "../cli/onboarding.ts";
 import { activeDevices, listDeviceRows } from "./admin.ts";
-import { Chat } from "./Chat.tsx";
-import type { DaemonClient } from "./client.ts";
 import { Settings } from "./Settings.tsx";
 import { Setup } from "./Setup.tsx";
-import { Logs, Tasks } from "./TasksLogs.tsx";
 import { Workspaces } from "./Workspaces.tsx";
 import { ServicesContext, useDaemon, useServices, type Services } from "./services.ts";
 import { Hint, Note, Pick, TypingContext } from "./ui.tsx";
 
-type Route = "home" | "setup" | "chat" | "workspaces" | "tasks" | "settings" | "logs";
+type Route = "home" | "setup" | "workspaces" | "settings";
 
 export function App({ services, initial }: { services: Services; initial?: Route }) {
   const typing = useRef(0);
@@ -32,13 +29,12 @@ export function App({ services, initial }: { services: Services; initial?: Route
 function Shell({ initial }: { initial: Route }) {
   const svc = useServices();
   const [route, setRoute] = useState<Route>(initial);
-  const [workspace, setWorkspace] = useState<string>();
   const home = () => setRoute("home");
   if (route === "setup") return <Setup onDone={home} onQuit={svc.exit} />;
-  return <Connected route={route} setRoute={setRoute} workspace={workspace} setWorkspace={setWorkspace} home={home} />;
+  return <Connected route={route} setRoute={setRoute} home={home} />;
 }
 
-function Connected(p: { route: Route; setRoute: (r: Route) => void; workspace: string | undefined; setWorkspace: (w: string | undefined) => void; home: () => void }) {
+function Connected(p: { route: Route; setRoute: (r: Route) => void; home: () => void }) {
   const svc = useServices();
   const { client, error } = useDaemon();
   const { route, home } = p;
@@ -54,28 +50,23 @@ function Connected(p: { route: Route; setRoute: (r: Route) => void; workspace: s
   if (!client) return <Text dimColor>oasis · connecting to the daemon…</Text>;
 
   switch (route) {
-    case "chat":
-      return p.workspace ? <Chat client={client} workspace={p.workspace} onBack={() => p.setWorkspace(undefined)} /> : <PickWorkspace client={client} onBack={home} onPick={p.setWorkspace} />;
     case "workspaces": return <Workspaces client={client} onBack={home} />;
-    case "tasks": return <Tasks client={client} onBack={home} />;
     case "settings": return <Settings client={client} onBack={home} />;
-    case "logs": return <Logs client={client} onBack={home} />;
     default: {
-      const s = client.state.settings;
       const devices = activeDevices(listDeviceRows(svc.ctx));
-      const items: { label: string; to: Route | "quit" }[] = [
-        { label: "Chat with the lead", to: "chat" },
+      const root = client.state.machine?.workspace_root ?? svc.ctx.paths.workspaces;
+      const items: { label: string; to: Route | "setup" | "quit" }[] = [
         { label: "Workspaces", to: "workspaces" },
-        { label: "Tasks", to: "tasks" },
-        { label: "Settings", to: "settings" },
-        { label: "Logs", to: "logs" },
+        { label: "Machine & CLI setup", to: "settings" },
+        { label: "Run setup wizard", to: "setup" },
         { label: "Quit", to: "quit" },
       ];
       return (
         <Box flexDirection="column">
           <Text bold>
-            oasis <Text dimColor>· daemon {client.closed ? "stopped" : "running"} · {devices} device{devices === 1 ? "" : "s"} · lead {s.agent_provider ?? "-"}{s.agent_model ? `/${s.agent_model}` : ""}</Text>
+            oasis <Text dimColor>· daemon {client.closed ? "stopped" : "running"} · {client.state.workspaces.length} workspaces · {devices} device{devices === 1 ? "" : "s"}</Text>
           </Text>
+          <Text dimColor>Workspace Home: {root}</Text>
           <Box marginTop={1}>
             <Pick items={items} render={(i, sel) => <Text bold={sel}>{i.label}</Text>} onSelect={(i) => (i.to === "quit" ? svc.exit() : p.setRoute(i.to))} />
           </Box>
@@ -84,14 +75,4 @@ function Connected(p: { route: Route; setRoute: (r: Route) => void; workspace: s
       );
     }
   }
-}
-
-function PickWorkspace({ client, onBack, onPick }: { client: DaemonClient; onBack: () => void; onPick: (id: string) => void }) {
-  const list = client.state.workspaces.filter((w) => !w.archived);
-  return (
-    <Box flexDirection="column">
-      <Text bold>Chat with the lead: which workspace?</Text>
-      <Pick items={list} empty="No workspace yet. Create one under Workspaces." render={(w, sel) => <Text bold={sel}>{w.name}</Text>} onSelect={(w) => onPick(w.id)} onCancel={onBack} />
-    </Box>
-  );
 }

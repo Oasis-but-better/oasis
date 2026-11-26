@@ -1,6 +1,6 @@
 // GitHub through the `gh` CLI, as the user. The runner is injected: tests pass a fake.
 
-import type { FileChange, GhPrDetail, GhPrRow, MergeMethod } from "../contract/index.ts";
+import type { FileChange, GhPrDetail, GhPrRow, GithubRepo, MergeMethod } from "../contract/index.ts";
 import type { Runner } from "./exec.ts";
 import { git } from "./git.ts";
 
@@ -128,6 +128,64 @@ export class GitHub {
   /** Private unless told otherwise. Clones into `cwd/<name>`. */
   async createRepo(repo: string, cwd: string, opts: { private?: boolean } = {}): Promise<void> {
     await this.gh(["repo", "create", repo, opts.private === false ? "--public" : "--private", "--clone"], { cwd });
+  }
+
+  /** Create a GitHub repo from an existing local folder, attach `origin`, and push. */
+  async createRepoFromSource(repo: string, cwd: string, opts: { private?: boolean } = {}): Promise<void> {
+    await this.gh(["repo", "create", repo, opts.private === false ? "--public" : "--private", "--source", ".", "--remote", "origin", "--push"], { cwd });
+  }
+
+  /** All public & private repos the signed-in user owns, collaborates on, or belongs to via orgs. */
+  async listUserRepos(login?: string): Promise<GithubRepo[]> {
+    const jq = '.[] | {id: .full_name, name, owner: .owner.login, private, description: (.description // ""), default_branch: (.default_branch // "main"), updated_at, owner_type: .owner.type}';
+    const { stdout } = await this.gh([
+      "api", "--paginate", "user/repos?affiliation=owner,collaborator,organization_member&sort=updated&per_page=100", "--jq", jq,
+    ]);
+    type Raw = {
+      id: string;
+      name: string;
+      owner: string;
+      private: boolean;
+      description?: string;
+      default_branch?: string;
+      updated_at: string;
+      owner_type?: string;
+    };
+    const raw: Raw[] = [];
+    const trimmed = stdout.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith("[")) {
+      const parsed = JSON.parse(trimmed) as Raw[];
+      raw.push(...parsed);
+    } else {
+      for (const line of trimmed.split("\n")) {
+        const s = line.trim();
+        if (!s) continue;
+        raw.push(JSON.parse(s) as Raw);
+      }
+    }
+    const seen = new Set<string>();
+    const out: GithubRepo[] = [];
+    for (const r of raw) {
+      if (!r.id || seen.has(r.id)) continue;
+      seen.add(r.id);
+      const owner = r.owner || r.id.split("/")[0] || "";
+      const role: GithubRepo["role"] =
+        r.owner_type === "Organization" ? "org"
+          : login && owner.toLowerCase() === login.toLowerCase() ? "owner"
+            : "collaborator";
+      out.push({
+        id: r.id,
+        name: r.name || r.id.split("/")[1] || r.id,
+        owner,
+        private: Boolean(r.private),
+        ...(r.description ? { description: r.description } : {}),
+        default_branch: r.default_branch || "main",
+        updated_at: r.updated_at || "",
+        role,
+      });
+    }
+    return out;
   }
 
   /** GitHub has no single default: the first merge method the repo allows, squash first. */

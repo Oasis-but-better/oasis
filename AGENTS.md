@@ -1,20 +1,18 @@
 # AGENTS.md
 
-Oasis: a daemon on each Mac drives agent CLIs; the iPhone app is the only interface. Read [README.md](README.md) first, then the folder you work in.
+Oasis: a daemon on each Mac manages local workspaces and git repositories; the iPhone app is the remote interface. Read [README.md](README.md) first, then the folder you work in.
 
 ## Layout
 
-- `ios/` — SwiftUI app: live on the paired Mac, with a demo mode on mock data. [ios/README.md](ios/README.md)
-- `daemon/` — Mac backend. [daemon/README.md](daemon/README.md)
+- `ios/` — SwiftUI app communicating live over Tailscale or localhost. [ios/README.md](ios/README.md)
+- `daemon/` — Mac backend and TUI (`oasis`). [daemon/README.md](daemon/README.md)
 - `docs/` — the daemon–app contract. [docs/README.md](docs/README.md)
 
 ## Rules
 
 - Do not commit, push or branch unless the user asks.
 - `docs/` is the contract. A change to an event, command or link behavior updates the doc in the same change.
-- Anything a model sees must be reconstructable from the session log.
-- Mock and seed values must be possible in real use.
-- Never commit credentials. Provider keys stay on the Mac.
+- Never commit credentials. GitHub auth, CLI logins, and pairing tokens stay on the Mac.
 - The old harness lives only on GitHub (`Oasis-but-better/oasis-deprecated`): read it there for reference, never import from it.
 
 ## Skills

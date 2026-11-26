@@ -92,7 +92,7 @@ struct ReadinessSection: View {
     }
 
     var body: some View {
-        SectionLabel(text: store.agentsOn ? "Readiness" : "Setup")
+        SectionLabel(text: "Setup")
         Card {
             if store.readiness.isEmpty {
                 Row(icon: nil, title: "Not read yet", detail: "The Mac checks itself when it starts")
@@ -117,12 +117,12 @@ struct ReadinessSection: View {
     }
 }
 
-/// The daemon's `ws://` address on this Mac's page.
+/// The daemon's `ws://` address on the selected Mac's page.
 struct DaemonAddressRow: View {
     @Environment(AppStore.self) private var store
 
     private var address: String {
-        guard let host = store.machines.first?.address, !host.isEmpty else { return "—" }
+        guard let host = store.selectedMachine?.address, !host.isEmpty else { return "—" }
         return PairedMachine.url(for: host)?.absoluteString ?? host
     }
 

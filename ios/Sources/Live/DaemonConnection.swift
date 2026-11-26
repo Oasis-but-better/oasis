@@ -144,7 +144,7 @@ final class DaemonConnection {
             }
         }
         defer { ping.cancel(); task.cancel(with: .goingAway, reason: nil); if socket === task { socket = nil } }
-        let hello = ClientFrame.hello(token: token, version: version, cursors: cursors())
+        let hello = ClientFrame.hello(token: token, version: version)
         guard let data = hello.data, let text = String(data: data, encoding: .utf8) else { return false }
         do {
             try await task.send(.string(text))
@@ -168,12 +168,12 @@ final class DaemonConnection {
 
     // MARK: Joining
 
-    /// Opens a socket, sends `hello` without a token and waits for the snapshot. Returns the snapshot frame.
-    static func probe(url: URL, name: String, version: String) async throws -> JSON {
+    /// Opens a socket, sends `hello` (with optional token) and waits for the snapshot. Returns the snapshot frame.
+    static func probe(url: URL, name: String, token: String? = nil, version: String) async throws -> JSON {
         let task = URLSession.shared.webSocketTask(with: url)
         task.resume()
         defer { task.cancel(with: .normalClosure, reason: nil) }
-        guard let data = ClientFrame.hello(token: nil, version: version, cursors: [:]).data, let text = String(data: data, encoding: .utf8) else { throw ConnectError.badHost }
+        guard let data = ClientFrame.hello(token: token, version: version).data, let text = String(data: data, encoding: .utf8) else { throw ConnectError.badHost }
         return try await withThrowingTaskGroup(of: JSON.self) { group in
             group.addTask {
                 do { try await task.send(.string(text)) } catch { throw ConnectError.unreachable(name) }

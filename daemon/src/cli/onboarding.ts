@@ -1,16 +1,12 @@
 // `oasis setup`: short terminal onboarding on a Mac that is not set up yet.
-// Checks tools, stores provider keys in the Keychain, makes the folders, explains the Tailscale link to the iPhone, offers autostart.
-// Keys are read without echo, written through `security -i`, and never printed.
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import type { CheckResult } from "./checks.ts";
 import { blockingFailures, runChecks } from "./checks.ts";
 import type { CliContext } from "./context.ts";
 import { daemonRunning, startDaemon, stopDaemon } from "./daemonctl.ts";
-import { hasKey, PROVIDER_KEYS, setKey } from "./keychain.ts";
 import { autostartOn } from "./launchd.ts";
 import { tailnetStep } from "./tailnetStep.ts";
-import { installVault, vaultDirOf } from "./vaultSetup.ts";
 import { missingSkills, SKILLS_SETUP_HINT } from "../skills/skills.ts";
 import { powerWarnings } from "../daemon/readiness.ts";
 
@@ -19,7 +15,7 @@ export const BANNER = String.raw`
   / _ \ /_\ / __|_ _/ __|
  | (_) / _ \\__ \| |\__ \
   \___/_/ \_\___/___|___/
-  Oasis daemon setup
+  Oasis setup
 `;
 
 const MARK: Record<CheckResult["status"], string> = { ok: "[ ok ]", missing: "[miss]", warn: "[warn]", unknown: "[ ?? ]" };
@@ -39,7 +35,7 @@ export async function runOnboarding(ctx: CliContext): Promise<boolean> {
   const { io, paths, runner } = ctx;
   io.say(BANNER);
 
-  io.say("1/5  Checking this Mac");
+  io.say("1/4  Checking this Mac");
   const results = await runChecks(runner);
   for (const r of results) for (const l of formatCheck(r)) io.say(l);
   const blockers = blockingFailures(results);
@@ -50,31 +46,14 @@ export async function runOnboarding(ctx: CliContext): Promise<boolean> {
   }
 
   io.say();
-  io.say("2/5  Folders");
+  io.say("2/4  Workspace Home & skills");
   for (const dir of [paths.root, paths.data, paths.logs, paths.workspaces]) mkdirSync(dir, { recursive: true });
   io.say(`     ${paths.root}  (data, database, logs)`);
-  io.say(`     ${paths.workspaces}  (workspaces)`);
-  const vault = await installVault(ctx, vaultDirOf(ctx.entry));
-  io.say(`     vault: ${vault.message}`);
-  io.say(`     skills: ${missingSkills().length === 0 ? "ready in ~/.agents/skills" : `missing in ~/.agents/skills. ${SKILLS_SETUP_HINT}`}`);
+  io.say(`     ${paths.workspaces}  (Workspace Home)`);
+  io.say(`     agent-kit: ${missingSkills().length === 0 ? "ready in ~/.agents/skills" : `not installed. ${SKILLS_SETUP_HINT}`}`);
 
   io.say();
-  io.say("3/5  Provider keys (macOS Keychain; input is hidden)");
-  for (const key of PROVIDER_KEYS) {
-    if (await hasKey(runner, key.account)) {
-      io.say(`     ${key.account}: stored`);
-      continue;
-    }
-    const value = (await io.askSecret(`     ${key.label} (Enter to skip): `)).trim();
-    if (value === "") {
-      io.say(`     ${key.account}: skipped`);
-    } else {
-      io.say(`     ${key.account}: ${(await setKey(runner, key.account, value)) ? "saved to Keychain" : "could not save to Keychain"}`);
-    }
-  }
-
-  io.say();
-  io.say("4/5  Autostart");
+  io.say("3/4  Autostart");
   if (await io.confirm("     Start Oasis at login and restart it after a crash?", true)) {
     if (daemonRunning(ctx)) await stopDaemon(ctx);
     const r = await autostartOn(ctx);
@@ -85,10 +64,14 @@ export async function runOnboarding(ctx: CliContext): Promise<boolean> {
   }
 
   io.say();
-  io.say("5/5  Tailscale (the link to the iPhone)");
+  io.say("4/4  Tailscale (connect from iPhone)");
   for (;;) {
     const t = await tailnetStep(runner);
     for (const l of t.lines) io.say(`     ${l}`);
+    if (t.qr) {
+      io.say();
+      for (const line of t.qr) io.say(`     ${line}`);
+    }
     if (t.ok) break;
     if (!(await io.confirm("     Check again?", true))) {
       io.say("     Later: run oasis setup again.");
@@ -96,7 +79,6 @@ export async function runOnboarding(ctx: CliContext): Promise<boolean> {
     }
   }
 
-  // A Mac that runs 24/7 must not sleep or stay down after a power cut. Hints only: these need sudo.
   const power = await powerWarnings(runner);
   if (power.length > 0) {
     io.say();
@@ -106,6 +88,6 @@ export async function runOnboarding(ctx: CliContext): Promise<boolean> {
 
   writeFileSync(paths.setupFile, JSON.stringify({ completedAt: ctx.clock.now().toISOString(), version: ctx.version }, null, 2) + "\n");
   io.say();
-  io.say("Done. Run `oasis status` any time.");
+  io.say("Done. Run `oasis status` or `oasis pair` any time.");
   return true;
 }

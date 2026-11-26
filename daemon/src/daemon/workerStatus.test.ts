@@ -33,8 +33,8 @@ describe("probeWorkerClis", () => {
     const ran: string[] = [];
     const run: Runner = { run: async (cmd, args) => (ran.push(cmd), { code: 127, stdout: "", stderr: "", notFound: true }) };
     const s = await probeWorkerClis(run, now, undefined, {}, ACTIVE_PROVIDERS);
-    expect(s.map((c) => c.provider)).toEqual(["claude-code", "antigravity"]);
-    expect(new Set(ran)).toEqual(new Set(["claude", "agy"]));
+    expect(s.map((c) => c.provider)).toEqual(["claude-code", "codex", "antigravity"]);
+    expect(new Set(ran)).toEqual(new Set(["claude", "codex", "agy"]));
   });
 
   it("marks a signed-out CLI with what to do", async () => {

@@ -15,7 +15,7 @@ function runnerFor(pmset: string | undefined, tailscale: string | undefined): Ru
   };
 }
 const deps = (over: Partial<ReadinessDeps> & { runner: Runner }): ReadinessDeps => ({
-  awakeHeld: () => false, leadCredential: async () => ({ provider: "deepseek", present: true }), autostart: () => true, ...over,
+  awakeHeld: () => false, autostart: () => true, ...over,
 });
 const byId = (cs: Awaited<ReturnType<typeof runReadiness>>) => Object.fromEntries(cs.map((c) => [c.id, c]));
 
@@ -28,14 +28,14 @@ describe("readiness", () => {
 
   it("all ok on a well set up Mac", async () => {
     const c = byId(await runReadiness(deps({ runner: runnerFor(PMSET(0, 1), TS_UP) })));
-    expect(Object.values(c).map((x) => x.status)).toEqual(["ok", "ok", "ok", "ok", "ok"]);
+    expect(Object.values(c).map((x) => x.status)).toEqual(["ok", "ok", "ok", "ok"]);
     expect(c.tailscale!.detail).toContain("mac-mini");
   });
 
-  it("skills: ok when ~/.agents/skills has the playbooks, fail with the agent-kit hint when not", async () => {
+  it("skills: ok when ~/.agents/skills is ready, warn with agent-kit hint when not", async () => {
     const r = runnerFor(PMSET(0, 1), TS_UP);
     expect(byId(await runReadiness(deps({ runner: r, skillsReady: () => true }))).skills).toMatchObject({ status: "ok" });
-    expect(byId(await runReadiness(deps({ runner: r, skillsReady: () => false }))).skills).toMatchObject({ status: "fail", hint: expect.stringContaining("agent-kit") });
+    expect(byId(await runReadiness(deps({ runner: r, skillsReady: () => false }))).skills).toMatchObject({ status: "warn", hint: expect.stringContaining("agent-kit") });
   });
 
   it("sleep warns with the hint unless held; held makes it ok", async () => {
@@ -52,11 +52,10 @@ describe("readiness", () => {
     expect(c.autorestart).toMatchObject({ status: "warn", hint: "sudo pmset -a autorestart 1" });
   });
 
-  it("fails on missing Tailscale and missing credential, warns without autostart; never prints a secret", async () => {
-    const cs = await runReadiness(deps({ runner: runnerFor(PMSET(0, 1), undefined), leadCredential: async () => ({ provider: "deepseek", present: false }), autostart: () => false }));
+  it("fails on missing Tailscale, warns without autostart", async () => {
+    const cs = await runReadiness(deps({ runner: runnerFor(PMSET(0, 1), undefined), autostart: () => false }));
     const c = byId(cs);
     expect(c.tailscale!.status).toBe("fail");
-    expect(c.keychain).toMatchObject({ status: "fail", detail: "No deepseek API key" });
     expect(c.autostart).toMatchObject({ status: "warn", hint: "Run: oasis autostart on" });
   });
 
@@ -70,12 +69,6 @@ describe("readiness", () => {
     expect(await powerWarnings(runnerFor(PMSET(0, 1), undefined))).toEqual([]);
     const w = await powerWarnings(runnerFor(PMSET(1, 0), undefined));
     expect(w.map((x) => x.hint)).toEqual(["sudo pmset -a sleep 0, or set Keep awake to Always", "sudo pmset -a autorestart 1"]);
-  });
-  it("a vendor lead is ready when its CLI is signed in, and names the CLI when not", async () => {
-    const up = byId(await runReadiness(deps({ runner: runnerFor(PMSET(0, 1), TS_UP), leadCredential: async () => ({ provider: "antigravity", vendor: "Antigravity", present: true }) })));
-    expect(up.keychain).toMatchObject({ status: "ok", detail: "Antigravity signed in on this Mac" });
-    const down = byId(await runReadiness(deps({ runner: runnerFor(PMSET(0, 1), TS_UP), leadCredential: async () => ({ provider: "antigravity", vendor: "Antigravity", present: false }) })));
-    expect(down.keychain).toMatchObject({ status: "fail", hint: "Sign in to Antigravity on the Mac" });
   });
 
   it("a laptop without an autorestart key passes", async () => {
@@ -99,11 +92,6 @@ describe("setupChecks", () => {
     expect(c.github).toMatchObject({ status: "fail", hint: "Run: gh auth login" });
     expect(c.xcode).toMatchObject({ status: "warn", detail: "Xcode 26.1, no iOS simulator" });
     expect(c["claude-code"]).toMatchObject({ status: "ok", detail: "Signed in as me@example.com · Max 20x" });
-    expect(c.antigravity).toMatchObject({ status: "warn", hint: "Install Antigravity from antigravity.google" });
-  });
-
-  it("agents off: no lead credential check", async () => {
-    const ids = (await runReadiness(deps({ runner: runnerFor(PMSET(0, 1), TS_UP), noLead: true }))).map((x) => x.id);
-    expect(ids).not.toContain("keychain");
+    expect(c.antigravity).toMatchObject({ status: "warn", detail: "Not installed" });
   });
 });

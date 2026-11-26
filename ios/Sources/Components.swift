@@ -78,6 +78,34 @@ struct CircleButton: View {
     }
 }
 
+/// Top-right glass refresh circle used by sheets and nested panes instead of swipe-down refresh.
+struct RefreshButton: View {
+    var label = "Refresh"
+    var action: () async -> Void
+    @State private var busy = false
+
+    var body: some View {
+        Button {
+            guard !busy else { return }
+            busy = true
+            Task { @MainActor in
+                await action()
+                busy = false
+            }
+        } label: {
+            if busy {
+                ProgressView().controlSize(.small).frame(width: 32, height: 32)
+            } else {
+                CircleFace(icon: "refresh-double")
+            }
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .disabled(busy)
+        .accessibilityLabel(label)
+    }
+}
+
 struct CircleFace: View {
     let icon: String
     /// Iconoir glyphs fill different shares of their 24 pt canvas; these sizes give each the same optical weight.
@@ -297,13 +325,14 @@ private struct InteractivePopEnabler: UIViewControllerRepresentable {
 
 // MARK: - Layout pieces
 
-/// The scrolling page every screen sits on.
+/// The scrolling page every screen sits on. Only opt-in root pages attach `.refreshable` so nested sheets swipe down cleanly.
 struct Page<Content: View>: View {
-    @Environment(AppStore.self) private var store
     var spacing: CGFloat = 26
+    var onRefresh: (() async -> Void)? = nil
     @ViewBuilder var content: Content
+
     var body: some View {
-        ScrollView {
+        let scroll = ScrollView {
             VStack(alignment: .leading, spacing: spacing) { content }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -311,7 +340,12 @@ struct Page<Content: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(T.canvas)
-        .refreshable { await store.refreshLive() }
+
+        if let onRefresh {
+            scroll.refreshable { await onRefresh() }
+        } else {
+            scroll
+        }
     }
 }
 
@@ -356,6 +390,7 @@ struct Row<Trailing: View>: View {
     let icon: String?
     let title: String
     var detail: String? = nil
+    var detailLines: Int? = 1
     var iconColor: Color = T.ink2
     var titleColor: Color = T.ink
     @ViewBuilder var trailing: Trailing
@@ -364,8 +399,14 @@ struct Row<Trailing: View>: View {
         HStack(spacing: 14) {
             if let icon { Icon(icon, size: 20, color: iconColor).frame(width: 22) }
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.sans(16, relativeTo: .body)).foregroundStyle(titleColor)
-                if let detail { Text(detail).font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2) }
+                Text(title).font(.sans(16, relativeTo: .body)).foregroundStyle(titleColor).lineLimit(1)
+                if let detail {
+                    Text(detail)
+                        .font(.sans(13, relativeTo: .footnote))
+                        .foregroundStyle(T.ink2)
+                        .lineLimit(detailLines)
+                        .truncationMode(.middle)
+                }
             }
             Spacer(minLength: 8)
             trailing
@@ -377,8 +418,8 @@ struct Row<Trailing: View>: View {
 }
 
 extension Row where Trailing == EmptyView {
-    init(icon: String?, title: String, detail: String? = nil, iconColor: Color = T.ink2, titleColor: Color = T.ink) {
-        self.init(icon: icon, title: title, detail: detail, iconColor: iconColor, titleColor: titleColor) { EmptyView() }
+    init(icon: String?, title: String, detail: String? = nil, detailLines: Int? = 1, iconColor: Color = T.ink2, titleColor: Color = T.ink) {
+        self.init(icon: icon, title: title, detail: detail, detailLines: detailLines, iconColor: iconColor, titleColor: titleColor) { EmptyView() }
     }
 }
 
@@ -593,7 +634,7 @@ struct DangerRow: View {
     }
 }
 
-/// One option in a `ChoiceSheet`: a title, a line under it, and an optional tag such as "Add an API key".
+/// One option in a `ChoiceSheet`: a title, a detail line, and an optional tag.
 struct Choice: Identifiable {
     let id: String
     let title: String
@@ -660,51 +701,6 @@ struct ChoiceSheet: View {
     }
 }
 
-/// Picks the CLI the workers run on. Workers have no model choice of their own: the CLI picks it.
-struct ProviderPicker: View {
-    @Environment(AppStore.self) private var store
-    @Binding var selection: Provider
-    @State private var open = false
-    var body: some View {
-        Button { open = true } label: { ValueChevron(value: selection.title) }
-            .buttonStyle(.plain)
-            .sheet(isPresented: $open) {
-                ChoiceSheet(title: "Select worker", sections: [(nil, store.listedProviders.map { p in
-                    let ready = store.isConnected(p)
-                    let detail = [store.planLabel(p) ?? p.vendor, store.versionLabel(p)].compactMap { $0 }.joined(separator: " · ")
-                    return Choice(id: p.rawValue, title: p.title, detail: detail,
-                                  tag: ready ? nil : store.workerTag(p), disabled: !ready)
-                })], selected: selection.rawValue) { id in
-                    if let p = Provider(rawValue: id) { selection = p }
-                }
-            }
-    }
-}
-
-/// Picks the model a worker CLI runs on. The top row (nil) is what applies when nothing is chosen here:
-/// `inherited` names the model it falls back to and who set it ("Mac default"); with none it is "CLI default", no model flag.
-struct WorkerModelPicker: View {
-    @Environment(AppStore.self) private var store
-    let provider: Provider
-    @Binding var selection: String?
-    var inherited: (label: String, id: String?)? = nil
-    @State private var open = false
-    var body: some View {
-        let _ = store.workerClis // redraws when the Mac's list arrives
-        let inheritedId = inherited?.id.flatMap { $0.isEmpty ? nil : $0 }
-        Button { open = true } label: { ValueChevron(value: store.workerModelName(provider, selection ?? inheritedId)) }
-            .buttonStyle(.plain)
-            .sheet(isPresented: $open) {
-                let models = store.workerModelList(provider)
-                let current = selection.flatMap { id in models.contains { $0.id == id } ? nil : WorkerModelInfo(id: id, name: id) }
-                ChoiceSheet(title: "Select model", sections: [(nil, [Choice(id: "", title: inheritedId.map { "\(inherited?.label ?? "Default") (\(store.workerModelName(provider, $0)))" } ?? "CLI default",
-                                                                 detail: inheritedId == nil ? "The \(provider.title) CLI's own choice" : nil)]
-                    + ((current.map { [$0] } ?? []) + models).map { Choice(id: $0.id, title: $0.name, detail: $0.id == $0.name ? nil : $0.id) })],
-                            selected: selection ?? "") { id in selection = id.isEmpty ? nil : id }
-            }
-    }
-}
-
 /// Pre-tinted catalog glyphs for native menus, which ignore SwiftUI foreground styles.
 enum MenuGlyph {
     /// Draws the glyph at 90% inside its 24 pt canvas so menu icons sit slightly lighter than the text.
@@ -716,30 +712,6 @@ enum MenuGlyph {
             tinted.draw(in: CGRect(x: inset, y: inset, width: glyph, height: glyph))
         }
         return Image(uiImage: small.withRenderingMode(.alwaysOriginal))
-    }
-}
-
-/// An outage banner shown while a simulated failure is on.
-struct OutageBanner: View {
-    @Environment(AppStore.self) private var store
-    var body: some View {
-        if store.claudeSignedOut {
-            banner("lock", "Claude Code is signed out", "Run claude login on \(store.primaryMachineLabel).", T.warning)
-        }
-    }
-
-    private func banner(_ icon: String, _ title: String, _ detail: String, _ color: Color) -> some View {
-        HStack(spacing: 12) {
-            Icon(icon, size: 20, color: color)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.sans(15, .semibold)).foregroundStyle(T.ink)
-                Text(detail).font(.sans(13)).foregroundStyle(T.ink2)
-            }
-            Spacer()
-        }
-        .padding(14)
-        .background(color.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(color.opacity(0.25), lineWidth: 0.5))
     }
 }
 

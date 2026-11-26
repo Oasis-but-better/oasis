@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { PullRequest, Workspace } from "../contract/index.ts";
+import type { Workspace } from "../contract/index.ts";
 import { parseCommandFrame } from "../contract/index.ts";
 import { fixedClock } from "../core/clock.ts";
 import type { Runner } from "./exec.ts";
@@ -59,7 +59,7 @@ beforeEach(() => {
   repoPath = join(base, "pebble", "pebble-api");
   sh(base, "clone", bare, repoPath);
   const ws: Workspace = {
-    id: "pebble", name: "Pebble", folder: join(base, "pebble"), memory: [], agent_provider: "deepseek", worker_provider: "claude-code", archived: false,
+    id: "pebble", name: "Pebble", folder: join(base, "pebble"), archived: false,
     repos: [{ id: "you/pebble-api", workspace: "pebble", path: repoPath, check: null, default_branch: "main" }],
   };
   h.store.upsert("workspaces", "pebble", ws, "pebble");
@@ -105,22 +105,14 @@ describe("repo.overview", () => {
     expect(o.url).toBe("https://github.com/you/pebble-api");
   });
 
-  it("links Oasis PRs by number or head branch, and says when the checkout is behind origin", async () => {
-    const pr = (id: number, extra: Partial<PullRequest>): PullRequest => ({
-      id, workspace: "pebble", task: id + 10, repo: "you/pebble-api", title: "t", branch: `task/${id}`, summary: "", oasis_check: "", files: [], state: "open", touches_ui: false, ...extra,
-    });
-    h.store.upsert("prs", "1", pr(1, { number: 7 }), "pebble");
-    h.store.upsert("prs", "2", pr(2, { branch: "feat/5" }), "pebble");
+  it("reports when the checkout is behind origin", async () => {
     const other = tmp();
     sh(other, "clone", sh(repoPath, "remote", "get-url", "origin"), "w");
     commitFile(join(other, "w"), "n.txt", "n", "someone else pushed");
     sh(join(other, "w"), "push", "origin", "main");
     sh(repoPath, "fetch", "origin");
     const o = await reader.overview({ workspace: "pebble", repo: "you/pebble-api" });
-    expect(o.prs.find((p) => p.number === 7)).toMatchObject({ oasis_pr: 1, oasis_task: 11 });
-    expect(o.prs.find((p) => p.number === 5)).toMatchObject({ oasis_pr: 2, oasis_task: 12 });
-    expect(o.prs.find((p) => p.number === 6)?.oasis_pr).toBeUndefined();
-    expect(o.status.behind).toBe(1); // the fetched origin/main moved
+    expect(o.status.behind).toBe(1);
     expect(o.default_behind).toBe(1);
     expect(o.commits[0]?.subject).toBe("someone else pushed");
     sh(repoPath, "checkout", "-b", "work");
@@ -178,9 +170,8 @@ describe("repo.prs and pr.view", () => {
   });
 
   it("views a PR with files, check runs and reviews", async () => {
-    h.store.upsert("prs", "9", { id: 9, workspace: "pebble", task: 19, repo: "you/pebble-api", number: 6, title: "t", branch: "x", summary: "", oasis_check: "", files: [], state: "open", touches_ui: false } satisfies PullRequest, "pebble");
     const d = await reader.view({ workspace: "pebble", repo: "you/pebble-api", number: 6 });
-    expect(d).toMatchObject({ number: 6, base: "main", body: "Does a thing", additions: 5, deletions: 2, oasis_pr: 9, oasis_task: 19 });
+    expect(d).toMatchObject({ number: 6, base: "main", body: "Does a thing", additions: 5, deletions: 2 });
     expect(d.files).toEqual([{ path: "a.ts", added: 5, removed: 2 }]);
     expect(d.check_runs).toEqual([{ name: "ci", result: "failing", url: "https://ci/1" }, { name: "lint", result: "passing", url: "https://ci/2" }]);
     expect(d.reviews[0]).toMatchObject({ author: "bo", state: "approved" });

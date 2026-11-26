@@ -2,733 +2,232 @@ import SwiftUI
 
 struct WorkspaceView: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.openURL) private var openURL
-    @Environment(\.push) private var push
     @Environment(Nav.self) private var nav
+    @Environment(\.push) private var push
+    @Environment(\.openURL) private var openURL
     let id: String
+    var initialRepo: String? = nil
+
+    @State private var selectedRepo: String?
     @State private var confirmArchive = false
-
-    enum Pane: Hashable {
-        case lead, tasks, repo
-        var order: Int { switch self { case .lead: 0; case .tasks: 1; case .repo: 2 } }
-    }
-    @State private var pane: Pane = .lead
-    /// +1 when the next pane sits to the right (content moves left), -1 for the other way.
-    @State private var travel = 1
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showUsage = false
-
-    /// What the agent is doing right now, in the header; nil when it is idle.
-    static func leadStatus(_ ws: Workspace) -> String? {
-        if ws.leadBusy { return "Working" }
-        if ws.pendingAsk != nil { return "Waiting for you" }
-        return nil
-    }
+    @State private var deleting = false
+    @State private var attachingGitHub = false
 
     var body: some View {
         if let ws = store.workspace(id) {
-            // One container: a Group would hand the header, tabs and sheet below to each pane, so they would slide too.
-            ZStack {
-                Group {
-                    // Agents off: the workspace is its repos only.
-                    switch store.agentsOn ? pane : .repo {
-                    case .lead: LeadChatView(ws: ws)
-                    case .tasks: TasksListView(ws: ws)
-                    case .repo: RepoView(ws: ws)
+            workspaceContent(ws)
+                .background(T.canvas)
+                .onAppear {
+                    if selectedRepo == nil { selectedRepo = initialRepo ?? (ws.isMultiRepo ? nil : ws.allRepos.first) }
+                }
+                .refreshable {
+                    for r in ws.allRepos where r != "local" {
+                        store.loadRepoOverview(ws.id, r, fresh: true)
+                    }
+                    store.loadFolder(ws.id, "", hidden: false)
+                }
+                .floatingHeader {
+                    MenuButton()
+                } center: {
+                    HeaderTitle(title: ws.name, subtitle: store.machines.count > 1 ? store.machineName(for: ws.id) : nil)
+                } trailing: {
+                    HStack(spacing: 8) {
+                        CircleButton(icon: "folder", label: "Files") {
+                            push(.files(workspace: ws.id, path: ""))
+                        }
+                        CircleMenu(icon: "more-horiz", label: "Workspace actions", items: menuItems(ws))
                     }
                 }
-                .transition(paneTransition)
-            }
-            .smooth(pane, .smooth(duration: 0.3))
-            .background(T.canvas)
-            .sheet(isPresented: $showUsage) { UsageSheet(fresh: ws.isNew, workspace: ws.id) }
-            .sheet(item: secretSheet(ws.id)) { SecretPasteSheet(paste: $0) }
-            .onAppear { if ws.id == AppStore.demoWorkspace && UserDefaults.standard.bool(forKey: "demo") { startDemo() } }
-            .floatingHeader {
-                MenuButton()
-            } center: {
-                if store.agentsOn {
-                    HeaderTitle(title: ws.name, subtitle: Self.leadStatus(ws) ?? "\(title(pane, ws)) · \(pane == .repo ? ws.folder : ws.isMultiRepo ? "\(ws.allRepos.count) repos" : ws.repo)",
-                                tint: ws.leadBusy ? T.accent : ws.pendingAsk != nil ? T.warning : nil)
-                } else {
-                    HeaderTitle(title: ws.name, subtitle: ws.folder)
-                }
-            } trailing: {
-                // A vendor lead keeps its own context in its CLI: Oasis has no gauge to show.
-                if store.agentsOn && !store.isVendorLead(ws) {
-                    ContextRingButton(fraction: ws.isNew ? 0.04 : store.leadContextFraction(ws)) { showUsage = true }
-                }
-                CircleMenu(icon: "more-horiz", label: "Workspace actions", items: (store.agentsOn ? paneItems(ws) : []) + [
-                    MenuItem(title: "Files", icon: "folder") { push(.files(workspace: ws.id, path: "")) },
-                    MenuItem(title: "Open on GitHub", icon: "open-new-window") { openURL(URL(string: "https://github.com")!) },
-                ] + (store.agentsOn ? [
-                    MenuItem(title: "Decisions", icon: "check-circle") { push(.decisions(ws.id)) },
-                    MenuItem(title: "Environment", icon: "key") { push(.environment(ws.id, focus: [])) },
-                ] : []) + [
-                    MenuItem(title: "Settings", icon: "settings") { push(.workspaceSettings(ws.id)) },
-                ] + (store.agentsOn && ws.id == AppStore.demoWorkspace ? [MenuItem(title: "Play the run-through", icon: "play") { startDemo() }] : []) + [
-                    MenuItem(title: "Archive", icon: "archive", destructive: true) { if store.reachable("Archive", on: ws.machine) { confirmArchive = true } },
-                ])
-            }
-            .archiveDialog(id: ws.id, isPresented: $confirmArchive) { nav.show(.home) }
+                .sheet(isPresented: $deleting) { DeleteWorkspaceSheet(id: ws.id) { nav.show(.home) } }
+                .sheet(isPresented: $attachingGitHub) { AttachGitHubSheet(workspaceID: ws.id, path: nil) }
+                .archiveDialog(id: ws.id, isPresented: $confirmArchive) { nav.show(.home) }
         } else {
-            EmptyState(icon: "folder", title: "Not found", detail: "This workspace was removed.")
+            EmptyState(icon: "folder", title: "Workspace not found", detail: "It may have been deleted or belongs to a disconnected Mac.")
                 .floatingHeader { MenuButton() } center: { EmptyView() } trailing: { HeaderSpacer() }
         }
     }
 
-    /// Swiping the sheet away hands the message back to the composer, so it is never lost.
-    private func secretSheet(_ id: String) -> Binding<SecretPaste?> {
-        Binding(get: { store.secretPaste?.workspace == id ? store.secretPaste : nil },
-                set: { if $0 == nil, let p = store.secretPaste, p.workspace == id { store.restoreDraft(p) } })
-    }
+    @ViewBuilder private func workspaceContent(_ ws: Workspace) -> some View {
+        if ws.hasGithubRepo {
+            RepoView(ws: ws, picked: $selectedRepo)
+        } else {
+            Page(spacing: 22) {
+                SectionLabel(text: "Local folder")
+                Card {
+                    Row(icon: "folder", title: ws.name, detail: ws.folder) {
+                        Tag(text: "Local only", color: T.warning)
+                    }
+                    Hairline()
+                    Button { push(.files(workspace: ws.id, path: "")) } label: {
+                        Row(icon: "page", title: "Browse files", detail: "Inspect files on \(store.machineName(for: ws.id))") { Chevron() }
+                    }
+                    .buttonStyle(.plain)
+                }
 
-    private func title(_ p: Pane, _ ws: Workspace) -> String {
-        switch p { case .lead: "Chat"; case .tasks: "Tasks"; case .repo: ws.isMultiRepo ? "Repos" : "Repo" }
-    }
-
-    /// The panes head the workspace menu; the open one shows a check.
-    private func paneItems(_ ws: Workspace) -> [MenuItem] {
-        let panes: [(Pane, String)] = [(.lead, "chat-bubble"), (.tasks, "list"), (.repo, "git-branch")]
-        return panes.enumerated().map { i, p in
-            MenuItem(title: title(p.0, ws), icon: pane == p.0 ? "check" : p.1, dividerAfter: i == panes.count - 1) { select(p.0) }
+                SectionLabel(text: "GitHub")
+                Card {
+                    Row(icon: "github", title: "No GitHub remote linked",
+                        detail: "Create a new GitHub repository or attach an existing one and push this folder.") { EmptyView() }
+                    Hairline()
+                    Button { attachingGitHub = true } label: {
+                        Row(icon: "plus", title: "Attach GitHub repo", iconColor: T.accent, titleColor: T.accent) { Chevron() }
+                    }
+                    .buttonStyle(.plain)
+                    .needsMac("Attaching a GitHub repo")
+                    .environment(\.machine, ws.machine)
+                }
+            }
         }
     }
 
-    /// The pane slides in the direction of travel; Reduce Motion fades instead.
-    private var paneTransition: AnyTransition {
-        if reduceMotion { return .opacity }
-        let enter: Edge = travel > 0 ? .trailing : .leading
-        let leave: Edge = travel > 0 ? .leading : .trailing
-        return .asymmetric(insertion: .move(edge: enter), removal: .move(edge: leave))
-    }
-
-    /// The leaving pane takes its transition from the last render, so the direction lands one render before the pane changes.
-    private func select(_ new: Pane) {
-        guard new != pane else { return }
-        travel = new.order > pane.order ? 1 : -1
-        Task { @MainActor in
-            withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { pane = new }
+    private func menuItems(_ ws: Workspace) -> [MenuItem] {
+        var items: [MenuItem] = [
+            MenuItem(title: "Browse files", icon: "folder") { push(.files(workspace: ws.id, path: "")) },
+            MenuItem(title: "Workspace settings", icon: "settings") { push(.workspaceSettings(ws.id)) },
+        ]
+        if !ws.hasGithubRepo {
+            items.append(MenuItem(title: "Attach GitHub repo", icon: "github") {
+                if store.reachable("Attach GitHub repo", on: ws.machine) { attachingGitHub = true }
+            })
+        } else if let target = selectedRepo ?? (!ws.isMultiRepo ? ws.allRepos.first : nil),
+                  let url = store.repoOverview(ws.id, target)?.url ?? URL(string: "https://github.com/\(target)") {
+            items.append(MenuItem(title: ws.isMultiRepo ? "Open \(target.repoName) on GitHub" : "Open on GitHub", icon: "open-new-window") { openURL(url) })
+        } else if let url = URL(string: "https://github.com") {
+            items.append(MenuItem(title: "Open GitHub", icon: "open-new-window") { openURL(url) })
         }
-    }
-
-    private func startDemo() {
-        guard !store.demoPlaying else { return }
-        pane = .lead
-        store.demoPlaying = true
-        Task { await store.playDemo(); store.demoPlaying = false }
-    }
-}
-
-// MARK: - Lead chat
-
-extension ChatItem {
-    /// Only messages carry a time when the chat is swiped; tool calls, steps and status rows do not.
-    var showsTime: Bool {
-        switch kind { case .user, .lead: true; default: false }
+        items.append(MenuItem(title: "Archive", icon: "archive") {
+            if store.reachable("Archive", on: ws.machine) { confirmArchive = true }
+        })
+        items.append(MenuItem(title: "Delete workspace", icon: "trash", destructive: true) {
+            if store.reachable("Delete", on: ws.machine) { deleting = true }
+        })
+        return items
     }
 }
 
-struct LeadChatView: View {
+/// Attaches an existing or new GitHub repository to a local folder inside a workspace (`repo.attach_github`).
+struct AttachGitHubSheet: View {
+    enum Mode: String, CaseIterable { case createNew = "New GitHub repo", existing = "Existing repo" }
+
     @Environment(AppStore.self) private var store
-    let ws: Workspace
-    @State private var draft = ""
-    /// How far the chat is dragged left to show the times, as in Messages.
-    @State private var reveal: CGFloat = 0
+    @Environment(\.dismiss) private var dismiss
+    let workspaceID: String
+    let path: String?
 
-    private func takeRestoredDraft() {
-        guard let r = store.restoredDraft, r.workspace == ws.id else { return }
-        draft = r.text
-        store.restoredDraft = nil
+    @State private var mode: Mode = .createNew
+    @State private var repoName = ""
+    @State private var isPrivate = true
+    @State private var selectedExisting = ""
+    @State private var busy = false
+    @State private var errorText: String?
+
+    private var ws: Workspace? { store.workspace(workspaceID) }
+    private var machine: String { ws?.machine ?? store.selectedMachineID }
+    private var handle: String? { store.githubLogin(for: machine) }
+
+    private var slug: String {
+        let base = repoName.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: #"[^a-z0-9._-]+"#, with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return base.isEmpty ? (ws?.id ?? "repo") : base
     }
 
-    /// Changes when a row is added or the streaming reply grows, so the chat follows it.
-    private var tail: String {
-        if case .lead(let text) = ws.chat.last?.kind { return "\(ws.chat.count):\(text.count)" }
-        return "\(ws.chat.count)"
+    private var targetSlug: String {
+        if mode == .existing { return selectedExisting }
+        if let handle, !handle.isEmpty { return "\(handle)/\(slug)" }
+        return slug
+    }
+
+    private var canSubmit: Bool {
+        guard !busy else { return false }
+        if mode == .existing { return !selectedExisting.isEmpty }
+        return handle != nil
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if store.claudeSignedOut && !store.macOffline { OutageBanner().transition(.opacity.combined(with: .move(edge: .top))) }
-                    ForEach(ws.chat) { item in
-                        ChatRow(item: item, ws: ws)
-                            .offset(x: -reveal)
-                            .overlay(alignment: .trailing) {
-                                if reveal > 0, item.showsTime, let time = item.time {
-                                    Text(ChatDate.clock(time)).font(.mono(11)).foregroundStyle(T.ink3).fixedSize()
-                                        .offset(x: 72 - reveal)
-                                        .opacity(Double(reveal / 72))
-                                }
-                            }
-                            .id(item.id)
-                    }
-                    if ws.isNew && ws.chat.count <= 2 {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(["Find and fix the top crash", "Add a widget for the next workout", "Write tests for the sync code"], id: \.self) { s in
-                                Button { store.send(s, to: ws.id) } label: {
-                                    HStack { Text(s).font(.sans(15)).foregroundStyle(T.ink); Spacer(); Icon("arrow-up", size: 15, color: T.ink3) }
-                                        .padding(.horizontal, 16).padding(.vertical, 12)
-                                        .background(T.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
-                                }
-                                .buttonStyle(.plain)
-                            }
+        NavigationStack {
+            Page(spacing: 20) {
+                Segmented(options: Mode.allCases.map { ($0, $0.rawValue) }, selection: $mode)
+
+                if mode == .createNew {
+                    Card {
+                        TextField("Repository name", text: $repoName)
+                            .font(.sans(16)).padding(.horizontal, 16).padding(.vertical, 13)
+                        Hairline()
+                        Row(icon: "github", title: "Will create") {
+                            Text(handle.map { "\($0)/\(slug)" } ?? "gh not signed in")
+                                .font(.mono(13)).foregroundStyle(handle == nil ? T.danger : T.ink2)
+                        }
+                        Hairline()
+                        Row(icon: "lock", title: "Private") {
+                            Toggle("", isOn: $isPrivate).labelsHidden().tint(T.toggle)
                         }
                     }
-                    if ws.leadBusy && !ws.streaming {
-                        WorkingLine(text: "Thinking")
-                            .id("busy")
-                    }
-                    Color.clear.frame(height: 4).id("end")
-                }
-                .padding(.horizontal, 18)
-                .padding(.top, 6)
-                // A long unbroken line must wrap, not widen the chat into a sideways scroll.
-                .containerRelativeFrame(.horizontal)
-                .smooth(store.claudeSignedOut && !store.macOffline)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            .simultaneousGesture(
-                // Only a leftward drag shows the times; a drag from the left edge does nothing.
-                DragGesture(minimumDistance: 14)
-                    .onChanged { g in
-                        guard g.startLocation.x > 24, g.translation.width < 0,
-                              abs(g.translation.width) > abs(g.translation.height) * 1.5 else { return }
-                        reveal = min(72, max(0, -g.translation.width * 0.6))
-                    }
-                    .onEnded { _ in withAnimation(.spring(duration: 0.3)) { reveal = 0 } }
-            )
-            .defaultScrollAnchor(.bottom)
-            .onChange(of: tail) { proxy.scrollTo("end", anchor: .bottom) }
-            .onChange(of: ws.leadBusy) { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
-            .onAppear { proxy.scrollTo("end", anchor: .bottom) }
-        }
-        .onAppear { takeRestoredDraft() }
-        .onChange(of: store.restoredDraft?.text) { _, _ in takeRestoredDraft() }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 8) {
-                LinkBanner()
-                    .padding(.horizontal, 16)
-                if let memory = ws.pendingMemory {
-                    MemoryCard(ws: ws.id, proposal: memory)
-                        .id(memory.id)
-                        .padding(.horizontal, 12)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                if let ask = ws.pendingAsk, let approval = ask.approval {
-                    ApprovalCard(ws: ws.id, approval: approval)
-                        .id(ask.id)
-                        .padding(.horizontal, 12)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                } else if let ask = ws.pendingAsk {
-                    AskCard(ws: ws.id, ask: ask)
-                        .id(ask.id)
-                        .padding(.horizontal, 12)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    Text("Initializes git if needed, commits existing files, creates the repo via gh, and pushes main.")
+                        .font(.sans(13)).foregroundStyle(T.ink3).padding(.horizontal, 4)
                 } else {
-                    Composer(placeholder: "Message the agent", text: $draft, uploadTo: store.machine(of: ws.id), onSend: { files in store.send(draft, attachments: files, to: ws.id); draft = "" }) {
-                    }
-                }
-            }
-            .smooth(store.link, .snappy)
-            .smooth(ws.pendingMemory?.id)
-            .smooth(ws.pendingAsk?.id)
-        }
-    }
-}
-
-struct ChatRow: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.push) private var push
-    let item: ChatItem
-    let ws: Workspace
-
-    var body: some View {
-        switch item.kind {
-        case .user(let text):
-            VStack(alignment: .trailing, spacing: 6) {
-                if !item.attachments.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(item.attachments) { AttachmentTile(attachment: $0, side: 88) }
+                    let repos = store.githubReposByMachine[machine] ?? []
+                    Card {
+                        if repos.isEmpty {
+                            Text("Loading your repositories…").font(.sans(14)).foregroundStyle(T.ink2).padding(16)
+                        }
+                        ForEach(Array(repos.prefix(40).enumerated()), id: \.element.id) { i, r in
+                            if i > 0 { Hairline() }
+                            Button { selectedExisting = r.id } label: {
+                                Row(icon: r.isPrivate ? "lock" : "github", title: r.id, detail: r.role) {
+                                    Icon(selectedExisting == r.id ? "check-circle" : "circle", size: 20,
+                                         color: selectedExisting == r.id ? T.accent : T.ink3)
+                                }
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
-                    // Full screen width: tiles scroll out under the screen edges, never cut inside the chat column.
-                    .contentMargins(.horizontal, 18, for: .scrollContent)
-                    .defaultScrollAnchor(.trailing)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, -18)
-                    .fixedSize(horizontal: false, vertical: true)
                 }
-                if !text.isEmpty {
-                    Text(text)
-                        .font(.sans(16))
-                        .foregroundStyle(T.ink)
-                        .padding(.horizontal, 15).padding(.vertical, 11)
-                        .background(T.well, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .frame(maxWidth: 300, alignment: .trailing)
-                }
-                if item.queued {
-                    HStack(spacing: 5) {
-                        Icon("clock", size: 15, color: T.ink3)
-                        Text("Waiting for \(store.machineName(for: ws.id))").font(.sans(14)).foregroundStyle(T.ink3)
-                    }
-                    .transition(.opacity)
-                }
-            }
-            .opacity(item.queued ? 0.75 : 1)
-            .frame(maxWidth: .infinity, alignment: .trailing)
-        case .lead(let text):
-            Markdown(text: text)
-        case .status(let raw):
-            let text = ChatText.prRefs(raw, store.prLabel)
-            HStack(spacing: 6) { Icon(Self.statusIcon(text), size: 15, color: T.ink3); Text(text).font(.sans(14)).foregroundStyle(T.ink3) }
-                .frame(maxWidth: .infinity)
-        case .answers(let pairs):
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(pairs, id: \.self) { qa in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(qa.question).font(.sans(13)).foregroundStyle(T.ink2).lineLimit(3)
-                        Text(qa.answer).font(.sans(16)).foregroundStyle(qa.answer == "Skipped" ? T.ink3 : T.ink)
-                    }
-                }
-            }
-            .padding(.horizontal, 15).padding(.vertical, 12)
-            .background(T.well, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .frame(maxWidth: 300, alignment: .trailing)
-            .frame(maxWidth: .infinity, alignment: .trailing)
-        case .taskReady(let task, let pr):
-            ChatCard {
-                cardTitle("check-circle", "Task \(task) is ready", T.success)
-                Text(store.pr(pr)?.title ?? "").font(.sans(16, .semibold)).foregroundStyle(T.ink)
-                Text("PR \(store.prLabel(pr)) · check \(store.pr(pr)?.oasisCheck ?? "") · \(store.pr(pr)?.files.count ?? 0) files").font(.mono(12)).foregroundStyle(T.ink2)
-                let state = store.pr(pr)?.state ?? .open
-                Button(state == .open ? "Review PR \(store.prLabel(pr))" : "\(state.title) · view PR") { push(.pr(pr)) }
-                    .buttonStyle(.oasis(state == .open ? .primary : .secondary, compact: true))
-                    .padding(.top, 4)
-            }
-        case .taskStuck(let id):
-            if let t = store.task(id) {
-                ChatCard(tint: T.danger) {
-                    cardTitle("warning-triangle", "Task \(id) is stuck", T.danger)
-                    Text(t.title).font(.sans(16, .semibold)).foregroundStyle(T.ink)
-                    if case .stuck(let reason) = t.status {
-                        Text(reason).font(.sans(14)).foregroundStyle(T.ink2)
-                        Text("I can retry with a hint, or you can look at the output first.").font(.sans(14)).foregroundStyle(T.ink)
-                        HStack(spacing: 8) {
-                            Button("Retry") { store.retry(id) }.needsMac("Retry")
-                                .buttonStyle(.oasis(.primary, compact: true))
-                            Button("Open task") { push(.task(id)) }.buttonStyle(.oasis(.secondary, compact: true))
-                            Button("Stop") { store.stop(id) }.buttonStyle(.oasis(.destructive, compact: true)).needsMac("Stop")
-                        }
-                        .padding(.top, 4)
-                    } else {
-                        Text(store.statusText(t)).font(.sans(14)).foregroundStyle(T.ink2)
-                    }
-                }
-            }
-        case .day(let date):
-            let label = ChatDate.divider(date)
-            HStack(spacing: 10) {
-                Rectangle().fill(T.hairline).frame(height: 0.5)
-                HStack(spacing: 5) {
-                    if let day = label.day { Text(day).font(.sans(14)).foregroundStyle(T.ink3) }
-                    if let time = label.time { Text(time).font(.sans(14, .semibold)).foregroundStyle(T.ink2) }
-                }
-                .fixedSize()
-                Rectangle().fill(T.hairline).frame(height: 0.5)
-            }
-            .padding(.vertical, 6)
-        case .compacted(let turns, let idle, let summary):
-            CompactedRow(turns: turns, idleMinutes: idle, summary: summary)
-        case .tools(let calls):
-            ToolsRow(calls: calls)
-        case .worker(let id):
-            if let t = store.task(id) { WorkerCard(task: t) }
-        case .action(let icon, let title, let detail):
-            if icon == "brain" { ThoughtRow(title: title, text: detail) } else { ActionRow(icon: icon, title: ChatText.prRefs(title, store.prLabel), detail: detail) }
-        case .planned(let id):
-            PlannedCard(id: id)
-        case .memory(let saved, let note):
-            MemoryRow(saved: saved, note: note)
-        case .envRequest(let names, let note):
-            EnvRequestCard(workspace: ws.id, names: names, note: note)
-        case .error(let text):
-            HStack(alignment: .top, spacing: 10) {
-                Icon("warning-triangle", size: 18, color: T.danger)
-                Text(LocalizedStringKey(text)).font(.sans(14)).foregroundStyle(T.ink)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(T.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(T.danger.opacity(0.25), lineWidth: 0.5))
-        }
-    }
 
-    /// Status rows say who did what; the icon names the kind of thing.
-    static func statusIcon(_ text: String) -> String {
-        if text.hasPrefix("You merged") { return "git-merge" }
-        if text.hasPrefix("You closed") { return "xmark-circle" }
-        if text.hasPrefix("Update") { return "bell" }
-        if text.hasPrefix("You started plan") { return "play" }
-        if text.hasPrefix("You added") || text.hasPrefix("You removed") { return "folder" }
-        return "cpu"
-    }
-
-    private func cardTitle(_ icon: String, _ text: String, _ color: Color) -> some View {
-        HStack(spacing: 6) { Icon(icon, size: 16, color: color); Text(text).font(.sans(13, .semibold)).foregroundStyle(color) }
-    }
-}
-
-extension ChatItem {
-    /// Messages you sent sit on the trailing side; their time label follows them.
-    var isMine: Bool {
-        switch kind {
-        case .user, .answers: true
-        default: false
-        }
-    }
-}
-
-/// Where the agent's context was compacted. Older turns are gone from the model's context;
-/// the summary is what it kept. Expands to show that summary.
-struct CompactedRow: View {
-    let turns: Int
-    let idleMinutes: Int
-    let summary: String
-    @Environment(\.machine) private var machine
-    @State private var open = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button { withAnimation(.snappy) { open.toggle() } } label: {
-                HStack(spacing: 8) {
-                    Icon("flash", size: 16, color: T.ink3)
-                    Text("Compacted after \(idleMinutes) min idle").font(.sans(15)).foregroundStyle(T.ink3)
-                    Icon("nav-arrow-down", size: 14, color: T.ink3).rotationEffect(.degrees(open ? 180 : 0))
+                if let errorText {
+                    Text(errorText).font(.sans(14)).foregroundStyle(T.danger).padding(.horizontal, 4)
                 }
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle())
+
+                Button { submit() } label: {
+                    if busy { ProgressView().tint(T.onAccent) } else { Text("Attach & push") }
+                }
+                .buttonStyle(.oasis(.primary))
+                .disabled(!canSubmit)
+                .environment(\.fullWidthButtons, true)
             }
-            .buttonStyle(.plain)
-            if open {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("What the agent kept from \(turns) turns").font(.sans(13, .semibold)).foregroundStyle(T.ink3)
-                    ScrollView {
-                        Markdown(text: summary, size: 15, color: T.ink2)
-                    }
-                    .frame(maxHeight: 240)
-                    .scrollBounceBehavior(.basedOnSize)
-                    Text("The full history stays in the session log on \(machine).").font(.sans(13)).foregroundStyle(T.ink3).padding(.top, 2)
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(T.well.opacity(0.6), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .transition(.opacity)
+            .floatingHeader(inSheet: true) {
+                CircleButton(icon: "xmark", label: "Cancel") { dismiss() }
+            } center: {
+                HeaderTitle(title: "Attach GitHub repo", subtitle: ws?.name)
+            } trailing: {
+                RefreshButton { store.loadGithubRepos(machine: machine, fresh: true) }
             }
         }
-    }
-}
-
-/// An `oasis.ask_user` call in the composer's place: one to three questions, one page each.
-/// Your picks go together after the last page; Skip leaves a question unanswered.
-struct AskCard: View {
-    @Environment(AppStore.self) private var store
-    let ws: String
-    let ask: PendingAsk
-    @State private var page = 0
-
-    var body: some View {
-        let q = ask.questions[page]
-        let key = ask.key(page)
-        let last = page == ask.questions.count - 1
-        ChatCard {
-            HStack {
-                HStack(spacing: 6) {
-                    Icon("help-circle", size: 16, color: T.warning)
-                    Text("Question from the agent").font(.sans(13, .semibold)).foregroundStyle(T.warning)
-                }
-                Spacer()
-                if ask.questions.count > 1 {
-                    Text("\(page + 1) of \(ask.questions.count)").font(.mono(12)).foregroundStyle(T.ink3)
-                }
-            }
-            Text(q.text).font(.sans(16, .semibold)).foregroundStyle(T.ink).padding(.bottom, 2)
-            ForEach(q.options.indices, id: \.self) { i in
-                let on = store.picks[key] == i
-                Button { withAnimation(.snappy) { store.picks[key] = i } } label: {
-                    HStack(spacing: 10) {
-                        Circle().strokeBorder(on ? T.accent : T.ink3, lineWidth: on ? 6 : 1.5).frame(width: 20, height: 20)
-                        Text(q.options[i]).font(.sans(15)).foregroundStyle(T.ink).multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 11)
-                    .background(on ? T.accentSoft : T.well.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(on ? .isSelected : [])
-            }
-            AdaptiveStack(spacing: 8) {
-                if page > 0 {
-                    Button("Back") { withAnimation(.snappy) { page -= 1 } }.buttonStyle(.oasis(.secondary, compact: true))
-                }
-                Spacer(minLength: 0)
-                Button("Skip") { store.picks[key] = nil; advance(last) }.buttonStyle(.oasis(.quiet, compact: true))
-                Button(last ? "Send" : "Next") { advance(last) }.buttonStyle(.oasis(.primary, compact: true))
-                    .disabled(store.picks[key] == nil)
-            }
-            .padding(.top, 4)
+        .onAppear {
+            if repoName.isEmpty { repoName = ws?.id ?? "" }
+            if store.githubReposByMachine[machine] == nil { store.loadGithubRepos(machine: machine) }
         }
-        .shadow(color: .black.opacity(0.08), radius: 16, y: 4)
+        .presentationDragIndicator(.visible)
+        .presentationBackground(T.canvas)
     }
 
-    private func advance(_ last: Bool) {
-        if last { store.answerAsk(ws) } else { withAnimation(.snappy) { page += 1 } }
-    }
-}
-
-/// One state-changing call by the agent: a merge, a message to a worker, a handoff.
-/// Opens to show the call and its result as the session log has them.
-struct ActionRow: View {
-    let icon: String
-    let title: String
-    let detail: String?
-    @State private var open = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button { if detail != nil { withAnimation(.snappy) { open.toggle() } } } label: {
-                StepLine(icon: icon, verb: title, target: "", open: detail == nil ? nil : open, strong: true)
+    private func submit() {
+        busy = true
+        errorText = nil
+        let target = targetSlug
+        let creating = mode == .createNew
+        let priv = isPrivate
+        Task { @MainActor in
+            do {
+                try await store.attachGithubRepo(workspace: workspaceID, path: path, repo: target, isPrivate: priv, create: creating)
+                busy = false
+                dismiss()
+                store.flash("Attached \(target)")
+            } catch {
+                busy = false
+                errorText = error.localizedDescription
             }
-            .buttonStyle(.plain)
-            if open, let detail {
-                Text(detail).font(.mono(13)).foregroundStyle(T.ink2).lineSpacing(2).textSelection(.enabled)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(T.well.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .transition(.opacity)
-            }
-        }
-    }
-}
-
-/// One worker, live: it reads the task on every change, so phase, latest step and provider update in place.
-struct WorkerCard: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.push) private var push
-    let task: WorkerTask
-
-    var body: some View {
-        Button { push(route) } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Icon(task.provider.icon, size: 15, color: T.ink2)
-                    Text("Task \(task.id) · \(task.provider.title)").font(.sans(12, .semibold)).foregroundStyle(T.ink2)
-                    Spacer()
-                    statusTag
-                }
-                Text(task.title).font(.sans(16, .semibold)).foregroundStyle(T.ink)
-                PhaseBar(status: task.status)
-                if let last = task.activity.last, !done {
-                    HStack(spacing: 8) {
-                        if live { ProgressView().controlSize(.mini) } else { Icon(last.icon, size: 14, color: last.isError ? T.danger : T.ink3) }
-                        Text(last.title).font(.mono(12)).foregroundStyle(last.isError ? T.danger : T.ink2).lineLimit(1)
-                            .contentTransition(.opacity)
-                    }
-                }
-                HStack(spacing: 6) {
-                    Text((store.repoName(task).map { "\($0) · " } ?? "") + task.branch).font(.mono(11)).foregroundStyle(T.ink3).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Text("\(task.criteria.filter(\.done).count)/\(task.criteria.count) criteria").font(.mono(11)).foregroundStyle(T.ink3)
-                }
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(T.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
-            .animation(.snappy, value: task.activity.count)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var done: Bool { if case .merged = task.status { true } else { false } }
-    private var live: Bool {
-        switch task.status { case .running, .retrying, .changesRequested: true; default: false }
-    }
-    private var route: Route { if case .prReady(let n) = task.status { .pr(n) } else { .task(task.id) } }
-
-    @ViewBuilder private var statusTag: some View {
-        switch task.status {
-        case .merged(let n): Tag(text: "Merged \(store.prLabel(n))", color: T.merged)
-        case .prReady(let n): Tag(text: "PR \(store.prLabel(n))", color: T.success)
-        case .retrying(let a): Tag(text: "Fixing · try \(a)", color: T.warning)
-        case .stuck: Tag(text: "Stuck", color: T.danger)
-        case .waiting: Tag(text: "Waiting for you", color: T.warning)
-        case .changesRequested: Tag(text: "Changing", color: T.accent)
-        case .queued: Tag(text: "Queued", color: T.warning)
-        case .waitingLimit(let at): Tag(text: at.map { "Limit · \($0.formatted(date: .omitted, time: .shortened))" } ?? "Limit", color: T.warning)
-        case .stopped: Tag(text: "Stopped", color: T.ink3)
-        case .running(let p): Tag(text: p.title, color: T.accent)
-        }
-    }
-}
-
-struct ChatCard<Content: View>: View {
-    var tint: Color = T.hairline
-    @ViewBuilder var content: Content
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) { content }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(T.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(tint == T.hairline ? T.hairline : tint.opacity(0.35), lineWidth: tint == T.hairline ? 0.5 : 1))
-    }
-}
-
-/// From apps/ios QuestionsCard: one question at a time with Previous, Skip, Next,
-/// then a review step that lists every answer before anything is sent.
-// MARK: - Tasks
-
-struct TasksListView: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.push) private var push
-    let ws: Workspace
-    @State private var showDone = false
-
-    var body: some View {
-        let all = store.tasks(in: ws.id)
-        let needs = all.filter { if case .prReady = $0.status { return true }; if case .stuck = $0.status { return true }; if case .waiting = $0.status { return true }; return false }
-        let running = all.filter { switch $0.status { case .running, .retrying, .queued, .changesRequested: return true; default: return false } }
-        let done = all.filter { switch $0.status { case .merged, .stopped: return true; default: return false } }
-        Page {
-            OutageBanner()
-            if store.nearLimit {
-                HStack(spacing: 10) {
-                    Icon("hourglass", size: 18, color: T.warning)
-                    Text("Plan at 92%. New workers wait until it resets on Monday.").font(.sans(14)).foregroundStyle(T.ink)
-                }
-                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                .background(T.warning.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            }
-            if !needs.isEmpty {
-                SectionLabel(text: "Needs you")
-                taskCard(needs)
-            }
-            SectionLabel(text: "Running")
-            if running.isEmpty {
-                Card(padding: 16) { Text("No workers running. Ask the agent for something.").font(.sans(15)).foregroundStyle(T.ink2) }
-            } else {
-                taskCard(running)
-            }
-            if !done.isEmpty {
-                Button { withAnimation(.snappy) { showDone.toggle() } } label: {
-                    HStack(spacing: 6) {
-                        Text("Done this week · \(done.count)").font(.sans(13, .semibold, relativeTo: .footnote)).foregroundStyle(T.ink2)
-                        Icon("nav-arrow-down", size: 14, color: T.ink3).rotationEffect(.degrees(showDone ? 180 : 0))
-                        Spacer()
-                    }
-                    .padding(.horizontal, 4)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(.bottom, showDone ? -14 : 0)
-                // A small offset, not .move: .move slides the card by its own height, from above the header.
-                if showDone { taskCard(done).transition(.opacity.combined(with: .offset(y: -8))) }
-            }
-        }
-        .animation(.snappy, value: store.tasks.map(\.status.phase.rawValue))
-    }
-
-    private func taskCard(_ tasks: [WorkerTask]) -> some View {
-        Card {
-            ForEach(Array(tasks.enumerated()), id: \.element.id) { i, t in
-                if i > 0 { Hairline(inset: 16) }
-                Button { push(route(t)) } label: { TaskRow(task: t) }.buttonStyle(.plain)
-            }
-        }
-    }
-
-    private func route(_ t: WorkerTask) -> Route {
-        if case .prReady(let n) = t.status { return .pr(n) }
-        return .task(t.id)
-    }
-}
-
-extension TaskStatus {
-    /// A worker is running or about to run on the branch.
-    var isLive: Bool {
-        switch self {
-        case .running, .retrying, .queued, .changesRequested: true
-        default: false
-        }
-    }
-
-    var isStuck: Bool { if case .stuck = self { return true }; return false }
-}
-
-struct TaskRow: View {
-    @Environment(AppStore.self) private var store
-    let task: WorkerTask
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(task.title).font(.sans(15, .semibold)).foregroundStyle(T.ink)
-                Spacer()
-                Text(store.repoLabel(task) + "#\(task.id)").font(.mono(12)).foregroundStyle(T.ink3)
-            }
-            PhaseBar(status: task.status)
-            HStack(spacing: 6) {
-                statusIcon
-                Text(store.statusText(task)).font(.sans(13)).foregroundStyle(T.ink2)
-                Spacer()
-                Chevron()
-            }
-        }
-        .padding(16)
-        .contentShape(Rectangle())
-    }
-
-    @ViewBuilder private var statusIcon: some View {
-        switch task.status {
-        case .running, .retrying, .changesRequested: ProgressView().controlSize(.mini)
-        case .stuck: Icon("warning-triangle", size: 14, color: T.danger)
-        case .waiting: Icon("shield-question", size: 14, color: T.warning)
-        case .prReady: Icon("git-pull-request", size: 14, color: T.success)
-        case .merged: Icon("git-merge", size: 14, color: T.merged)
-        case .queued: Icon("hourglass", size: 14, color: T.warning)
-        case .waitingLimit: Icon("clock", size: 14, color: T.warning)
-        case .stopped: Icon("pause", size: 14, color: T.ink3)
-        }
-    }
-}
-
-struct PhaseBar: View {
-    let status: TaskStatus
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(Phase.allCases, id: \.self) { p in Capsule().fill(color(p)).frame(height: 4) }
-        }
-    }
-
-    private func color(_ p: Phase) -> Color {
-        let current = status.phase.rawValue
-        if case .merged = status { return T.merged }
-        if p.rawValue < current { return T.success }
-        if p.rawValue > current { return T.hairline }
-        switch status {
-        case .stuck: return T.danger
-        case .retrying, .waiting: return T.warning
-        case .prReady: return T.success
-        case .stopped: return T.ink3
-        default: return T.accent
         }
     }
 }

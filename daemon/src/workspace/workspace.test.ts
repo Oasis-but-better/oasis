@@ -4,15 +4,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Workspace } from "../contract/index.ts";
 import { GitHub } from "../github/gh.ts";
 import { commitFile, exec, fakeGh, harness, makeRemote, sh, tmp, type FakeGh, type Harness } from "../github/testkit.ts";
-import { createWorkspaceHandlers, type WorkerControl } from "./handlers.ts";
-import { WorkspaceManager } from "./manager.ts";
+import { createWorkspaceHandlers } from "./handlers.ts";
+import { defaultRoot, WorkspaceManager } from "./manager.ts";
 
 let base: string;
 let root: string;
 let h: Harness;
 let gh: FakeGh;
-let stopped: string[];
-let finished: string[];
 let handlers: ReturnType<typeof createWorkspaceHandlers>;
 
 const run = (cmd: string, args: unknown, id?: string) => {
@@ -20,30 +18,38 @@ const run = (cmd: string, args: unknown, id?: string) => {
   if (!handler) throw new Error(`no handler ${cmd}`);
   return exec(h, handler as never, args, id);
 };
-const providers = { agent_provider: "deepseek", worker_provider: "claude-code" as const };
 const getWs = (id: string) => h.store.get<Workspace>("workspaces", id);
 
 beforeEach(() => {
   base = tmp();
-  root = join(base, "Oasis");
+  root = join(base, "Workspaces");
   h = harness();
   gh = fakeGh(base);
   gh.remotes.set("you/pebble-api", makeRemote(base, "pebble-api"));
   gh.remotes.set("you/pebble-web", makeRemote(base, "pebble-web"));
-  stopped = [];
-  finished = [];
-  const workers: WorkerControl = {
-    async stop(w) { stopped.push(w); },
-    async finish(w) { finished.push(w); },
-  };
-  handlers = createWorkspaceHandlers({ manager: new WorkspaceManager(new GitHub(gh.run), root), workers });
+  handlers = createWorkspaceHandlers({ manager: new WorkspaceManager(new GitHub(gh.run), root, base) });
 });
 afterEach(() => h.close());
+
+describe("defaultRoot", () => {
+  it("uses ~/Workspaces for new installs and keeps ~/Oasis when already present", () => {
+    const freshHome = join(base, "fresh-home");
+    mkdirSync(freshHome, { recursive: true });
+    expect(defaultRoot(freshHome, join(freshHome, ".oasis"))).toBe(join(freshHome, "Workspaces"));
+
+    const existingHome = join(base, "old-home");
+    mkdirSync(join(existingHome, "Oasis"), { recursive: true });
+    expect(defaultRoot(existingHome, join(existingHome, ".oasis"))).toBe(join(existingHome, "Oasis"));
+
+    mkdirSync(join(existingHome, "Workspaces"), { recursive: true });
+    expect(defaultRoot(existingHome, join(existingHome, ".oasis"))).toBe(join(existingHome, "Workspaces"));
+  });
+});
 
 describe("workspace.create", () => {
   it("clones github repos under the root and stores state", async () => {
     const ws = (await run("workspace.create", {
-      name: "Pebble", source: { kind: "github", repos: ["you/pebble-api", "you/pebble-web"] }, ...providers,
+      name: "Pebble", source: { kind: "github", repos: ["you/pebble-api", "you/pebble-web"] },
     })) as Workspace;
     expect(ws.id).toBe("pebble");
     expect(ws.folder).toBe(join(root, "pebble"));
@@ -57,138 +63,124 @@ describe("workspace.create", () => {
 
   it("removes the folder when a clone fails", async () => {
     await expect(
-      run("workspace.create", { name: "Bad", source: { kind: "github", repos: ["you/pebble-api", "you/missing"] }, ...providers }),
+      run("workspace.create", { name: "Bad", source: { kind: "github", repos: ["you/pebble-api", "you/missing"] } }),
     ).rejects.toThrow();
     expect(existsSync(join(root, "bad"))).toBe(false);
     expect(getWs("bad")).toBeUndefined();
   });
 
   it("rejects a duplicate name and a bad repo slug", async () => {
-    const args = { name: "Pebble", source: { kind: "github", repos: ["you/pebble-api"] }, ...providers };
+    const args = { name: "Pebble", source: { kind: "github", repos: ["you/pebble-api"] } };
     await run("workspace.create", args);
     await expect(run("workspace.create", args)).rejects.toThrow(/already exists/);
     await expect(
-      run("workspace.create", { name: "x", source: { kind: "github", repos: ["../evil"] }, ...providers }),
+      run("workspace.create", { name: "x", source: { kind: "github", repos: ["../evil"] } }),
     ).rejects.toThrow(/owner\/name/);
   });
 
-  it("creates a new private repo", async () => {
-    const ws = (await run("workspace.create", { name: "Fresh", source: { kind: "new", repo: "fresh-app" }, ...providers })) as Workspace;
+  it("creates a new private or public repo", async () => {
+    const ws = (await run("workspace.create", { name: "Fresh", source: { kind: "new", repo: "fresh-app" } })) as Workspace;
     expect(gh.calls.some((c) => c === "repo create fresh-app --private --clone")).toBe(true);
     expect(ws.repos[0]).toMatchObject({ id: "me/fresh-app", path: join(root, "fresh", "fresh-app") });
+
+    const pub = (await run("workspace.create", { name: "Pub", source: { kind: "new", repo: "pub-app", private: false } })) as Workspace;
+    expect(gh.calls.some((c) => c === "repo create pub-app --public --clone")).toBe(true);
+    expect(pub.repos[0]).toMatchObject({ id: "me/pub-app" });
   });
 
   it("uses an existing folder in place and finds repos in it", async () => {
     const ext = join(base, "mine");
     mkdirSync(join(ext, "svc"), { recursive: true });
     sh(join(ext, "svc"), "init", "-b", "main");
-    const ws = (await run("workspace.create", { name: "Mine", source: { kind: "folder", path: ext }, ...providers })) as Workspace;
+    const ws = (await run("workspace.create", { name: "Mine", source: { kind: "folder", path: ext } })) as Workspace;
     expect(ws.folder).toBe(ext);
     expect(ws.repos.map((r) => r.id)).toEqual(["local/svc"]);
     await run("workspace.delete", { workspace: "mine" });
-    expect(existsSync(ext)).toBe(true); // a user's folder is never deleted
+    expect(existsSync(ext)).toBe(true);
     expect(getWs("mine")).toBeUndefined();
   });
 
   it("refuses a folder source at or inside the root, and bad repo names", async () => {
     mkdirSync(join(root, "inside"), { recursive: true });
-    await expect(run("workspace.create", { name: "In", source: { kind: "folder", path: join(root, "inside") }, ...providers })).rejects.toThrow(/inside the Oasis root/);
-    await expect(run("workspace.create", { name: "Root", source: { kind: "folder", path: root }, ...providers })).rejects.toThrow(/inside the Oasis root/);
+    await expect(run("workspace.create", { name: "In", source: { kind: "folder", path: join(root, "inside") } })).rejects.toThrow(/inside the workspace root/);
+    await expect(run("workspace.create", { name: "Root", source: { kind: "folder", path: root } })).rejects.toThrow(/inside the workspace root/);
     for (const bad of ["./x", "x/.", "a/..", "-a/b", "a/-b", ".a/b", "a/.b"]) {
-      await expect(run("workspace.create", { name: "x", source: { kind: "github", repos: [bad] }, ...providers })).rejects.toThrow(/owner\/name/);
+      await expect(run("workspace.create", { name: "x", source: { kind: "github", repos: [bad] } })).rejects.toThrow(/owner\/name/);
     }
     for (const bad of ["..", ".", "-x", ".hidden", "a/.."]) {
-      await expect(run("workspace.create", { name: "y", source: { kind: "new", repo: bad }, ...providers })).rejects.toThrow(/bad repo name/);
+      await expect(run("workspace.create", { name: "y", source: { kind: "new", repo: bad } })).rejects.toThrow(/bad repo name/);
     }
   });
 
   it("never deletes a workspace folder not marked managed", async () => {
     const ext = join(base, "ext2");
     mkdirSync(ext);
-    h.store.upsert("workspaces", "legacy", { id: "legacy", name: "legacy", folder: ext, repos: [], memory: [], archived: false }, "legacy");
+    h.store.upsert("workspaces", "legacy", { id: "legacy", name: "legacy", folder: ext, repos: [], archived: false }, "legacy");
     await run("workspace.delete", { workspace: "legacy", force: true });
     expect(existsSync(ext)).toBe(true);
     expect(getWs("legacy")).toBeUndefined();
   });
 
   it("marks cloned workspaces managed and folder sources not", async () => {
-    const ws = (await run("workspace.create", { name: "P", source: { kind: "github", repos: ["you/pebble-api"] }, ...providers })) as Workspace;
+    const ws = (await run("workspace.create", { name: "P", source: { kind: "github", repos: ["you/pebble-api"] } })) as Workspace;
     expect(ws.managed).toBe(true);
     const ext = join(base, "ext3");
     mkdirSync(ext);
-    const w2 = (await run("workspace.create", { name: "E", source: { kind: "folder", path: ext }, ...providers })) as Workspace;
+    const w2 = (await run("workspace.create", { name: "E", source: { kind: "folder", path: ext } })) as Workspace;
     expect(w2.managed).toBe(false);
   });
 
   it("an empty folder has no repos", async () => {
     const ext = join(base, "empty");
     mkdirSync(ext);
-    const ws = (await run("workspace.create", { name: "Empty", source: { kind: "folder", path: ext }, ...providers })) as Workspace;
+    const ws = (await run("workspace.create", { name: "Empty", source: { kind: "folder", path: ext } })) as Workspace;
     expect(ws.repos).toEqual([]);
   });
 });
 
 describe("update, archive, restore", () => {
   beforeEach(async () => {
-    await run("workspace.create", { name: "Pebble", source: { kind: "github", repos: ["you/pebble-api"] }, ...providers });
+    await run("workspace.create", { name: "Pebble", source: { kind: "github", repos: ["you/pebble-api"] } });
   });
 
-  it("updates changed fields only, and sets and clears a check", async () => {
-    await run("workspace.update", { workspace: "pebble", memory: ["use pnpm"], worker_provider: "codex", checks: { "you/pebble-api": "npm test" } });
-    expect(getWs("pebble")).toMatchObject({ memory: ["use pnpm"], worker_provider: "codex", agent_provider: "deepseek" });
+  it("updates name and checks cleanly", async () => {
+    await run("workspace.update", { workspace: "pebble", name: "Pebble Core", checks: { "you/pebble-api": "npm test" } });
+    expect(getWs("pebble")?.name).toBe("Pebble Core");
     expect(getWs("pebble")!.repos[0]!.check).toBe("npm test");
     await run("workspace.update", { workspace: "pebble", checks: { "you/pebble-api": null } });
     expect(getWs("pebble")!.repos[0]!.check).toBeNull();
-    expect(getWs("pebble")!.memory).toEqual(["use pnpm"]);
     await expect(run("workspace.update", { workspace: "pebble", checks: { "you/nope": "x" } })).rejects.toThrow(/unknown repo/);
-
-    // Worker models: merged per CLI, null clears one, a bad id is refused.
-    await run("workspace.update", { workspace: "pebble", worker_models: { codex: "gpt-5.6-terra", "claude-code": "opus" } });
-    expect(getWs("pebble")?.worker_models).toEqual({ codex: "gpt-5.6-terra", "claude-code": "opus" });
-    await run("workspace.update", { workspace: "pebble", worker_models: { codex: null } });
-    expect(getWs("pebble")?.worker_models).toEqual({ "claude-code": "opus" });
-    await expect(run("workspace.update", { workspace: "pebble", worker_models: { antigravity: "--help" } })).rejects.toThrow(/bad model id/);
-    await run("workspace.update", { workspace: "pebble", worker_models: { "claude-code": null } });
-    expect(getWs("pebble")?.worker_models).toBeUndefined();
   });
 
-  it("archive calls the workers hook, restore flips back", async () => {
-    await run("workspace.archive", { workspace: "pebble", workers: "stop" });
-    expect(stopped).toEqual(["pebble"]);
+  it("archive and restore flip the flag idempotently", async () => {
+    await run("workspace.archive", { workspace: "pebble" });
     expect(getWs("pebble")!.archived).toBe(true);
     await run("workspace.restore", { workspace: "pebble" });
     expect(getWs("pebble")!.archived).toBe(false);
-    await run("workspace.archive", { workspace: "pebble", workers: "finish" });
-    expect(finished).toEqual(["pebble"]);
-  });
-
-  it("a duplicate command id does nothing twice", async () => {
-    await run("workspace.archive", { workspace: "pebble", workers: "stop" }, "same");
-    await run("workspace.archive", { workspace: "pebble", workers: "stop" }, "same");
+    await run("workspace.archive", { workspace: "pebble" }, "same");
+    await run("workspace.archive", { workspace: "pebble" }, "same");
     expect(getWs("pebble")!.archived).toBe(true);
   });
 });
 
 describe("repo.add and repo.remove", () => {
   beforeEach(async () => {
-    await run("workspace.create", { name: "Pebble", source: { kind: "github", repos: ["you/pebble-api"] }, ...providers });
+    await run("workspace.create", { name: "Pebble", source: { kind: "github", repos: ["you/pebble-api"] } });
   });
 
-  it("adds a clone and logs a user_action", async () => {
+  it("adds a clone and rejects duplicates", async () => {
     await run("repo.add", { workspace: "pebble", repo: "you/pebble-web" });
     expect(getWs("pebble")!.repos.map((r) => r.id)).toEqual(["you/pebble-api", "you/pebble-web"]);
-    expect(h.store.readEvents("agent:pebble").at(-1)).toMatchObject({ type: "user_action", action: "add_repo", repo: "you/pebble-web", source: "ios" });
     await expect(run("repo.add", { workspace: "pebble", repo: "you/pebble-web" })).rejects.toThrow(/already/);
   });
 
-  it("removes a clean repo and its checkout, and logs it", async () => {
+  it("removes a clean repo and its checkout", async () => {
     await run("repo.add", { workspace: "pebble", repo: "you/pebble-web" });
     const path = join(root, "pebble", "pebble-web");
     const res = (await run("repo.remove", { workspace: "pebble", repo: "you/pebble-web" })) as { checkout_deleted: boolean };
     expect(res.checkout_deleted).toBe(true);
     expect(existsSync(path)).toBe(false);
     expect(getWs("pebble")!.repos.map((r) => r.id)).toEqual(["you/pebble-api"]);
-    expect(h.store.readEvents("agent:pebble").at(-1)).toMatchObject({ action: "remove_repo", repo: "you/pebble-web" });
   });
 
   it("keeps the checkout when it holds unpushed work, and re-add reuses it", async () => {
@@ -206,19 +198,15 @@ describe("workspace.delete", () => {
   const folder = () => join(root, "pebble");
   const repoPath = () => join(folder(), "pebble-api");
   beforeEach(async () => {
-    await run("workspace.create", { name: "Pebble", source: { kind: "github", repos: ["you/pebble-api"] }, ...providers });
-    h.store.upsert("tasks", "7", { id: 7, workspace: "pebble" }, "pebble");
-    h.store.upsert("prs", "9", { id: 9, workspace: "pebble" }, "pebble");
+    await run("workspace.create", { name: "Pebble", source: { kind: "github", repos: ["you/pebble-api"] } });
   });
 
-  it("deletes a clean workspace: folder, rows, tasks, prs", async () => {
+  it("deletes a clean workspace: folder and repo rows", async () => {
     const res = await run("workspace.delete", { workspace: "pebble" });
     expect(res).toEqual({ deleted: true });
     expect(existsSync(folder())).toBe(false);
     expect(getWs("pebble")).toBeUndefined();
     expect(h.store.list("repos", "pebble")).toEqual([]);
-    expect(h.store.list("tasks", "pebble")).toEqual([]);
-    expect(h.store.list("prs", "pebble")).toEqual([]);
     expect(h.states.at(-1)).toMatchObject({ entity: "workspace", id: "pebble", value: null });
   });
 

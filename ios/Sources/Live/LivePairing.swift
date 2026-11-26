@@ -16,9 +16,8 @@ final class LivePairModel {
         error = nil
         defer { busy = false }
         do {
-            _ = try await store.ensureLive().connect(name: host)
+            _ = try await store.connect(name: host)
             UserDefaults.standard.set(PairedMachine.tailnetName(host), forKey: "oasis.lastHost")
-            store.enterLive()
             return true
         } catch {
             withAnimation { self.error = error.localizedDescription }
@@ -108,31 +107,5 @@ struct LivePairSheet: View {
         }
         .presentationDetents([.large])
         .presentationBackground(T.canvas)
-    }
-}
-
-/// Demo or live, under Devices in Profile. Live needs a connected Mac; picking it without one opens the name form.
-struct DataSourceCard: View {
-    @Environment(AppStore.self) private var store
-    @State private var pairing = false
-
-    var body: some View {
-        Card {
-            Row(icon: "database-check", title: "Data",
-                detail: store.mode == .demo ? "Scripted demo. Nothing is sent to a Mac." : "Live from your Mac.") { EmptyView() }
-            Segmented(options: [(DataMode.demo, "Demo"), (DataMode.live, "Live Mac")],
-                      selection: Binding(get: { store.mode }, set: { choose($0) }))
-                .padding(.horizontal, 12).padding(.bottom, 12)
-        }
-        .sheet(isPresented: $pairing) { LivePairSheet() }
-    }
-
-    private func choose(_ mode: DataMode) {
-        guard mode != store.mode else { return }
-        switch mode {
-        case .demo: store.enterDemo()
-        case .live:
-            if store.ensureLive().hasPairedMachines { store.enterLive() } else { pairing = true }
-        }
     }
 }

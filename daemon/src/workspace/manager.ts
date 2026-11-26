@@ -1,19 +1,22 @@
 // Disk and git side of workspaces. No store access: handlers decide what to write.
 
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import type { Repo } from "../contract/index.ts";
 import type { GitHub } from "../github/gh.ts";
-import { checkUnpushedWork, defaultBranch, hasUnpushedWork, isRepo, originSlug, type UnpushedWork } from "../github/git.ts";
+import { checkUnpushedWork, defaultBranch, git, hasRemote, hasUnpushedWork, isRepo, originSlug, type UnpushedWork } from "../github/git.ts";
 
 /** A segment starts with a letter, digit or underscore: no `.`, `..`, leading `-` or `.`. */
 const SEG = "[A-Za-z0-9_][A-Za-z0-9_.-]*";
 export const SLUG_RE = new RegExp(`^${SEG}/${SEG}$`);
 const NAME_RE = new RegExp(`^${SEG}$`);
 
-export function defaultRoot(): string {
-  return join(homedir(), "Oasis");
+export function defaultRoot(userHome: string = homedir(), dataRoot: string = join(userHome, ".oasis")): string {
+  const modern = join(userHome, "Workspaces");
+  const legacy = join(userHome, "Oasis");
+  if (!existsSync(modern) && (existsSync(legacy) || existsSync(join(dataRoot, "data", "oasis.db")))) return legacy;
+  return modern;
 }
 
 export function slugify(name: string): string {
@@ -22,24 +25,34 @@ export function slugify(name: string): string {
   return s;
 }
 
+export function expandPath(input: string, userHome: string = homedir()): string {
+  const t = input.trim();
+  if (t === "~") return resolve(userHome);
+  if (t.startsWith("~/")) return resolve(join(userHome, t.slice(2)));
+  return resolve(t);
+}
+
 export class WorkspaceManager {
   readonly root: string;
+  readonly userHome: string;
 
   constructor(
     private readonly gh: GitHub,
     root: string = defaultRoot(),
+    userHome: string = homedir(),
   ) {
     this.root = resolve(root);
+    this.userHome = resolve(userHome);
   }
 
   folderFor(id: string): string {
     return join(this.root, id);
   }
 
-  /** A folder source may not sit at or inside the Oasis root: those folders are Oasis's own. */
+  /** A folder source may not sit at or inside the Workspace Home: those folders are Oasis's own. */
   assertOutsideRoot(path: string): void {
-    const p = resolve(path);
-    if (p === this.root || p.startsWith(this.root + sep)) throw new Error(`folder is inside the Oasis root: ${p}`);
+    const p = expandPath(path, this.userHome);
+    if (p === this.root || p.startsWith(this.root + sep)) throw new Error(`folder is inside the workspace root: ${p}`);
   }
 
   /** Create an empty managed folder; fails when it already exists. */
@@ -70,7 +83,6 @@ export class WorkspaceManager {
     const name = slug.split("/")[1] as string;
     const dest = join(folder, name);
     if (existsSync(dest)) {
-      // Re-adding a repo whose checkout stayed on disk: reuse it when it is the same repo.
       if (isRepo(dest) && (await originSlug(dest)) === slug) return this.describe(workspace, dest, slug);
       throw new Error(`${dest} already exists`);
     }
@@ -78,17 +90,58 @@ export class WorkspaceManager {
     return this.describe(workspace, dest, slug);
   }
 
-  /** `gh repo create`, private by default. `repo` is "name" or "owner/name". */
-  async createRepo(workspace: string, folder: string, repo: string): Promise<Repo> {
+  /** `gh repo create`, private by default unless `isPrivate === false`. */
+  async createRepo(workspace: string, folder: string, repo: string, isPrivate = true): Promise<Repo> {
     const name = repo.split("/").pop() as string;
     if (!NAME_RE.test(name) || (repo.includes("/") && !SLUG_RE.test(repo))) throw new Error(`bad repo name: ${repo}`);
-    await this.gh.createRepo(repo, folder);
+    await this.gh.createRepo(repo, folder, { private: isPrivate });
     return this.describe(workspace, join(folder, name), repo.includes("/") ? repo : undefined);
+  }
+
+  /** Initialize git if needed, attach an existing or newly created GitHub repo as `origin`, and push. */
+  async attachGithub(
+    workspace: string,
+    wsFolder: string,
+    subpath: string | undefined,
+    repo: string,
+    opts: { private?: boolean; create?: boolean } = {},
+  ): Promise<Repo> {
+    const name = repo.split("/").pop() as string;
+    if (!NAME_RE.test(name) || (repo.includes("/") && !SLUG_RE.test(repo))) throw new Error(`bad repo name: ${repo}`);
+    const base = realpathSync(wsFolder);
+    const dir = subpath ? realpathSync(join(base, subpath)) : base;
+    if (dir !== base && !dir.startsWith(base + sep)) throw new Error(`path is outside workspace: ${subpath}`);
+    if (await hasRemote(dir).catch(() => false)) {
+      const existing = await originSlug(dir);
+      if (existing) throw new Error(`folder already has origin remote: ${existing}`);
+    }
+    if (!isRepo(dir)) {
+      try {
+        await git(dir, "init", "-b", "main");
+      } catch {
+        await git(dir, "init");
+      }
+    }
+    const hasCommit = await git(dir, "rev-parse", "--verify", "HEAD").then(() => true, () => false);
+    if (!hasCommit) {
+      await git(dir, "add", "-A");
+      const staged = await git(dir, "status", "--porcelain");
+      await git(dir, "commit", ...(staged ? [] : ["--allow-empty"]), "-m", "Initial commit");
+    }
+    if (opts.create !== false) {
+      await this.gh.createRepoFromSource(repo, dir, { private: opts.private ?? true });
+    } else {
+      const slug = repo.includes("/") ? repo : repo;
+      const branch = await git(dir, "rev-parse", "--abbrev-ref", "HEAD");
+      await git(dir, "remote", "add", "origin", `https://github.com/${slug}.git`);
+      await git(dir, "push", "-u", "origin", branch || "main");
+    }
+    return this.describe(workspace, dir, repo.includes("/") ? repo : undefined);
   }
 
   /** An existing folder: itself a repo, or holding repos one level down, or empty of repos (no remote). */
   async inspectFolder(workspace: string, folder: string): Promise<Repo[]> {
-    const dir = resolve(folder);
+    const dir = expandPath(folder, this.userHome);
     if (!existsSync(dir)) throw new Error(`folder not found: ${dir}`);
     if (isRepo(dir)) return [await this.describe(workspace, dir)];
     const repos: Repo[] = [];

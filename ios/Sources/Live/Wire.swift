@@ -89,12 +89,8 @@ struct LogEvent {
 
 enum ServerFrame {
     case snapshot(JSON)
-    case event(LogEvent)
     case state(entity: String, id: String, value: JSON?)
     case ack(id: String, ok: Bool, error: String?, result: JSON?)
-    case dictation(JSON)
-    /// Streamed text of the lead's reply. Not stored or replayed; the `assistant_text` event replaces it.
-    case delta(session: String, turn: Int, text: String)
     case paired(token: String, machine: JSON)
     case error(code: String, message: String?)
     /// A frame type this build does not know. Ignored, never an error.
@@ -104,19 +100,13 @@ enum ServerFrame {
         switch json["type"]?.string ?? "" {
         case "snapshot":
             self = .snapshot(json)
-        case "event":
-            if let e = json["event"], let ev = LogEvent(e) { self = .event(ev) } else { self = .unknown("event") }
         case "state":
             self = .state(entity: json["entity"]?.string ?? "",
                           id: json["id"]?.string ?? json["id"]?.int.map(String.init) ?? "",
                           value: json["value"])
         case "ack":
             self = .ack(id: json["id"]?.string ?? "", ok: json["ok"]?.bool ?? false, error: json["error"]?.string ?? json["error"]?["code"]?.string,
-                          result: json["result"] ?? json["name_hint"].map { .obj(["name_hint": $0]) } ?? json["error"]?["name_hint"].map { .obj(["name_hint": $0]) })
-        case "dictation":
-            self = .dictation(json)
-        case "delta":
-            if let s = json["session"]?.string, let t = json["text"]?.string { self = .delta(session: s, turn: json["turn"]?.int ?? 0, text: t) } else { self = .unknown("delta") }
+                          result: json["result"])
         case "paired":
             self = .paired(token: json["token"]?.string ?? "", machine: json["machine"] ?? .null)
         case "error":
@@ -131,9 +121,8 @@ enum ServerFrame {
 
 enum ClientFrame {
     /// `token` is nil on the tailnet: the daemon checks the connection's Tailscale identity instead.
-    static func hello(token: String?, version: String, cursors: [String: Int]) -> JSON {
-        .obj(["type": .string("hello"), "token": JSON.str(token), "app_version": .string(version),
-              "cursors": .object(cursors.mapValues { .number(Double($0)) })])
+    static func hello(token: String?, version: String) -> JSON {
+        .obj(["type": .string("hello"), "token": JSON.str(token), "app_version": .string(version)])
     }
 }
 
@@ -157,8 +146,11 @@ struct OutCommand: Codable, Identifiable {
 
 enum Wire {
     /// docs/protocol.md "Queues while away" = Yes (`QUEUEABLE_COMMANDS` in daemon/src/contract/commands.ts).
-    static let queueable: Set<String> = ["chat.send", "ask.answer", "approval.allow", "approval.deny", "task.note",
-                                         "task.approve", "task.deny", "task.steer", "pr.request_changes", "attachment.upload"]
+    /// Commands queued while offline and replayed in order once the link returns.
+    static let queueable: Set<String> = [
+        "workspace.update", "workspace.archive", "workspace.restore",
+        "settings.update", "device.revoke",
+    ]
 
     private static func formatter(_ options: ISO8601DateFormatter.Options) -> ISO8601DateFormatter {
         let f = ISO8601DateFormatter(); f.formatOptions = options; return f

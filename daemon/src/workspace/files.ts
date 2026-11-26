@@ -2,11 +2,12 @@
 // workspace folder and must stay inside it after symlinks resolve; `.git` folders are never listed or read.
 
 import { open, readdir, realpath, stat } from "node:fs/promises";
-import { isAbsolute, join, relative, sep } from "node:path";
-import type { FsChunk, FsDir, FsEntry, Repo, Workspace } from "../contract/index.ts";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { FsChunk, FsDir, FsEntry, HostDir, HostFsEntry, Repo, Workspace } from "../contract/index.ts";
 import type { Clock } from "../core/interfaces.ts";
 import type { Store } from "../store/index.ts";
-import { git as realGit } from "../github/git.ts";
+import { git as realGit, hasRemote, isRepo, originSlug } from "../github/git.ts";
 
 /** Bytes per `fs.read` reply. The app asks again from `next_offset` for the rest. */
 export const FS_CHUNK = 1024 * 1024;
@@ -37,9 +38,45 @@ export function parseStatusZ(text: string): Map<string, GitState> {
 }
 
 export class FileReader {
-  constructor(private readonly deps: { store: Store; clock: Clock; git?: GitFn }) {}
+  constructor(private readonly deps: { store: Store; clock: Clock; git?: GitFn; userHome?: string }) {}
 
   private get git(): GitFn { return this.deps.git ?? realGit; }
+
+  /** Lists directories on the Mac for attaching an existing folder (`fs.browse`). */
+  async browse(inputPath?: string): Promise<HostDir> {
+    const home = resolve(this.deps.userHome ?? homedir());
+    const raw = inputPath?.trim();
+    const target = !raw || raw === "~"
+      ? home
+      : raw.startsWith("~/")
+        ? resolve(join(home, raw.slice(2)))
+        : resolve(raw);
+    const abs = await realpath(target).catch(() => { throw new Error(`folder not found: ${target}`); });
+    const dirents = (await readdir(abs, { withFileTypes: true }))
+      .filter((d) => d.isDirectory() && !d.name.startsWith("."));
+    const entries: HostFsEntry[] = [];
+    for (const d of dirents) {
+      const p = join(abs, d.name);
+      const repo = isRepo(p);
+      const slug = repo ? (await originSlug(p).catch(() => null)) ?? undefined : undefined;
+      const remote = repo ? await hasRemote(p).catch(() => false) : undefined;
+      entries.push({
+        name: d.name,
+        path: p,
+        is_repo: repo,
+        ...(slug ? { repo_slug: slug } : {}),
+        ...(remote !== undefined ? { has_remote: remote } : {}),
+      });
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+    const parent = dirname(abs);
+    return {
+      path: abs,
+      ...(parent !== abs ? { parent } : {}),
+      entries: entries.slice(0, FS_LIST_MAX),
+      read_at: this.deps.clock.now().toISOString(),
+    };
+  }
 
   private workspace(id: string): Workspace {
     const ws = this.deps.store.get<Workspace>("workspaces", id);

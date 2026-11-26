@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 // The workspace folder on the Mac, browsed like the Files app. Live mode reads `fs.list` and downloads with `fs.read`
 // a chunk at a time (docs/protocol.md); a downloaded file lands in Caches under its own name, so Quick Look and the
-// share sheet see the real name and type. Demo mode browses a small tree built from the workspace's repos.
+// share sheet see the real name and type.
 
 // MARK: - Model
 
@@ -77,7 +77,7 @@ struct FileError: LocalizedError {
 
 extension AppStore {
     func loadFolder(_ ws: String, _ path: String, hidden: Bool) {
-        guard mode == .live, let live else { return }
+        guard let live else { return }
         let m = machine(of: ws)
         let key = FileHub.key(m, ws, path)
         live.read("fs.list", .obj(["workspace": .string(ws), "path": .string(path), "hidden": hidden ? .bool(true) : nil]), machine: m) { [weak self] err in
@@ -86,7 +86,7 @@ extension AppStore {
     }
 
     func folder(_ ws: String, _ path: String, hidden: Bool) -> FsFolder? {
-        mode == .live ? fileHub.dirs[FileHub.key(machine(of: ws), ws, path)] : DemoFiles.folder(self, ws, path, hidden: hidden)
+        fileHub.dirs[FileHub.key(machine(of: ws), ws, path)]
     }
 
     /// Where a file from the Mac is kept on the phone: Caches/OasisFiles/<machine>/<workspace>/<path>.
@@ -100,7 +100,6 @@ extension AppStore {
         let m = machine(of: ws)
         let key = FileHub.key(m, ws, path)
         let url = localURL(m, ws, path)
-        if mode != .live { return try DemoFiles.write(self, ws, path, to: url) }
         if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
            let s = size, (attrs[.size] as? Int) == s,
            let mod = modified, let have = attrs[.modificationDate] as? Date, abs(have.timeIntervalSince(mod)) < 1 {
@@ -252,7 +251,7 @@ struct FileBrowserView: View {
                 } else {
                     Card(padding: 16) {
                         if let err = store.fileHub.errors[key] { Text(err).font(.sans(15)).foregroundStyle(T.ink2) }
-                        else if store.mode == .live && store.link(of: store.machine(of: workspace)) != .live { Text("Waiting for your Mac").font(.sans(15)).foregroundStyle(T.ink2) }
+                        else if store.link(of: store.machine(of: workspace)) != .live { Text("Waiting for your Mac").font(.sans(15)).foregroundStyle(T.ink2) }
                         else { HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Reading the folder on your Mac").font(.sans(15)).foregroundStyle(T.ink2) } }
                     }
                 }
@@ -260,7 +259,6 @@ struct FileBrowserView: View {
             .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 32)
         }
         .background(T.canvas)
-        .refreshable { store.loadFolder(workspace, path, hidden: hidden) }
         .task(id: hidden) { store.loadFolder(workspace, path, hidden: hidden) }
         .sheet(item: $shareURL) { ShareSheet(items: [$0]).presentationDetents([.medium, .large]) }
         .alert("Couldn't get the file", isPresented: Binding(get: { shareError != nil }, set: { if !$0 { shareError = nil } })) {
@@ -269,11 +267,14 @@ struct FileBrowserView: View {
         .floatingHeader { BackButton() } center: {
             HeaderTitle(title: title, subtitle: path.contains("/") ? (path as NSString).deletingLastPathComponent : nil)
         } trailing: {
-            CircleMenu(icon: "more-horiz", label: "Folder options", items: [
-                MenuItem(title: hidden ? "Hide hidden files" : "Show hidden files", icon: hidden ? "eye-closed" : "eye", dividerAfter: true) { hidden.toggle() },
-            ] + FileSort.allCases.map { s in
-                MenuItem(title: "Sort by \(s.rawValue.lowercased())" + (sort == s ? " ✓" : ""), icon: "sort") { sort = s }
-            })
+            HStack(spacing: 8) {
+                RefreshButton { store.loadFolder(workspace, path, hidden: hidden) }
+                CircleMenu(icon: "more-horiz", label: "Folder options", items: [
+                    MenuItem(title: hidden ? "Hide hidden files" : "Show hidden files", icon: hidden ? "eye-closed" : "eye", dividerAfter: true) { hidden.toggle() },
+                ] + FileSort.allCases.map { s in
+                    MenuItem(title: "Sort by \(s.rawValue.lowercased())" + (sort == s ? " ✓" : ""), icon: "sort") { sort = s }
+                })
+            }
         }
     }
 
@@ -480,69 +481,4 @@ struct ShareSheet: UIViewControllerRepresentable {
     let items: [Any]
     func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: items, applicationActivities: nil) }
     func updateUIViewController(_ c: UIActivityViewController, context: Context) {}
-}
-
-// MARK: - Demo data
-
-/// Demo mode's folder: each repo with a plausible layout. Files are written on open so preview and share work.
-@MainActor
-enum DemoFiles {
-    private static func ago(_ h: Double) -> Date { Date().addingTimeInterval(-h * 3600) }
-
-    private static func tree(_ store: AppStore, _ ws: String) -> [String: [FsItem]] {
-        guard let w = store.workspace(ws) else { return [:] }
-        var t: [String: [FsItem]] = [:]
-        t[""] = w.allRepos.enumerated().map { i, r in FsItem(name: w.dir(of: r), kind: .dir, modified: ago(Double(i) + 2), git: i == 0 ? "modified" : nil, repo: r) }
-            + [FsItem(name: "notes.md", kind: .file, size: 412, modified: ago(30)), FsItem(name: ".oasis", kind: .dir, modified: ago(48))]
-        for (i, r) in w.allRepos.enumerated() {
-            let d = w.dir(of: r)
-            t[d] = [
-                FsItem(name: "Sources", kind: .dir, modified: ago(3), git: i == 0 ? "modified" : nil),
-                FsItem(name: "docs", kind: .dir, modified: ago(26)),
-                FsItem(name: "README.md", kind: .file, size: 1840, modified: ago(26)),
-                FsItem(name: "screenshot.png", kind: .file, size: 48_210, modified: ago(72)),
-                FsItem(name: "Package.swift", kind: .file, size: 612, modified: ago(200)),
-                FsItem(name: ".gitignore", kind: .file, size: 64, modified: ago(400)),
-            ]
-            t[d + "/Sources"] = [
-                FsItem(name: "App.swift", kind: .file, size: 2304, modified: ago(3), git: i == 0 ? "modified" : nil),
-                FsItem(name: "Model.swift", kind: .file, size: 5120, modified: ago(20)),
-                FsItem(name: "Plates.swift", kind: .file, size: 980, modified: ago(1), git: i == 0 ? "untracked" : nil),
-            ]
-            t[d + "/docs"] = [FsItem(name: "setup.md", kind: .file, size: 720, modified: ago(26))]
-        }
-        t[".oasis"] = [FsItem(name: "env.yml", kind: .file, size: 140, modified: ago(48))]
-        return t
-    }
-
-    static func folder(_ store: AppStore, _ ws: String, _ path: String, hidden: Bool) -> FsFolder? {
-        guard let list = tree(store, ws)[path] else { return nil }
-        let repo = store.workspace(ws).flatMap { w in w.allRepos.first { path == w.dir(of: $0) || path.hasPrefix(w.dir(of: $0) + "/") } }
-        return FsFolder(path: path, entries: list.filter { hidden || !$0.name.hasPrefix(".") }, repo: repo, readAt: Date())
-    }
-
-    static func write(_ store: AppStore, _ ws: String, _ path: String, to url: URL) throws -> URL {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if url.pathExtension == "png" {
-            let img = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 400)).pngData { c in
-                UIColor(red: 0.97, green: 0.95, blue: 0.9, alpha: 1).setFill(); c.fill(CGRect(x: 0, y: 0, width: 600, height: 400))
-                UIColor(red: 0.08, green: 0.4, blue: 0.75, alpha: 1).setFill(); c.fill(CGRect(x: 40, y: 40, width: 520, height: 60))
-                UIColor(red: 0.85, green: 0.82, blue: 0.75, alpha: 1).setFill()
-                for i in 0..<5 { c.fill(CGRect(x: 40, y: 130 + i * 48, width: 520 - i * 60, height: 28)) }
-            }
-            try img.write(to: url)
-        } else {
-            let name = url.lastPathComponent
-            let body: String = switch name {
-            case "README.md": "# \(store.workspace(ws)?.name ?? ws)\n\nSet up with `swift build`, then run the app from Xcode.\n\n## Layout\n\n- `Sources/`: the app\n- `docs/`: setup notes\n"
-            case "notes.md": "Notes\n\n- Plate math rounds to the nearest 2.5 kg.\n- Ask before changing the rest timer defaults.\n"
-            case "Package.swift": "// swift-tools-version: 6.0\nimport PackageDescription\n\nlet package = Package(\n    name: \"App\",\n    targets: [.executableTarget(name: \"App\", path: \"Sources\")]\n)\n"
-            case ".gitignore": ".build/\nDerivedData/\n*.xcuserstate\n"
-            case "env.yml": "vars:\n  API_URL: { kind: config }\n  API_TOKEN: { tier: dev }\n"
-            default: "import Foundation\n\n// \(name)\nstruct \(url.deletingPathExtension().lastPathComponent) {\n    var plates: [Double] = [25, 20, 15, 10, 5, 2.5]\n\n    func load(for total: Double, bar: Double = 20) -> [Double] {\n        var left = (total - bar) / 2\n        return plates.compactMap { p in\n            guard left >= p else { return nil }\n            left -= p\n            return p\n        }\n    }\n}\n"
-            }
-            try Data(body.utf8).write(to: url)
-        }
-        return url
-    }
 }
