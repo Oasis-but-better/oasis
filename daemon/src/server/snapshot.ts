@@ -3,7 +3,7 @@
 import type {
   EnvState, TailnetPeerInfo, KeepAwakeState, ReadinessCheck, LeadCatalogProvider, ToolStatus, Plan, WorkerCliStatus, PlanLimit, PullRequest, Repo, Settings, SnapshotFrame, Task, UsageSummary, WeekStats, Workspace,
 } from "../contract/index.ts";
-import { WORKER_PROVIDERS } from "../contract/index.ts";
+import { WORKER_PROVIDERS, isActiveProvider } from "../contract/index.ts";
 import type { Store } from "../store/index.ts";
 import { workerCapabilities } from "../workers/capabilities.ts";
 
@@ -80,7 +80,7 @@ export function buildSnapshot(store: Store, machine: MachineInfo, usage?: () => 
     tasks: store.list<Task>("tasks").filter((t) => isProvider(t.provider)),
     prs: store.list<PullRequest>("prs"),
     plans: store.list<Plan>("plans"),
-    plan_limits: store.list<PlanLimit>("limits").filter((l) => isProvider(l.provider)),
+    plan_limits: store.list<PlanLimit>("limits").filter((l) => isActiveProvider(l.provider)),
     usage: usage ? usage() : EMPTY_USAGE,
     settings: cleanSettings({ ...DEFAULT_SETTINGS, ...(store.get<Partial<Settings>>("settings", "global") ?? {}) }),
     ...(leadCatalog ? { lead_catalog: leadCatalog() } : {}),
