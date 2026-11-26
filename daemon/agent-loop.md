@@ -96,7 +96,7 @@ The rule from the contract holds: read-only calls collapse into the turn's tools
 
 Three layers, most stable first, so the provider's prefix cache covers as much as possible:
 
-1. **Core** (same for every workspace): the role, the tool rules above, how to write a worker brief, when to ask and when to act, and the pushback level.
+1. **Core** (same for every workspace): the role, the tool rules above, how to write a worker brief (with a playbook per plan task), when to ask and when to act, the Oasis note (skills in `~/.oasis/skills`, the lead's rules in `skills/lead/SKILL.md`; see [playbooks.md](playbooks.md)), and the pushback level. The lead's Read, Glob, Grep and read-only commands may read `~/.oasis/skills` as well as the repos; `~/.oasis/skills` is the only home path a command may name.
 2. **Workspace** (changes only when settings change): repos and their check commands, default worker provider, and the memory notes. The app says "the agent reads these at the start of every session", so a memory change takes effect at the next session start or compaction, not mid-session.
 3. **Live state** is not in the system prompt. It goes in a `context` event appended before each request: open tasks with status, open PRs, the current plan version, plan-limit headroom per worker provider, and the active decisions (one line each, derived from the log). It is logged, so the model's input stays reconstructable.
 

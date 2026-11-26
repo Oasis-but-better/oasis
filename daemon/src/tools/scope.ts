@@ -1,7 +1,9 @@
-// Path scope: every path the lead may read must resolve inside one of the workspace's repos.
+// Path scope: every path the lead may read must resolve inside one of the workspace's repos, or inside the Oasis
+// skills package (`~/.oasis/skills`, daemon/playbooks.md), which every agent may read.
 
 import { realpathSync } from "node:fs";
-import { isAbsolute, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve, sep } from "node:path";
 
 import type { Repo } from "../contract/index.ts";
 import { InputError } from "./util.ts";
@@ -18,13 +20,16 @@ function inside(root: string, p: string): boolean {
 export function scopedPath(repos: Repo[], base: string, p: string): string {
   if (p.includes("\0")) throw new InputError("path contains a NUL byte");
   const roots: string[] = [];
-  for (const r of repos) {
+  const skills = join(process.env.OASIS_USER_HOME ?? homedir(), ".oasis", "skills");
+  for (const r of [...repos, { path: skills }]) {
     try {
       roots.push(realpathSync(r.path));
     } catch {
       // A repo folder that is gone cannot match anything.
     }
   }
+  // `~/` as a shell would expand it, so `cat ~/.oasis/skills/INDEX.md` is checked where it really reads.
+  if (p === "~" || p.startsWith("~/")) p = join(process.env.OASIS_USER_HOME ?? homedir(), p.slice(2));
   const lex = isAbsolute(p) ? resolve(p) : resolve(base, p);
   let resolved: string;
   try {

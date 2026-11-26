@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { keychainKeySource, startDaemon as startDaemonProcess } from "../daemon/index.ts";
 import { openVault } from "../daemon/vault.ts";
 import { advertise, createTailnet } from "../server/index.ts";
+import { ensureSkillsLink, skillsLinked } from "../skills/skills.ts";
 import { Store } from "../store/index.ts";
 import { defaultBrowserPaths, playwrightLauncher } from "../tools/index.ts";
 import type { CliContext } from "./context.ts";
@@ -105,6 +106,8 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
       : `${ctx.clock.now().toISOString()} browser tools off: no Chrome at ${browserPaths.chromeDir}; run \`oasis setup\``,
   );
   const machineId = host.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+  // ~/.oasis/skills → this build's skills package (daemon/playbooks.md, "Setup on any machine").
+  ctx.io.say(`${ctx.clock.now().toISOString()} skills: ${ensureSkillsLink(ctx.paths.userHome).message}`);
   const daemon = await startDaemonProcess({
     dataDir: ctx.paths.data,
     workspacesRoot: ctx.paths.workspaces,
@@ -114,6 +117,7 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
     balanceFetch: globalThis.fetch,
     cliRunner: realRunner,
     openedVault: vault,
+    skillsLinked: () => skillsLinked(ctx.paths.userHome),
     ...(browser ? { browser: playwrightLauncher(browserPaths) } : {}),
   }).catch((e: unknown) => {
     releasePid();

@@ -6,6 +6,7 @@ import type {
   AgentLogEvent, ApprovalScope, FileChange, LogEvent, PermissionMode, Phase, PlanLimit, PullRequest, Repo, RunDiff, Settings, Task, TaskRequest, TaskStatus, WorkerEvent, WorkerProvider, Workspace,
 } from "../contract/index.ts";
 import { isActiveProvider } from "../contract/index.ts";
+import { oasisNote } from "../skills/skills.ts";
 import { decisionsBrief } from "../agent/decisions.ts";
 import type { Bus, Clock, LimitReader, WorkerStartSpec } from "../core/index.ts";
 import { systemClock } from "../core/clock.ts";
@@ -51,12 +52,14 @@ export const WORKER_RULES = [
   `- Write the PR description to ${PR_DIR}/body.md in the worktree, in Markdown: what changed, why, how you checked it, and the evidence. Save screenshots and recordings in ${PR_DIR}/ and embed each one as ![what it shows](./name.png). Oasis uploads them with the PR. ${PR_DIR}/ is never committed. To change the PR description later, edit that file and stop.`,
   "- Do not push, open or edit PRs yourself (no gh pr create or gh pr edit).",
   "- Use `oasis run <profile>` for anything that needs environment values (API keys, URLs, test accounts). Never look for the values: not in files, shell history or the Keychain. If a profile is missing or unapproved, say so in your summary.",
-  "- Stay inside this worktree and the repo. Do not read the home folder, shell history, other projects, or credential and config files outside the repo.",
+  "- Stay inside this worktree and the repo. Do not read the home folder, shell history, other projects, or credential and config files outside the repo. The one exception: read the Oasis skills in ~/.oasis/skills (never write there).",
   "- End with a short summary of what you changed and why. It is the PR description when there is no body.md.",
 ].join("\n");
 
 export interface EnqueueInput {
   task: number;
+  /** The playbook (daemon/playbooks.md). Absent = `feature`. Its path goes in the Oasis note at the top of the brief. */
+  playbook?: string;
   workspace: string;
   repo?: string;
   title: string;
@@ -231,7 +234,7 @@ export class WorkerManager {
     const provider = i.provider ?? ws.worker_provider;
     const model = checkModel(i.model) ?? this.workspaceModel(i.workspace, provider);
     const rt: Rt = {
-      id: i.task, workspace: i.workspace, repoId: repo?.id, title: i.title, brief: [i.brief, WORKER_RULES, this.decisionsBlock(i.workspace)].filter(Boolean).join("\n\n"),
+      id: i.task, workspace: i.workspace, repoId: repo?.id, title: i.title, brief: [oasisNote({ playbook: i.playbook ?? "feature" }), i.brief, WORKER_RULES, this.decisionsBlock(i.workspace)].filter(Boolean).join("\n\n"),
       criteria: i.criteria ?? [], provider, started: false, active: false, failures: 0, retrying: false,
       sessions: 1, summary: "", notes: [], ...(model ? { model } : {}), ...(i.branch ? { wantBranch: i.branch } : {}),
       ...(i.check?.trim() ? { check: i.check.trim() } : {}), ...(i.permission ? { permission: i.permission } : {}),
@@ -240,7 +243,7 @@ export class WorkerManager {
     const task: Task = {
       id: i.task, workspace: i.workspace, ...(repo ? { repo: repo.id } : {}), title: i.title, branch: "",
       check_command: rt.check ?? repo?.check ?? "", status: { kind: "queued" }, turn: 0,
-      criteria: rt.criteria.map((text) => ({ text, done: false })), provider, ...(model ? { model } : {}),
+      criteria: rt.criteria.map((text) => ({ text, done: false })), provider, playbook: i.playbook ?? "feature", ...(model ? { model } : {}),
       ...(i.permission ? { permission: i.permission } : {}),
     };
     this.deps.store.transaction((tx) => {

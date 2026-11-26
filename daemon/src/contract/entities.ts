@@ -65,6 +65,8 @@ export interface Task {
   turn: number;
   criteria: Criterion[];
   provider: WorkerProvider;
+  /** The playbook the worker follows (daemon/playbooks.md). Absent on tasks from before playbooks. */
+  playbook?: string;
   /** The model the worker ran with (`--model`). Absent = the CLI's default. */
   model?: string;
   /** What the worker may do without asking. Absent = `auto`. */
@@ -225,6 +227,8 @@ export interface GhPrDetail extends GhPrRow {
 export interface PlanTask {
   title: string;
   repo: string;
+  /** The playbook the worker follows (daemon/playbooks.md): an id from `~/.oasis/skills/INDEX.md`. Absent = `feature`. */
+  playbook?: string;
   criteria: string[];
   check?: string;
   evidence?: string;

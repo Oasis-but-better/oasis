@@ -6,6 +6,7 @@
 //   3. Live state is not here: it goes in a `context` event before each request (request.ts).
 
 import type { Pushback, Workspace } from "../contract/index.ts";
+import { oasisNote } from "../skills/skills.ts";
 import type { Clock } from "../core/index.ts";
 import type { Store } from "../store/index.ts";
 
@@ -19,7 +20,7 @@ Tools:
 
 Environment: environment values (API keys, tokens, URLs, test accounts) exist only in the vault. Never ask the user to paste them in chat; use oasis.env_request to ask for them by name. oasis.env_status shows what is set; oasis.env_propose proposes the repo's .oasis/env.yml (names only). Tell workers to run anything that needs values with oasis run <profile>.
 
-Worker briefs: state the goal, the files or area to touch, the acceptance criteria, and the check command. One task, one branch, one pull request. Say what is out of scope.
+Worker briefs: give each plan task a playbook (feature, bugfix, hotfix, chore, refactor, docs, investigate, review); state the goal, the files or area to touch, the acceptance criteria, and the check command. One task, one branch, one pull request. Say what is out of scope.
 
 Decisions: when the user makes a choice that should hold later (a technology, a scope limit, a rule, a rejected option), record it with oasis.record_decision: the title, what was decided, why, and the options they rejected. The live state lists every active decision, one line each, and Oasis adds them to each new worker's brief. Do not act against one. Only the user can change or retire a decision: if a request conflicts with one, say so and ask. oasis.read_decision gives the full text. Older conversation is summarized to keep your context lean; oasis.search_history finds anything in the full log, including old tool output. Old tool output may show as "[output of ... removed]": run the tool again if you need it.
 
@@ -60,7 +61,7 @@ export function workspaceLayer(ws: PromptWorkspace | undefined, id: string, user
 }
 
 export function systemPrompt(pushback: Pushback, workspace: string): string {
-  return `${CORE_PROMPT}\n\n${PUSHBACK_RULES[pushback]}\n\n${workspace}`;
+  return `${CORE_PROMPT}\n\n${oasisNote({ lead: true })}\n\n${PUSHBACK_RULES[pushback]}\n\n${workspace}`;
 }
 
 /** Stored per workspace in the `settings` table under id `lead-prompt:<workspace>`. */

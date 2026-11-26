@@ -1,6 +1,6 @@
 # Playbooks and the Oasis skills package
 
-Status: spec, not built. Tested first on Claude Code and Antigravity (see [workers.md](workers.md), "Turned-off vendors"). The delivery below needs no vendor skill feature, so a vendor added later needs no extra work for skills.
+Status: build steps 1 and 2 are built (2026-11-25), except the "playbook not read" reminder; steps 3 to 5 are spec. Tested first on Claude Code and Antigravity (see [workers.md](workers.md), "Turned-off vendors"). The delivery below needs no vendor skill feature, so a vendor added later needs no extra work for skills.
 
 ## Goal
 
@@ -23,7 +23,7 @@ The skills are part of the repo and ship in every app slot. On a new Mac the use
 
 Then everything is automatic:
 
-- `~/.oasis/skills` is a symlink to `~/.oasis/app/current/daemon/oasis-skills`. `ensureSkillsLink()` (new, `src/cli/skillsLink.ts`) makes or fixes it in `oasis setup`, in `oasis update` after the slot switch, and at daemon start. It follows the slot, so an update changes the skills with the code.
+- `~/.oasis/skills` is a symlink to the running build's `daemon/oasis-skills` (a slot after the first `oasis update`, the clone before it). `ensureSkillsLink()` (`src/skills/skills.ts`) makes or fixes it in `oasis setup`, in `oasis update` after the slot switch, and at daemon start. Only a symlink is replaced; a real folder there is left alone.
 - The skill text names no folder outside the package and no user. "What comes from the user's own library" lists where content was adapted from; the package does not read those files.
 - The readiness check `skills` is `ok` when the link resolves and `INDEX.md` is there; otherwise `fail` with `Run: oasis update`.
 
@@ -98,7 +98,7 @@ Each playbook ends with the same stop rule: stop when every criterion is done an
 
 ## Injection: one note, then the agent loads what it needs
 
-Every agent Oasis starts, lead or worker and on any vendor, gets the same short note added to its system prompt (Claude Agent SDK: `systemPrompt` append; ACP agents: the top of the first prompt, as the lead's prompt goes today):
+Every agent Oasis starts, lead or worker and on any vendor, gets the same short note (`oasisNote()`). The lead gets it in its system prompt (`systemPrompt()` in `src/agent/prompt.ts`, used by both of its loops). A worker gets it as the first lines of its brief, which is its first message and is logged, so it reaches every runtime the same way:
 
 ```
 You are an Oasis agent. Oasis skills are in ~/.oasis/skills.
@@ -110,9 +110,9 @@ The last line is in a worker's note only, and names the playbook the lead chose.
 
 What this needs from each runtime:
 
-- **Read access to `~/.oasis/skills`.** Claude Code's sandbox limits writes only. Add the folder to `additionalDirectories` so a read never asks the user. For Antigravity, a read request under that folder is approved by the daemon's permission handler without a card. Writes there are always refused.
-- **The worktree rule gets one exception.** The brief says "stay inside the worktree"; it now says "except to read `~/.oasis/skills`".
-- **The lead's command check.** `checkChain` already allows `cat` and `ls` in the workspace; add the skills folder as a read-only path.
+- **Read access to `~/.oasis/skills`.** Claude Code (lead and workers): the resolved folder is in `additionalDirectories`. Antigravity: `agy acp --add-dir <resolved folder>`, since its sandbox blocks reads outside the workspace. The brief forbids writes there.
+- **The worktree rule has one exception.** `WORKER_RULES` says to stay inside the worktree, except to read `~/.oasis/skills`.
+- **The lead's own checks.** `scopedPath` (`src/tools/scope.ts`) accepts the skills folder besides the repos and expands `~/`. `parseCommand` still refuses `~` in a command, except `~/.oasis/skills`, which it expands to the real path.
 
 Reconstructable from the log (the rule in [../AGENTS.md](../AGENTS.md)):
 

@@ -1,6 +1,7 @@
 // The task state machine, with scripted adapters, real temp git repos and the fake `gh`.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { oasisNote } from "../skills/skills.ts";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PlanLimit, PullRequest, Task, TaskStatus, Workspace, WorkerEvent, WorkerProvider } from "../contract/index.ts";
@@ -181,7 +182,7 @@ describe("decisions in the brief", () => {
   it("appends active decisions after WORKER_RULES; none: the brief is unchanged", async () => {
     claude.scripts.push({ effect: edit("a.txt") });
     m.enqueue({ task: 1, title: "T", ...brief });
-    expect(userBrief()).toBe(`Add a.txt\n\n${WORKER_RULES}`);
+    expect(userBrief()).toBe(`${oasisNote({ playbook: "feature" })}\n\nAdd a.txt\n\n${WORKER_RULES}`);
     await m.idle();
     decide("d1", "SQLite");
     decide("d2", "No ORM");
@@ -859,6 +860,18 @@ describe("worker service through the lead's tools", () => {
     expect((await by["oasis.start_worker"]?.run(startArgs, ctx))?.ok).toBe(true);
     await m.idle();
     expect(task().criteria).toEqual([{ text: "new criterion", done: false }]);
+  });
+
+  it("a plan task's playbook reaches the task and the worker's Oasis note; an unknown playbook is refused", async () => {
+    const { by, ctx } = lead();
+    h.store.upsert("plans", "p@1", { id: "p", workspace: "pebble", version: 1, started: true, started_at: "2026-11-23T10:00:00.000Z", tasks: [{ title: "Fix", repo: "you/pebble-api", playbook: "bugfix", criteria: ["fixed"] }] }, "pebble");
+    claude.scripts.push({ effect: edit("a.txt") });
+    expect((await by["oasis.start_worker"]?.run(startArgs, ctx))?.ok).toBe(true);
+    await m.idle();
+    expect(task().playbook).toBe("bugfix");
+    expect(claude.calls[0]?.text).toContain("~/.oasis/skills/playbooks/bugfix/SKILL.md");
+    const bad = await by["oasis.propose_plan"]?.run({ id: "q", tasks: [{ title: "x", repo: "you/pebble-api", playbook: "yolo", criteria: ["c"] }] }, ctx);
+    expect(bad?.ok).toBe(false);
   });
 
   it("list, read, check, message, evidence and stop answer for the workspace's tasks only", async () => {

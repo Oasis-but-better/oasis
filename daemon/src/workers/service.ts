@@ -66,6 +66,7 @@ export function createWorkerService(deps: { manager: WorkerManager; store: Store
         ].join("\n");
         manager.enqueue({
           task: id, workspace, repo: a.repo, title: a.title, brief, criteria, provider: a.provider, branch: a.branch,
+          playbook: planned.playbook ?? "feature",
           // The lead's model wins; then the user's pick at plan.start (for the workspace's default CLI); then the workspace default.
           ...(model ? { model } : {}),
           // The user's permission mode at plan.start (docs/protocol.md, "Permission modes"); absent = auto.

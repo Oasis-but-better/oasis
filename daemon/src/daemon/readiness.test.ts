@@ -32,6 +32,12 @@ describe("readiness", () => {
     expect(c.tailscale!.detail).toContain("mac-mini");
   });
 
+  it("skills: ok when ~/.oasis/skills is linked, fail with the update hint when not", async () => {
+    const r = runnerFor(PMSET(0, 1), TS_UP);
+    expect(byId(await runReadiness(deps({ runner: r, skillsLinked: () => true }))).skills).toMatchObject({ status: "ok" });
+    expect(byId(await runReadiness(deps({ runner: r, skillsLinked: () => false }))).skills).toMatchObject({ status: "fail", hint: "Run: oasis update" });
+  });
+
   it("sleep warns with the hint unless held; held makes it ok", async () => {
     const r = runnerFor(PMSET(1, 1), TS_UP);
     const warn = byId(await runReadiness(deps({ runner: r })));

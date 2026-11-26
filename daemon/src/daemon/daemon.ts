@@ -100,6 +100,8 @@ export interface DaemonOptions {
   awakeSpawner?: AwakeSpawner;
   /** The LaunchAgent plist the readiness check looks for. Default: the real path under `userHome`. */
   plistPath?: string;
+  /** Whether `~/.oasis/skills` resolves to a skills package. Omitted: no skills readiness check. */
+  skillsLinked?: () => boolean;
   /** Replace the vendor runtimes a lead runs on (tests pass a fake). Others stay real. */
   leadRuntimes?: Partial<Record<WorkerProvider, AgentRuntime>>;
 }
@@ -145,7 +147,7 @@ function withPlanRecord(tool: LeadTool, bus: Bus): LeadTool {
       const plan: Plan = {
         id: o.id, workspace: ctx.workspace, version, started: false,
         tasks: o.tasks.map((t) => ({
-          title: t.title, repo: t.repo, criteria: t.criteria,
+          title: t.title, repo: t.repo, ...(t.playbook ? { playbook: t.playbook } : {}), criteria: t.criteria,
           ...(t.check ? { check: t.check } : {}), ...(t.evidence ? { evidence: t.evidence } : {}),
         })),
       };
@@ -540,6 +542,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
           runner: opts.cliRunner,
           awakeHeld: () => awake?.state.held ?? false,
           vaultProtection: () => vault.protection,
+          ...(opts.skillsLinked ? { skillsLinked: opts.skillsLinked } : {}),
           leadCredential: async () => {
             const provider = settingsNow()?.agent_provider ?? "deepseek";
             const cli = workerClis.find((w) => w.provider === provider);

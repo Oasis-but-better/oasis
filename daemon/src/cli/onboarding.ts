@@ -11,6 +11,7 @@ import { hasKey, PROVIDER_KEYS, setKey } from "./keychain.ts";
 import { autostartOn } from "./launchd.ts";
 import { tailnetStep } from "./tailnetStep.ts";
 import { installVault, vaultDirOf } from "./vaultSetup.ts";
+import { ensureSkillsLink } from "../skills/skills.ts";
 import { powerWarnings } from "../daemon/readiness.ts";
 
 export const BANNER = String.raw`
@@ -55,6 +56,7 @@ export async function runOnboarding(ctx: CliContext): Promise<boolean> {
   io.say(`     ${paths.workspaces}  (workspaces)`);
   const vault = await installVault(ctx, vaultDirOf(ctx.entry));
   io.say(`     vault: ${vault.message}`);
+  io.say(`     skills: ${ensureSkillsLink(paths.userHome).message}`);
 
   io.say();
   io.say("3/5  Provider keys (macOS Keychain; input is hidden)");

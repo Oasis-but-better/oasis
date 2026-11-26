@@ -7,7 +7,10 @@
 // session/prompt per turn. `session/cancel` ends a turn. `session/request_permission` becomes a runtime request.
 // ACP has no message into a running turn, so `steer` is not offered.
 
+import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
+import { skillsHome } from "../skills/skills.ts";
 import type { PermissionMode, PlanLimit, ToolKind, WorkerCapabilities, WorkerEvent, WorkerProvider } from "../contract/index.ts";
 import { acpCaps } from "./capabilities.ts";
 import { commonGitDir } from "./claude.ts";
@@ -54,11 +57,21 @@ export function agyAddDirs(worktree: string): string[] {
   return gitDir && gitDir !== join(worktree, ".git") ? ["--add-dir", gitDir] : [];
 }
 
+/** `--add-dir` for the Oasis skills package (daemon/playbooks.md), so a sandboxed agent can read it. The brief forbids writes there. */
+export function skillsAddDir(): string[] {
+  const dir = skillsHome(process.env.OASIS_USER_HOME ?? homedir());
+  try {
+    return ["--add-dir", realpathSync(dir)];
+  } catch {
+    return [];
+  }
+}
+
 export type AcpProvider = "antigravity" | "kimi";
 
 export const ACP_AGENTS: Record<AcpProvider, AcpAgent> = {
   antigravity: {
-    provider: "antigravity", label: "Antigravity", bin: "agy", args: (cwd: string) => ["acp", ...agyAddDirs(cwd)],
+    provider: "antigravity", label: "Antigravity", bin: "agy", args: (cwd: string) => ["acp", ...agyAddDirs(cwd), ...skillsAddDir()],
     // From `session/new`'s `availableModes` (recorded): default, accept-edits, auto, plan.
     modes: { "approval-required": "default", "auto-edits": "accept-edits", auto: "auto", full: "auto" },
     account: "Google account", authHint: "Run agy on the Mac and sign in",

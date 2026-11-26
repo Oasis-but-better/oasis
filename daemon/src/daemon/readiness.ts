@@ -22,6 +22,8 @@ export interface ReadinessDeps {
   autostart: () => boolean;
   /** How the vault is protected: "helper", "keychain-fallback" or "memory". Omitted: no vault check. */
   vaultProtection?: () => string;
+  /** `~/.oasis/skills` resolves to a skills package. Omitted: no skills check. */
+  skillsLinked?: () => boolean;
 }
 
 export const HINT_VAULT = "Run: oasis setup (needs an Apple Development signing identity in Xcode)";
@@ -83,7 +85,12 @@ export async function runReadiness(d: ReadinessDeps): Promise<ReadinessCheck[]> 
   const autostart: ReadinessCheck = d.autostart()
     ? { id: "autostart", title: "Autostart", status: "ok", detail: "LaunchAgent installed" }
     : { id: "autostart", title: "Autostart", status: "warn", detail: "Not set", hint: HINT_AUTOSTART };
-  return [sleepCheck(power, d.awakeHeld()), autorestartCheck(power), tailscale, keychain, ...(d.vaultProtection ? [vaultCheck(d.vaultProtection())] : []), autostart];
+  const skills: ReadinessCheck[] = d.skillsLinked
+    ? [d.skillsLinked()
+      ? { id: "skills", title: "Skills", status: "ok", detail: "~/.oasis/skills is linked" }
+      : { id: "skills", title: "Skills", status: "fail", detail: "~/.oasis/skills is missing", hint: "Run: oasis update" }]
+    : [];
+  return [sleepCheck(power, d.awakeHeld()), autorestartCheck(power), tailscale, keychain, ...(d.vaultProtection ? [vaultCheck(d.vaultProtection())] : []), ...skills, autostart];
 }
 
 /** Power checks only, for `oasis setup` before the daemon runs. Returns the warnings with their hints. */

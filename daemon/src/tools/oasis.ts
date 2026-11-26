@@ -3,6 +3,7 @@
 // `WorkerService` (stream E) and the command handlers (stream F).
 
 import type { AgentLogEvent, CommandName, MergeMethod, PullRequest, WorkerProvider } from "../contract/index.ts";
+import { playbookIds } from "../skills/skills.ts";
 import { decisionsFrom, decisionText, nextDecisionId } from "../agent/decisions.ts";
 import { DEFAULT_LIMIT, MAX_LIMIT, renderHits, searchHistory } from "../agent/history.ts";
 import type { Bus, CommandHandler, LeadTool, ToolContext, ToolResult } from "../core/index.ts";
@@ -109,6 +110,7 @@ export function createOasisTools(deps: OasisDeps): LeadTool[] {
             properties: {
               title: { type: "string" },
               repo: { type: "string" },
+              playbook: { type: "string", enum: playbookIds(), description: "How the worker works: the playbook in ~/.oasis/skills/INDEX.md. Default feature." },
               criteria: { type: "array", items: { type: "string" }, minItems: 1 },
               check: { type: "string" },
               evidence: { type: "string" },
@@ -133,6 +135,8 @@ export function createOasisTools(deps: OasisDeps): LeadTool[] {
           if (!ws.repos.some((r) => r.id === repo)) throw new InputError(`unknown repo: ${repo} (workspace repos: ${ws.repos.map((r) => r.id).join(", ")})`);
           const crit = strList(to, "criteria") as string[];
           if (crit.length === 0 || crit.some((c) => c.trim() === "")) throw new InputError("each task needs non-empty criteria");
+          const pb = str(to, "playbook", { optional: true, max: 40 });
+          if (pb && !playbookIds().includes(pb)) throw new InputError(`unknown playbook: ${pb} (${playbookIds().join(", ")})`);
           str(to, "check", { optional: true, max: 500 });
           str(to, "evidence", { optional: true, max: 1000 });
         }
