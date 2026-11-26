@@ -1,8 +1,8 @@
-// Workspaces: list (showing Workspace Home), create (github / new / folder), add/remove/attach repo, archive, delete.
+// Workspaces: list (with `/` filter), create (github / new / folder), rename, add/remove/attach repo, check run, archive, delete.
 
 import { Box, Text } from "ink";
 import { Fragment, useEffect, useState, type ReactElement } from "react";
-import type { Workspace, WorkspaceSource } from "../contract/index.ts";
+import type { RepoCheckResult, Workspace, WorkspaceSource } from "../contract/index.ts";
 import type { DaemonClient } from "./client.ts";
 import { Hint, Note, Pick, TextField, Title } from "./ui.tsx";
 
@@ -13,11 +13,14 @@ type Flow =
   | { f: "new-vis"; repo: string }
   | { f: "new-name"; source: WorkspaceSource }
   | { f: "detail"; id: string }
+  | { f: "rename"; id: string }
   | { f: "add-repo"; id: string }
   | { f: "attach-github"; id: string }
+  | { f: "attach-vis"; id: string; repo: string }
   | { f: "remove-repo"; id: string }
   | { f: "check-repo"; id: string }
   | { f: "check-value"; id: string; repo: string }
+  | { f: "run-check"; id: string }
   | { f: "confirm-delete"; id: string; force: boolean };
 
 function Gone({ onBack }: { onBack: () => void }) {
@@ -39,13 +42,15 @@ const PROMPT: Record<WorkspaceSource["kind"], string> = {
 export function Workspaces({ client, onBack }: { client: DaemonClient; onBack: () => void }) {
   const [flow, setFlow] = useState<Flow>({ f: "list" });
   const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
+  const [checkTail, setCheckTail] = useState<string[]>();
   const [busy, setBusy] = useState(false);
   const list = client.state.workspaces;
   const root = client.state.machine?.workspace_root;
   const find = (id: string): Workspace | undefined => list.find((w) => w.id === id);
 
-  const run = async (p: Promise<{ ok: boolean; error?: string }>, done: string, then?: Flow): Promise<boolean> => {
+  const run = async (p: Promise<{ ok: boolean; error?: string; result?: Record<string, unknown> }>, done: string, then?: Flow): Promise<boolean> => {
     setBusy(true);
+    setCheckTail(undefined);
     const a = await p;
     setBusy(false);
     setMsg({ ok: a.ok, text: a.ok ? done : a.error ?? "failed" });
@@ -56,6 +61,7 @@ export function Workspaces({ client, onBack }: { client: DaemonClient; onBack: (
     <>
       {busy ? <Text dimColor>working…</Text> : null}
       {msg ? <Note ok={msg.ok}>{msg.text}</Note> : null}
+      {checkTail?.map((line, i) => <Text key={i} dimColor>{line}</Text>)}
     </>
   );
 
@@ -69,16 +75,21 @@ export function Workspaces({ client, onBack }: { client: DaemonClient; onBack: (
             <Pick
               items={items}
               height={14}
+              match={(w) => (w === "new" ? "" : `${w.name} ${w.repos.map((r) => r.id).join(" ")}`)}
               render={(w, sel) => (
                 w === "new"
                   ? <Text bold={sel}>+ New workspace</Text>
                   : <Text bold={sel} dimColor={w.archived}>{w.name} <Text dimColor>· {w.repos.length} repo{w.repos.length === 1 ? "" : "s"}{w.archived ? " · archived" : ""}</Text></Text>
               )}
-              onSelect={(w) => (setMsg(undefined), setFlow(w === "new" ? { f: "new-kind" } : { f: "detail", id: w.id }))}
+              onSelect={(w) => {
+                setMsg(undefined);
+                setCheckTail(undefined);
+                setFlow(w === "new" ? { f: "new-kind" } : { f: "detail", id: w.id });
+              }}
               onCancel={onBack}
             />
             {status}
-            <Hint>Enter open · Esc back</Hint>
+            <Hint>Enter open · / filter · Esc back</Hint>
           </Box>
         );
       }
@@ -143,23 +154,37 @@ export function Workspaces({ client, onBack }: { client: DaemonClient; onBack: (
       case "detail": {
         const w = find(flow.id);
         if (!w) return <Gone onBack={() => setFlow({ f: "list" })} />;
-        const actions = ["Add a repo", "Attach to GitHub repo", "Remove a repo", "Set a repo's check", w.archived ? "Restore" : "Archive", "Delete", "Back"];
+        const hasChecks = w.repos.some((r) => Boolean(r.check));
+        const actions = [
+          "Rename workspace",
+          "Add a repo",
+          "Attach to GitHub repo",
+          "Remove a repo",
+          "Set a repo's check",
+          ...(hasChecks ? ["Run a repo's check"] : []),
+          w.archived ? "Restore" : "Archive",
+          "Delete",
+          "Back",
+        ];
         return (
           <Box flexDirection="column">
-            <Title>{w.name}</Title>
+            <Title>{w.name}{w.archived ? " (archived)" : ""}</Title>
             <Text dimColor>{w.folder} · {w.managed ? "managed by Oasis" : "existing Mac folder"}</Text>
             {w.repos.map((r) => <Text key={r.id}>  {r.id} <Text dimColor>check: {r.check ?? "not set"}</Text></Text>)}
             <Box marginTop={1} flexDirection="column">
               <Pick
                 items={actions}
-                height={7}
+                height={9}
                 render={(a) => <Text>{a}</Text>}
                 onSelect={(a) => {
                   setMsg(undefined);
-                  if (a === "Add a repo") setFlow({ f: "add-repo", id: w.id });
+                  setCheckTail(undefined);
+                  if (a === "Rename workspace") setFlow({ f: "rename", id: w.id });
+                  else if (a === "Add a repo") setFlow({ f: "add-repo", id: w.id });
                   else if (a === "Attach to GitHub repo") setFlow({ f: "attach-github", id: w.id });
                   else if (a === "Remove a repo") setFlow({ f: "remove-repo", id: w.id });
                   else if (a === "Set a repo's check") setFlow({ f: "check-repo", id: w.id });
+                  else if (a === "Run a repo's check") setFlow({ f: "run-check", id: w.id });
                   else if (a === "Archive") void run(client.command("workspace.archive", { workspace: w.id }), "archived");
                   else if (a === "Restore") void run(client.command("workspace.restore", { workspace: w.id }), "restored");
                   else if (a === "Delete") setFlow({ f: "confirm-delete", id: w.id, force: false });
@@ -168,6 +193,21 @@ export function Workspaces({ client, onBack }: { client: DaemonClient; onBack: (
                 onCancel={() => setFlow({ f: "list" })}
               />
             </Box>
+            {status}
+          </Box>
+        );
+      }
+      case "rename": {
+        const w = find(flow.id);
+        return (
+          <Box flexDirection="column">
+            <Title>Rename {w?.name ?? flow.id}</Title>
+            <TextField
+              label="New name:"
+              initial={w?.name ?? ""}
+              onCancel={() => setFlow({ f: "detail", id: flow.id })}
+              onSubmit={(v) => v.trim() && void run(client.command("workspace.update", { workspace: flow.id, name: v.trim() }), "renamed", { f: "detail", id: flow.id })}
+            />
             {status}
           </Box>
         );
@@ -189,25 +229,69 @@ export function Workspaces({ client, onBack }: { client: DaemonClient; onBack: (
             <TextField
               label="Create GitHub repo from folder (owner/name):"
               onCancel={() => setFlow({ f: "detail", id: flow.id })}
-              onSubmit={(v) => v.trim() && void run(client.command("repo.attach_github", { workspace: flow.id, repo: v.trim(), private: true, create: true }), "attached to GitHub", { f: "detail", id: flow.id })}
+              onSubmit={(v) => v.trim() && setFlow({ f: "attach-vis", id: flow.id, repo: v.trim() })}
+            />
+            {status}
+          </Box>
+        );
+      case "attach-vis":
+        return (
+          <Box flexDirection="column">
+            <Title>Visibility for {flow.repo}</Title>
+            <Pick
+              items={["Private repository", "Public repository"]}
+              render={(t) => <Text>{t}</Text>}
+              onSelect={(t) => void run(
+                client.command("repo.attach_github", { workspace: flow.id, repo: flow.repo, private: t.startsWith("Private"), create: true }),
+                "attached to GitHub",
+                { f: "detail", id: flow.id },
+              )}
+              onCancel={() => setFlow({ f: "attach-github", id: flow.id })}
             />
             {status}
           </Box>
         );
       case "remove-repo":
-      case "check-repo": {
+      case "check-repo":
+      case "run-check": {
         const w = find(flow.id);
-        const remove = flow.f === "remove-repo";
+        const repos = flow.f === "run-check" ? (w?.repos ?? []).filter((r) => Boolean(r.check)) : (w?.repos ?? []);
+        const title = flow.f === "remove-repo"
+          ? "Remove which repo?"
+          : flow.f === "check-repo"
+            ? "Set the check of which repo?"
+            : "Run check on which repo?";
         return (
           <Box flexDirection="column">
-            <Title>{remove ? "Remove which repo?" : "Set the check of which repo?"}</Title>
+            <Title>{title}</Title>
             <Pick
-              items={w?.repos ?? []}
-              render={(r) => <Text>{r.id}</Text>}
-              onSelect={(r) => (remove ? void run(client.command("repo.remove", { workspace: flow.id, repo: r.id }), "repo removed", { f: "detail", id: flow.id }) : setFlow({ f: "check-value", id: flow.id, repo: r.id }))}
+              items={repos}
+              match={(r) => r.id}
+              render={(r) => <Text>{r.id} <Text dimColor>{r.check ?? ""}</Text></Text>}
+              onSelect={async (r) => {
+                if (flow.f === "remove-repo") {
+                  void run(client.command("repo.remove", { workspace: flow.id, repo: r.id }), "repo removed", { f: "detail", id: flow.id });
+                } else if (flow.f === "check-repo") {
+                  setFlow({ f: "check-value", id: flow.id, repo: r.id });
+                } else {
+                  setBusy(true);
+                  const a = await client.command("repo.run_check", { workspace: flow.id, repo: r.id });
+                  setBusy(false);
+                  const res = a.result as RepoCheckResult | undefined;
+                  if (a.ok && res) {
+                    setMsg({ ok: res.ok, text: `${r.id}: ${res.ok ? "passed" : `failed (exit ${res.exit_code})`} in ${res.duration_ms}ms` });
+                    const lines = res.output.trim().split("\n").slice(-6);
+                    setCheckTail(lines.length && lines[0] !== "" ? lines : undefined);
+                    setFlow({ f: "detail", id: flow.id });
+                  } else {
+                    setMsg({ ok: false, text: a.error ?? "check failed" });
+                  }
+                }
+              }}
               onCancel={() => setFlow({ f: "detail", id: flow.id })}
             />
             {status}
+            <Hint>Enter select · / filter · Esc back</Hint>
           </Box>
         );
       }

@@ -28,7 +28,7 @@ Available CLI commands (`daemon/src/cli/main.ts`):
 At startup and on `refresh`, the daemon verifies:
 
 - `git`, `gh` (and signed-in `github_login`), `xcodebuild` (plus simulator count), `tailscale`
-- AI CLIs: `claude-code` and `antigravity` sign-in status + quota windows
+- AI CLIs: `claude-code`, `antigravity`, and `codex` sign-in status + quota windows
 - `@agents` skills (`~/.agents/skills/design-system/SKILL.md`, override `OASIS_SKILLS_DIR`)
 - Mac power & launchd checks: `sleep 0`, `autorestart 1`, `caffeinate` keep-awake assertion, Tailscale daemon state, LaunchAgent autostart
 

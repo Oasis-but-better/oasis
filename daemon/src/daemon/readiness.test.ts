@@ -86,12 +86,14 @@ describe("setupChecks", () => {
       clis: [
         { provider: "claude-code", installed: true, signed_in: true, email: "me@example.com", plan: "Max 20x", checked_at: at },
         { provider: "antigravity", installed: false, signed_in: false, checked_at: at },
+        { provider: "codex", installed: true, signed_in: false, checked_at: at },
       ],
-      vendors: ["claude-code", "antigravity"],
+      vendors: ["claude-code", "antigravity", "codex"],
     }).map((x) => [x.id, x]));
     expect(c.github).toMatchObject({ status: "fail", hint: "Run: gh auth login" });
     expect(c.xcode).toMatchObject({ status: "warn", detail: "Xcode 26.1, no iOS simulator" });
     expect(c["claude-code"]).toMatchObject({ status: "ok", detail: "Signed in as me@example.com · Max 20x" });
     expect(c.antigravity).toMatchObject({ status: "warn", detail: "Not installed" });
+    expect(c.codex).toMatchObject({ status: "fail", hint: "Run: codex login" });
   });
 });

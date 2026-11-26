@@ -1,28 +1,29 @@
-// Machine & CLI setup screen in TUI: readiness, CLIs & tools, keep awake, devices, autostart, update.
+// Machine & CLI setup screen in TUI: readiness, Agent Quotas & CLIs, keep awake, GitHub merge defaults, profile, devices/QR, autostart, update.
 
-import { Box, Text } from "ink";
+import { Box, Text, useInput } from "ink";
 import { Fragment, useEffect, useState, type ReactElement } from "react";
 import { restartDaemon, daemonRunning, stopDaemon } from "../cli/daemonctl.ts";
 import { autostartEnabled, autostartOff, autostartOn } from "../cli/launchd.ts";
 import { pairRevoke } from "../cli/pair.ts";
-import { tailnetStep } from "../cli/tailnetStep.ts";
+import { liveSlot, readState } from "../cli/slots.ts";
+import { tailnetStep, type TailnetStepResult } from "../cli/tailnetStep.ts";
 import { updateDaemon } from "../cli/update.ts";
-import type { CommandArgs, KeepAwakeMode, ReadinessCheck } from "../contract/index.ts";
+import type { CommandArgs, KeepAwakeMode, MergeMethod, PlanLimit, ReadinessCheck, WorkerProvider } from "../contract/index.ts";
 import type { TokenRow } from "../store/index.ts";
-import { listDeviceRows } from "./admin.ts";
+import { activeDevices, listDeviceRows } from "./admin.ts";
 import type { DaemonClient } from "./client.ts";
 import { mintCode } from "./localPair.ts";
 import { useServices } from "./services.ts";
-import { Hint, Note, Pick, Title } from "./ui.tsx";
+import { Hint, Note, Pick, TextField, Title } from "./ui.tsx";
 
-type Page = "menu" | "readiness" | "clis" | "awake" | "devices" | "autostart" | "update";
+export type SettingsPage = "menu" | "readiness" | "clis" | "awake" | "github" | "profile" | "devices" | "autostart" | "update";
 
-export function Settings({ client, onBack }: { client: DaemonClient; onBack: () => void }) {
+export function Settings({ client, onBack, initialPage = "menu" }: { client: DaemonClient; onBack: () => void; initialPage?: SettingsPage }) {
   const svc = useServices();
-  const [page, setPage] = useState<Page>("menu");
+  const [page, setPage] = useState<SettingsPage>(initialPage);
   const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
   const s = client.state.settings;
-  const back = () => setPage("menu");
+  const back = () => (initialPage !== "menu" ? onBack() : setPage("menu"));
   const set = async (args: CommandArgs<"settings.update">, done: string) => {
     const a = await client.command("settings.update", args);
     setMsg({ ok: a.ok, text: a.ok ? done : a.error ?? "failed" });
@@ -32,22 +33,26 @@ export function Settings({ client, onBack }: { client: DaemonClient; onBack: () 
   const view = ((): ReactElement => {
     switch (page) {
       case "menu": {
+        const signedIn = client.state.workerClis.filter((c) => c.signed_in).length;
+        const devCount = activeDevices(listDeviceRows(svc.ctx));
         const items = [
           { id: "readiness" as const, label: "Readiness", value: readinessSummary(client.state.readiness) },
-          { id: "clis" as const, label: "Agent CLIs & tools", value: `${client.state.workerClis.filter((c) => c.signed_in).length} signed in` },
+          { id: "clis" as const, label: "Agent Quotas & CLIs", value: `${signedIn} signed in` },
           { id: "awake" as const, label: "Keep awake", value: awakeLabel(s.keep_awake, s.keep_awake_on_battery, client.state.keepAwake?.held) },
-          { id: "devices" as const, label: "Devices & pairing", value: "" },
+          { id: "github" as const, label: "GitHub merge defaults", value: mergeLabel(s.merge_method, s.delete_branch) },
+          { id: "profile" as const, label: "Profile & folders", value: s.user_name ?? svc.ctx.paths.workspaces },
+          { id: "devices" as const, label: "Devices & pairing", value: `${devCount} active` },
           { id: "autostart" as const, label: "Autostart", value: autostartEnabled(svc.ctx) ? "on" : "off" },
-          { id: "update" as const, label: "Update Oasis", value: "" },
+          { id: "update" as const, label: "Update Oasis", value: svc.ctx.version },
           { id: "back" as const, label: "Back", value: "" },
         ];
         return (
           <Box flexDirection="column">
-            <Title>Machine & CLI setup</Title>
+            <Title>Settings</Title>
             <Pick
               items={items}
-              height={8}
-              render={(i, sel) => <Text bold={sel}>{i.label.padEnd(22)}<Text dimColor>{i.value}</Text></Text>}
+              height={10}
+              render={(i, sel) => <Text bold={sel}>{i.label.padEnd(24)}<Text dimColor>{i.value}</Text></Text>}
               onSelect={(i) => {
                 setMsg(undefined);
                 if (i.id === "back") return onBack();
@@ -56,6 +61,7 @@ export function Settings({ client, onBack }: { client: DaemonClient; onBack: () 
               onCancel={onBack}
             />
             {msg ? <Note ok={msg.ok}>{msg.text}</Note> : null}
+            <Hint>Enter open · Esc back</Hint>
           </Box>
         );
       }
@@ -84,6 +90,31 @@ export function Settings({ client, onBack }: { client: DaemonClient; onBack: () 
             <Text dimColor>{client.state.keepAwake ? `${client.state.keepAwake.held ? "Holding the Mac awake" : "Not holding"}: ${client.state.keepAwake.reason}` : "No keep-awake state."}</Text>
           </Box>
         );
+      case "github":
+        return (
+          <Box flexDirection="column">
+            <Title>GitHub merge defaults</Title>
+            <Pick
+              items={[
+                ...MERGE_METHODS.map((m) => ({ id: m.id as string, label: `${m.label}${m.id === (s.merge_method ?? "squash") ? " (current)" : ""}` })),
+                { id: "delete_branch", label: `Delete branch after merge: ${s.delete_branch !== false ? "on" : "off"} (toggle)` },
+                { id: "back", label: "Back" },
+              ]}
+              render={(i) => <Text>{i.label}</Text>}
+              onSelect={(i) => {
+                if (i.id === "back") return back();
+                if (i.id === "delete_branch") {
+                  const next = s.delete_branch === false;
+                  return void set({ delete_branch: next }, `delete branch after merge: ${next ? "on" : "off"}`);
+                }
+                void set({ merge_method: i.id as MergeMethod }, `merge method: ${i.id}`);
+              }}
+              onCancel={back}
+            />
+          </Box>
+        );
+      case "profile":
+        return <Profile client={client} onBack={back} onSaved={(t) => setMsg({ ok: true, text: t })} />;
       case "devices":
         return <Devices onBack={back} />;
       case "autostart":
@@ -100,14 +131,67 @@ const AWAKE_MODES: { id: KeepAwakeMode; label: string }[] = [
   { id: "while_working", label: "While working" },
   { id: "always", label: "Always" },
 ];
+const MERGE_METHODS: { id: MergeMethod; label: string }[] = [
+  { id: "squash", label: "Squash and merge" },
+  { id: "merge", label: "Create a merge commit" },
+  { id: "rebase", label: "Rebase and merge" },
+];
 const awakeLabel = (m: KeepAwakeMode | undefined, battery: boolean | undefined, held: boolean | undefined): string =>
   `${AWAKE_MODES.find((x) => x.id === (m ?? "while_working"))?.label ?? "While working"}${battery ? " + battery" : ""}${held ? " · held" : ""}`;
+const mergeLabel = (m: MergeMethod | undefined, del: boolean | undefined): string =>
+  `${m ?? "squash"}${del === false ? "" : " · delete branch"}`;
 const readinessSummary = (cs: ReadinessCheck[]): string => {
   if (cs.length === 0) return "";
   const bad = cs.filter((c) => c.status !== "ok").length;
   return bad === 0 ? "all ok" : `${bad} to fix`;
 };
 const MARK = { ok: "[ ok ]", warn: "[warn]", fail: "[fail]" } as const;
+
+function Profile({ client, onBack, onSaved }: { client: DaemonClient; onBack: () => void; onSaved: (msg: string) => void }) {
+  const { ctx } = useServices();
+  const [editing, setEditing] = useState(false);
+  const [err, setErr] = useState<string>();
+  const s = client.state.settings;
+  const root = client.state.machine?.workspace_root ?? ctx.paths.workspaces;
+  if (editing) {
+    return (
+      <Box flexDirection="column">
+        <Title>Display name</Title>
+        <TextField
+          label="Name (empty clears):"
+          initial={s.user_name ?? ""}
+          onCancel={() => setEditing(false)}
+          onSubmit={async (v) => {
+            const a = await client.command("settings.update", { user_name: v.trim() });
+            if (a.ok) {
+              onSaved(v.trim() ? `name: ${v.trim()}` : "display name cleared");
+              onBack();
+            } else {
+              setErr(a.error ?? "failed");
+            }
+          }}
+        />
+        {err ? <Note ok={false}>{err}</Note> : null}
+      </Box>
+    );
+  }
+  return (
+    <Box flexDirection="column">
+      <Title>Profile & folders</Title>
+      <Text>Display name:   <Text dimColor>{s.user_name ?? "not set"}</Text></Text>
+      <Text>Workspace Home: <Text dimColor>{root}</Text></Text>
+      <Text>Oasis root:     <Text dimColor>{ctx.paths.root}</Text></Text>
+      <Box marginTop={1}>
+        <Pick
+          items={["Set display name", "Back"]}
+          render={(t) => <Text>{t}</Text>}
+          onSelect={(t) => (t === "Back" ? onBack() : setEditing(true))}
+          onCancel={onBack}
+        />
+      </Box>
+    </Box>
+  );
+}
 
 function Readiness({ client, onBack }: { client: DaemonClient; onBack: () => void }) {
   const [msg, setMsg] = useState<string>();
@@ -118,48 +202,97 @@ function Readiness({ client, onBack }: { client: DaemonClient; onBack: () => voi
       {checks.length === 0 ? <Text dimColor>No checks yet.</Text> : null}
       {checks.map((c) => (
         <Box key={c.id} flexDirection="column">
-          <Text color={c.status === "ok" ? "green" : c.status === "warn" ? "yellow" : "red"}>{MARK[c.status]} <Text>{c.title.padEnd(26)}</Text><Text dimColor>{c.detail}</Text></Text>
+          <Text color={c.status === "ok" ? "green" : c.status === "warn" ? "yellow" : "red"}>
+            {MARK[c.status]} <Text>{c.title.padEnd(24)}</Text><Text dimColor>{c.detail}</Text>
+          </Text>
           {c.hint && c.status !== "ok" ? <Text dimColor>       {c.hint}</Text> : null}
         </Box>
       ))}
-      <Pick
-        items={["Check again", "Back"]}
-        render={(t) => <Text>{t}</Text>}
-        onSelect={async (t) => {
-          if (t === "Back") return onBack();
-          const a = await client.command("refresh", { what: ["readiness"] });
-          setMsg(a.ok ? "checked" : a.error ?? "failed");
-        }}
-        onCancel={onBack}
-      />
+      <Box marginTop={1}>
+        <Pick
+          items={["Check again", "Back"]}
+          render={(t) => <Text>{t}</Text>}
+          onSelect={async (t) => {
+            if (t === "Back") return onBack();
+            const a = await client.command("refresh", { what: ["readiness"] });
+            setMsg(a.ok ? "checked" : a.error ?? "failed");
+          }}
+          onCancel={onBack}
+        />
+      </Box>
       {msg ? <Text dimColor>{msg}</Text> : null}
     </Box>
   );
 }
 
+function formatLimitLine(l: PlanLimit): string {
+  const head = [l.provider, l.group, l.plan].filter(Boolean).join(" · ");
+  const wins = l.windows.map((w) => `${w.window} ${Math.round(w.used * 100)}%`).join(" · ");
+  return `${head.padEnd(32)} ${wins}`;
+}
+
 function Clis({ client, onBack }: { client: DaemonClient; onBack: () => void }) {
   const [msg, setMsg] = useState<string>();
+  const [editHome, setEditHome] = useState<WorkerProvider>();
+  const homes = client.state.settings.worker_homes ?? {};
+
+  if (editHome) {
+    return (
+      <Box flexDirection="column">
+        <Title>Config folder for {editHome}</Title>
+        <TextField
+          label="Path (~/... or /..., empty resets):"
+          initial={homes[editHome] ?? ""}
+          onCancel={() => setEditHome(undefined)}
+          onSubmit={async (v) => {
+            const d = v.trim();
+            const a = await client.command("settings.update", { worker_homes: { [editHome]: d === "" ? null : d } });
+            setMsg(a.ok ? `${editHome} config ${d ? `set to ${d}` : "reset"}` : a.error ?? "failed");
+            setEditHome(undefined);
+          }}
+        />
+      </Box>
+    );
+  }
+
   return (
     <Box flexDirection="column">
-      <Title>Agent CLIs & tools</Title>
-      <Text dimColor>GitHub: {client.state.githubLogin ?? "not signed in"}</Text>
-      {client.state.workerClis.map((c) => (
-        <Text key={c.provider} color={c.signed_in ? "green" : "yellow"}>
-          {c.provider.padEnd(14)} {c.installed ? (c.signed_in ? `signed in${c.plan ? ` (${c.plan})` : ""}` : "not signed in") : "missing"}
-        </Text>
-      ))}
-      {client.state.tools.map((t) => (
-        <Text key={t.name} color={t.installed ? "green" : "yellow"}>
-          {t.name.padEnd(14)} {t.installed ? t.version ?? "installed" : "missing"}{t.simulators !== undefined ? ` · ${t.simulators} simulators` : ""}
-        </Text>
-      ))}
+      <Title>Agent Quotas & CLIs</Title>
+      <Text dimColor>GitHub: {client.state.githubLogin ? `@${client.state.githubLogin}` : "not signed in"}</Text>
+      {client.state.workerClis.map((c) => {
+        const who = [c.email ?? c.account, c.plan].filter(Boolean).join(" · ");
+        return (
+          <Text key={c.provider} color={c.signed_in ? "green" : "yellow"}>
+            {c.provider.padEnd(13)} {c.installed ? (c.signed_in ? `signed in${who ? ` (${who})` : ""}` : "not signed in") : "missing"}
+            {homes[c.provider] ? <Text dimColor>  [{homes[c.provider]}]</Text> : null}
+          </Text>
+        );
+      })}
+      {client.state.planLimits.length > 0 ? (
+        <Box marginTop={1} flexDirection="column">
+          <Text bold>Quotas</Text>
+          {client.state.planLimits.map((l) => (
+            <Text key={`${l.provider}:${l.group ?? ""}`}>{formatLimitLine(l)}</Text>
+          ))}
+        </Box>
+      ) : null}
+      <Box marginTop={1} flexDirection="column">
+        <Text bold>Dev tools</Text>
+        {client.state.tools.map((t) => (
+          <Text key={t.name} color={t.installed ? "green" : "yellow"}>
+            {t.name.padEnd(13)} {t.installed ? t.version ?? "installed" : "missing"}{t.simulators !== undefined ? ` · ${t.simulators} simulators` : ""}
+          </Text>
+        ))}
+      </Box>
       <Box marginTop={1}>
         <Pick
-          items={["Refresh", "Back"]}
+          items={["Refresh", "Claude config folder", "Codex config folder", "Back"]}
           render={(t) => <Text>{t}</Text>}
           onSelect={async (t) => {
             if (t === "Back") return onBack();
-            const a = await client.command("refresh", { what: ["worker_clis", "tools"] });
+            if (t === "Claude config folder") return setEditHome("claude-code");
+            if (t === "Codex config folder") return setEditHome("codex");
+            const a = await client.command("refresh", { what: ["worker_clis", "tools", "limits"] });
             setMsg(a.ok ? "refreshed" : a.error ?? "failed");
           }}
           onCancel={onBack}
@@ -170,38 +303,74 @@ function Clis({ client, onBack }: { client: DaemonClient; onBack: () => void }) 
   );
 }
 
+function QrView({ tail, onBack }: { tail: TailnetStepResult; onBack: () => void }) {
+  useInput((_input, key) => {
+    if (key.return || key.escape) onBack();
+  });
+  return (
+    <Box flexDirection="column">
+      <Title>Pair via Tailscale QR</Title>
+      {tail.qr ? (
+        <Box flexDirection="column">{tail.qr.map((l, i) => <Text key={i}>{l}</Text>)}</Box>
+      ) : (
+        <Text color="yellow">{tail.lines[0] ?? "Tailscale is not connected."}</Text>
+      )}
+      {tail.connectUrl ? <Text dimColor>{tail.connectUrl}</Text> : null}
+      <Hint>Enter or Esc back</Hint>
+    </Box>
+  );
+}
+
 function Devices({ onBack }: { onBack: () => void }) {
   const { ctx } = useServices();
   const [rows, setRows] = useState<TokenRow[]>(() => listDeviceRows(ctx));
   const [code, setCode] = useState<string>();
-  const [link, setLink] = useState<{ url?: string; qr?: string[] }>();
+  const [showQr, setShowQr] = useState(false);
+  const [tail, setTail] = useState<TailnetStepResult>();
   const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
   useEffect(() => {
-    void tailnetStep(ctx.runner).then((t) => setLink({ url: t.connectUrl, qr: t.qr }));
+    void tailnetStep(ctx.runner).then(setTail);
   }, [ctx]);
-  const items: (TokenRow | "pair")[] = ["pair", ...rows];
+
+  if (showQr && tail) return <QrView tail={tail} onBack={() => setShowQr(false)} />;
+
+  type DevItem = { kind: "qr" } | { kind: "code" } | { kind: "row"; row: TokenRow };
+  const items: DevItem[] = [{ kind: "qr" }, { kind: "code" }, ...rows.map((row) => ({ kind: "row" as const, row }))];
+
   return (
     <Box flexDirection="column">
-      <Title>Devices</Title>
-      {link?.url ? <Text dimColor>Tailscale link: {link.url}</Text> : null}
-      {link?.qr ? <Box marginBottom={1} flexDirection="column">{link.qr.map((l, i) => <Text key={i}>{l}</Text>)}</Box> : null}
-      <Pick
-        items={items}
-        render={(r, sel) =>
-          r === "pair" ? <Text bold={sel}>+ Pair a device (show a code)</Text> : <Text bold={sel} dimColor={r.revoked_at !== null}>{r.device.padEnd(14)}{r.hash.slice(0, 12)}  {r.created_at.slice(0, 10)}{r.revoked_at ? "  revoked" : ""}</Text>
-        }
-        onSelect={(r) => {
-          if (r === "pair") return setCode(mintCode(ctx));
-          if (r.revoked_at) return;
-          const out = pairRevoke(ctx, r.hash);
-          setMsg({ ok: out.ok, text: out.message });
-          setRows(listDeviceRows(ctx));
-        }}
-        onCancel={onBack}
-      />
-      {code ? <Text>Pairing code: <Text bold color="cyan">{code}</Text> <Text dimColor>(5 minutes, one use). Type it in the Oasis app.</Text></Text> : null}
+      <Title>Devices & pairing</Title>
+      <Text dimColor>{tail?.connectUrl ? `Tailscale link: ${tail.connectUrl}` : "Tailscale: not connected"}</Text>
+      <Box marginTop={1}>
+        <Pick
+          items={items}
+          height={10}
+          match={(item) => (item.kind === "row" ? item.row.device : "")}
+          render={(item, sel) => {
+            if (item.kind === "qr") return <Text bold={sel}>+ Show Tailscale QR code</Text>;
+            if (item.kind === "code") return <Text bold={sel}>+ Generate 6-digit pairing code</Text>;
+            const r = item.row;
+            return (
+              <Text bold={sel} dimColor={r.revoked_at !== null}>
+                {r.device.padEnd(16)}{r.hash.slice(0, 12)}  {r.created_at.slice(0, 10)}{r.revoked_at ? "  revoked" : ""}
+              </Text>
+            );
+          }}
+          onSelect={(item) => {
+            setMsg(undefined);
+            if (item.kind === "qr") return setShowQr(true);
+            if (item.kind === "code") return setCode(mintCode(ctx));
+            if (item.row.revoked_at) return;
+            const out = pairRevoke(ctx, item.row.hash);
+            setMsg({ ok: out.ok, text: out.message });
+            setRows(listDeviceRows(ctx));
+          }}
+          onCancel={onBack}
+        />
+      </Box>
+      {code ? <Text>Pairing code: <Text bold color="cyan">{code}</Text> <Text dimColor>(5 minutes, one use). Enter in Oasis on iPhone.</Text></Text> : null}
       {msg ? <Note ok={msg.ok}>{msg.text}</Note> : null}
-      <Hint>Enter on a device revokes it.</Hint>
+      <Hint>Enter on a device revokes it · / filter · Esc back</Hint>
     </Box>
   );
 }
@@ -232,23 +401,28 @@ function Autostart({ onBack }: { onBack: () => void }) {
 function Update({ onBack }: { onBack: () => void }) {
   const { ctx } = useServices();
   const [state, setState] = useState<{ working: boolean; text?: string; ok?: boolean }>({ working: false });
+  const appState = readState(ctx.paths);
+  const slot = liveSlot(ctx.paths);
   return (
     <Box flexDirection="column">
       <Title>Update Oasis</Title>
+      <Text dimColor>Version {ctx.version}{appState.commit ? ` · build ${appState.commit.slice(0, 7)} (slot ${slot ?? "-"})` : ""}</Text>
       <Text dimColor>Builds the newest commit into the idle slot, swaps it in and restarts the daemon.</Text>
-      {state.working ? <Text dimColor>working…</Text> : (
-        <Pick
-          items={["Update now", "Back"]}
-          render={(t) => <Text>{t}</Text>}
-          onSelect={async (t) => {
-            if (t === "Back") return onBack();
-            setState({ working: true });
-            const r = await updateDaemon(ctx, { restart: () => restartDaemon(ctx), isRunning: () => daemonRunning(ctx) });
-            setState({ working: false, ok: r.ok, text: r.message });
-          }}
-          onCancel={onBack}
-        />
-      )}
+      <Box marginTop={1}>
+        {state.working ? <Text dimColor>working…</Text> : (
+          <Pick
+            items={["Update now", "Back"]}
+            render={(t) => <Text>{t}</Text>}
+            onSelect={async (t) => {
+              if (t === "Back") return onBack();
+              setState({ working: true });
+              const r = await updateDaemon(ctx, { restart: () => restartDaemon(ctx), isRunning: () => daemonRunning(ctx) });
+              setState({ working: false, ok: r.ok, text: r.message });
+            }}
+            onCancel={onBack}
+          />
+        )}
+      </Box>
       {state.text ? <Note ok={state.ok}>{state.text}</Note> : null}
     </Box>
   );

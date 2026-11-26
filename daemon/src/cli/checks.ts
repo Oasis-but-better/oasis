@@ -119,11 +119,21 @@ export async function checkDocker(runner: Runner): Promise<CheckResult> {
     : { id: "docker", label: "Docker", required: false, status: "warn", detail: "installed, not running (optional)" };
 }
 
+export async function checkXcode(runner: Runner): Promise<CheckResult> {
+  const r = await present(runner, "xcodebuild", ["-version"]);
+  if (!r.installed || r.code !== 0) {
+    return { id: "xcode", label: "Xcode", required: false, status: "warn", detail: "not installed (optional, for iOS work)", hint: "Install Xcode from the App Store" };
+  }
+  const ver = /\d+\.\d+(\.\d+)?/.exec(r.stdout)?.[0];
+  return { id: "xcode", label: "Xcode", required: false, status: "ok", detail: ver ? `Xcode ${ver}` : "installed" };
+}
+
 export async function runChecks(runner: Runner, nodeVersion?: string): Promise<CheckResult[]> {
   return [
     checkNode(nodeVersion),
     await checkGit(runner),
     await checkGh(runner),
+    await checkXcode(runner),
     await checkTailscale(runner),
     ...(await Promise.all(WORKER_CLIS.map((c) => checkWorkerCli(runner, c)))),
     await checkDocker(runner),

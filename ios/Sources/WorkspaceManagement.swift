@@ -15,7 +15,6 @@ struct WorkspaceSettingsView: View {
     @Environment(Nav.self) private var nav
     let id: String
 
-    @State private var nameDraft = ""
     @State private var addingRepo = false
     @State private var attachingGitHub = false
     @State private var confirmArchive = false
@@ -27,20 +26,8 @@ struct WorkspaceSettingsView: View {
     var body: some View {
         if let ws = store.workspace(id) {
             Page(spacing: 24) {
-                SectionLabel(text: "Name & location")
+                SectionLabel(text: "Location")
                 Card {
-                    HStack(spacing: 10) {
-                        TextField("Workspace name", text: $nameDraft)
-                            .font(.sans(16)).foregroundStyle(T.ink)
-                            .submitLabel(.done)
-                            .onSubmit { saveName(ws) }
-                        if !nameDraft.trimmingCharacters(in: .whitespaces).isEmpty && nameDraft != ws.name {
-                            Button("Save") { saveName(ws) }
-                                .buttonStyle(.oasis(.secondary, compact: true))
-                        }
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 13)
-                    Hairline()
                     Row(icon: "folder", title: "Folder on \(store.machineName(for: ws.id))", detail: ws.folder.abbreviatingHome) { EmptyView() }
                     Hairline()
                     Row(icon: "home-simple", title: "Workspace Home",
@@ -89,7 +76,6 @@ struct WorkspaceSettingsView: View {
                 }
                 .padding(.top, 6)
             }
-            .onAppear { nameDraft = ws.name }
             .floatingHeader { BackButton() } center: { HeaderTitle(title: "Workspace settings", subtitle: ws.name) } trailing: { HeaderSpacer() }
             .sheet(isPresented: $addingRepo) { AddRepoSheet(id: id) }
             .sheet(isPresented: $attachingGitHub) { AttachGitHubSheet(workspaceID: id, path: nil) }
@@ -129,13 +115,6 @@ struct WorkspaceSettingsView: View {
             EmptyState(icon: "folder", title: "Not found", detail: "This workspace was deleted.")
                 .floatingHeader { BackButton() } center: { EmptyView() } trailing: { HeaderSpacer() }
         }
-    }
-
-    private func saveName(_ ws: Workspace) {
-        let trimmed = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != ws.name else { return }
-        store.renameWorkspace(id, to: trimmed)
-        store.flash("Renamed workspace")
     }
 
     private func repoRow(_ ws: Workspace, _ repo: String) -> some View {

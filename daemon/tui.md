@@ -1,15 +1,15 @@
 # Terminal UI
 
-Typing `oasis` opens the keyboard-driven Ink TUI for Mac setup, workspace management, and daemon settings. Esc goes back, arrows navigate, `/` filters lists where supported, `q` quits.
+Typing `oasis` opens the keyboard-driven Ink TUI for Mac setup, workspace management, and daemon settings. `Esc` goes back, arrows navigate, `/` filters lists where supported, `q` quits.
 
 ## Setup Wizard (`oasis setup`)
 
-1. **Dependencies & CLIs:** Checks `git`, `gh`, `xcodebuild`, `tailscale`, AI CLIs (`claude-code`, `antigravity`), and `@agents` skills (`~/.agents/skills`).
-2. **Workspace Home:** Confirms `~/Workspaces` (or existing `~/Oasis`).
-3. **Daemon & Autostart:** Configures `caffeinate` keep-awake mode and per-user LaunchAgent autostart (`oasis autostart on`).
-4. **Tailscale & Pair QR:** Checks Tailscale status and prints your Mac's MagicDNS name alongside a scannable Unicode QR code (`oasis://connect?host=<MagicDNS>`) to pair the iPhone app.
+1. **Checks:** Checks `node`, `git`, `gh`, `xcodebuild`, `tailscale`, AI CLIs (`claude-code`, `antigravity`, `codex`), and `docker`.
+2. **Workspace Home & skills:** Confirms `~/Workspaces` (or existing `~/Oasis`) and reports `@agents` skills (`~/.agents/skills`) status.
+3. **Tailscale & autostart:** Checks Tailscale status, displays the scannable Unicode QR code (`oasis://connect?host=<MagicDNS>`) alongside power settings and LaunchAgent autostart (`oasis autostart on`).
 
 ## Home Menu
 
-- **Workspaces:** Create workspaces (clone GitHub repos, create new GitHub repos, or register local folders), inspect git status, rename, archive, restore, or safely delete workspaces.
-- **Settings:** View Workspace Home, configure Keep Awake and GitHub merge defaults, manage LaunchAgent autostart, check paired devices, and trigger updates.
+- **Workspaces:** Filter with `/`, create workspaces (clone GitHub repos, create new GitHub repos, or register local folders), rename workspaces, add/remove/attach repos (with Public/Private choice), configure and run repo test checks, archive, restore, or safely delete workspaces.
+- **Settings:** Inspect Readiness checks, view `Agent Quotas & CLIs` (usage windows, accounts, dev tools, and custom Claude/Codex config folders), configure Keep Awake, GitHub merge defaults (`squash` / `merge` / `rebase` + delete branch), display name, LaunchAgent autostart, paired devices (with Tailscale QR view & 6-digit pairing codes), and trigger self-updates.
+- **Pair device:** Jump directly to Tailscale QR & 6-digit pairing code management.

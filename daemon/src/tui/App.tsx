@@ -10,7 +10,7 @@ import { Workspaces } from "./Workspaces.tsx";
 import { ServicesContext, useDaemon, useServices, type Services } from "./services.ts";
 import { Hint, Note, Pick, TypingContext } from "./ui.tsx";
 
-type Route = "home" | "setup" | "workspaces" | "settings";
+type Route = "home" | "setup" | "workspaces" | "settings" | "pair";
 
 export function App({ services, initial }: { services: Services; initial?: Route }) {
   const typing = useRef(0);
@@ -43,7 +43,7 @@ function Connected(p: { route: Route; setRoute: (r: Route) => void; home: () => 
       <Box flexDirection="column">
         <Text bold>oasis · daemon not reachable</Text>
         <Note ok={false}>{error}</Note>
-        <Hint>q quit. Try: oasis start</Hint>
+        <Hint>q quit · Try: oasis start</Hint>
       </Box>
     );
   }
@@ -52,25 +52,45 @@ function Connected(p: { route: Route; setRoute: (r: Route) => void; home: () => 
   switch (route) {
     case "workspaces": return <Workspaces client={client} onBack={home} />;
     case "settings": return <Settings client={client} onBack={home} />;
+    case "pair": return <Settings client={client} initialPage="devices" onBack={home} />;
     default: {
       const devices = activeDevices(listDeviceRows(svc.ctx));
-      const root = client.state.machine?.workspace_root ?? svc.ctx.paths.workspaces;
-      const items: { label: string; to: Route | "setup" | "quit" }[] = [
-        { label: "Workspaces", to: "workspaces" },
-        { label: "Machine & CLI setup", to: "settings" },
+      const m = client.state.machine;
+      const root = m?.workspace_root ?? svc.ctx.paths.workspaces;
+      const warnCount = client.state.readiness.filter((c) => c.status !== "ok").length;
+      const items: { label: string; detail?: string; to: Route | "quit" }[] = [
+        { label: "Workspaces", detail: `${client.state.workspaces.length} total`, to: "workspaces" },
+        { label: "Settings", detail: warnCount > 0 ? `${warnCount} readiness item${warnCount === 1 ? "" : "s"} to check` : "Machine, CLIs, quotas & merge defaults", to: "settings" },
+        { label: "Pair device", detail: "Tailscale QR & 6-digit code", to: "pair" },
         { label: "Run setup wizard", to: "setup" },
         { label: "Quit", to: "quit" },
       ];
       return (
         <Box flexDirection="column">
           <Text bold>
-            oasis <Text dimColor>· daemon {client.closed ? "stopped" : "running"} · {client.state.workspaces.length} workspaces · {devices} device{devices === 1 ? "" : "s"}</Text>
+            oasis{m?.name ? ` · ${m.name}` : ""}{" "}
+            <Text dimColor>
+              · daemon {client.closed ? "reconnecting…" : "running"} · {client.state.workspaces.length} workspaces · {devices} device{devices === 1 ? "" : "s"}
+            </Text>
           </Text>
-          <Text dimColor>Workspace Home: {root}</Text>
+          <Text dimColor>
+            Workspace Home: {root}
+            {client.state.githubLogin ? ` · GitHub: @${client.state.githubLogin}` : ""}
+            {m?.tailnet ? ` · ${m.tailnet}` : ""}
+          </Text>
           <Box marginTop={1}>
-            <Pick items={items} render={(i, sel) => <Text bold={sel}>{i.label}</Text>} onSelect={(i) => (i.to === "quit" ? svc.exit() : p.setRoute(i.to))} />
+            <Pick
+              items={items}
+              render={(i, sel) => (
+                <Text bold={sel}>
+                  {i.label.padEnd(20)}
+                  {i.detail ? <Text dimColor>{i.detail}</Text> : null}
+                </Text>
+              )}
+              onSelect={(i) => (i.to === "quit" ? svc.exit() : p.setRoute(i.to))}
+            />
           </Box>
-          <Hint>Up/Down, Enter, Esc back, q quit</Hint>
+          <Hint>Up/Down, Enter · q quit</Hint>
         </Box>
       );
     }

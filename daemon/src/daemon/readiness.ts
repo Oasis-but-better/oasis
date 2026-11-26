@@ -20,6 +20,7 @@ export interface ReadinessDeps {
 const VENDOR_SETUP: Partial<Record<WorkerProvider, { title: string; install: string; signIn: string }>> = {
   "claude-code": { title: "Claude Code", install: "Run: npm i -g @anthropic-ai/claude-code", signIn: "Run: claude auth login" },
   antigravity: { title: "Antigravity", install: "Install Antigravity from antigravity.google", signIn: "Run agy on the Mac and sign in" },
+  codex: { title: "Codex", install: "Run: npm i -g @openai/codex", signIn: "Run: codex login" },
 };
 
 export function setupChecks(i: {
