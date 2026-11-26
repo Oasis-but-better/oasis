@@ -17,9 +17,13 @@ Oasis: a daemon on each Mac drives agent CLIs; the iPhone app is the only interf
 - Never commit credentials. Provider keys stay on the Mac.
 - The old harness lives only on GitHub (`Oasis-but-better/oasis-deprecated`): read it there for reference, never import from it.
 
+## Skills
+
+Playbooks and skills come from agent-kit (`Oasis-but-better/agent-kit`, installed into `~/.agents/skills`). Use them by name: `feature`, `bugfix`, `hotfix`, `refactor`, `review`, `investigate`, `docs`, `chore` for the task; `xcode` for builds, simulators and devices; `design-system` for any UI. This file keeps only what is this project's own.
+
 ## App design rules
 
-- Fonts: Plus Jakarta Sans, DM Mono and Bitter; the Bitter serif only for greetings and empty states. Tokens follow the global design system (the `design-system` skill in `~/Workspace/agent-kit`).
+- Fonts: Plus Jakarta Sans, DM Mono and Bitter; the Bitter serif only for greetings and empty states. Tokens follow the global design system (the `design-system` skill in `~/agent-kit`).
 - Icons: grey Iconoir. Accent: marine in light mode, butter in dark mode. Pastel red for destructive actions.
 - No tab bar. Native Liquid Glass for header circles and menus.
 - Main text 16 pt; every font scales with Dynamic Type, capped at xSmall to accessibility2.
