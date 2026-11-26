@@ -26,6 +26,8 @@ export const MAX_CHECK_FAILURES = 3;
 
 /** Statuses a new run of a task leaves for `running` (a queued resume counts only once the session exists). */
 const RESTART_KINDS: string[] = ["waiting", "waitingLimit", "prReady", "stuck", "stopped"];
+/** Statuses where no worker process runs for the task: its task token is revoked. */
+const RUN_ENDED: string[] = ["prReady", "stuck", "waitingLimit", "merged", "stopped"];
 
 /** A usage-limit stop with no known reset time waits this long before the task tries again. */
 export const DEFAULT_LIMIT_WAIT_MS = 15 * 60_000;
@@ -85,7 +87,7 @@ export interface ManagerDeps {
   env?: (provider: WorkerProvider) => Record<string, string>;
   /** Extra environment per task, merged over `env` at every launch: `OASIS_TASK_TOKEN` and `OASIS_PORT` for `oasis run`. */
   taskEnv?: (task: { id: number; workspace: string; repo?: string; worktree: string }) => Record<string, string>;
-  /** A task ended (stopped or merged): drop what was minted for it. */
+  /** A task's run ended (PR ready, stuck, limit wait, merged, stopped): drop what was minted for it. A resumed run mints again. */
   onTaskEnd?: (task: number) => void;
   /** The account each worker CLI is signed in to now (its email). Limit rows carry it; rows on another account are dropped. */
   accountOf?: (provider: WorkerProvider) => string | undefined;
@@ -173,7 +175,8 @@ export class WorkerManager {
     deps.bus.on("state", (f) => {
       const t = f.entity === "task" ? (f.value as Task | null) : null;
       if (t?.status.kind === "merged") void this.pruneCheckpoints(t.id);
-      if (t && (t.status.kind === "merged" || t.status.kind === "stopped")) deps.onTaskEnd?.(t.id);
+      // The run ended: its `oasis run` token and service profiles go. A resumed run gets a fresh token at launch.
+      if (t && RUN_ENDED.includes(t.status.kind)) deps.onTaskEnd?.(t.id);
     });
   }
 

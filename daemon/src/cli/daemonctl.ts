@@ -1,13 +1,15 @@
 // start, stop, restart, status. The daemon process itself is `runDaemon`, which runs `startDaemon` (src/daemon/).
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, ftruncateSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { keychainKeySource, startDaemon as startDaemonProcess } from "../daemon/index.ts";
+import { openVault } from "../daemon/vault.ts";
 import { Store } from "../store/index.ts";
 import { defaultBrowserPaths, playwrightLauncher } from "../tools/index.ts";
 import type { CliContext } from "./context.ts";
 import { realRunner } from "./runner.ts";
+import { vaultBinPath } from "./vaultSetup.ts";
 import { autostartEnabled } from "./launchd.ts";
 import { DEFAULT_PORT, LAUNCHD_LABEL } from "./paths.ts";
 import { daemonEntry, liveSlot, readState } from "./slots.ts";
@@ -55,10 +57,43 @@ export async function machineHost(ctx: CliContext): Promise<string> {
   return host;
 }
 
+/** macOS `O_EXLOCK`: open takes a flock on the file. Node does not name it. */
+const O_EXLOCK = 0x20;
+
+/**
+ * Write this process's pid into daemon.pid and hold an exclusive flock on it for the daemon's whole life. `oasis-vault`
+ * refuses a caller when nobody holds that lock, so a process that rewrites the file does not pass as the daemon.
+ * Returns the fd (kept open; the lock goes when the process exits).
+ */
+export function lockPidFile(path: string): number {
+  const lock = process.platform === "darwin" ? O_EXLOCK | constants.O_NONBLOCK : 0;
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDWR | constants.O_CREAT | lock, 0o600);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EAGAIN" || (e as NodeJS.ErrnoException).code === "EWOULDBLOCK") throw new Error("daemon already running (daemon.pid is locked)");
+    throw e;
+  }
+  ftruncateSync(fd, 0);
+  writeSync(fd, `${process.pid}\n`, 0);
+  return fd;
+}
+
 /** Foreground daemon: the composition root in `../daemon/`. Resolves after a clean shutdown on SIGTERM or SIGINT. */
 export async function runDaemon(ctx: CliContext): Promise<void> {
   mkdirSync(ctx.paths.root, { recursive: true });
   if (daemonRunning(ctx) && readPid(ctx) !== process.pid) throw new Error(`daemon already running (pid ${readPid(ctx)})`);
+  // First thing, before any child process: lock daemon.pid and take the vault key. `oasis-vault` releases it once per
+  // daemon process, only to the pid in that locked file.
+  const pidFd = lockPidFile(ctx.paths.pidFile);
+  const releasePid = () => {
+    try { closeSync(pidFd); } catch { /* already closed */ }
+    if (readPid(ctx) === process.pid) rmSync(ctx.paths.pidFile, { force: true });
+  };
+  const vault = await openVault({ dataDir: ctx.paths.data, runner: realRunner, helperPath: vaultBinPath(ctx) }).catch((e: unknown) => {
+    releasePid();
+    throw e;
+  });
   const host = await machineHost(ctx);
   // The dedicated Chrome that `oasis setup` installs. Without it the browser tools stay off.
   const browserPaths = defaultBrowserPaths(ctx.paths.userHome);
@@ -68,8 +103,6 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
       ? `${ctx.clock.now().toISOString()} browser tools on (Chrome at ${browserPaths.chromeDir})`
       : `${ctx.clock.now().toISOString()} browser tools off: no Chrome at ${browserPaths.chromeDir}; run \`oasis setup\``,
   );
-  // Before startDaemon: it opens the vault, and `oasis-vault` releases the key only to the pid in this file.
-  writeFileSync(ctx.paths.pidFile, `${process.pid}\n`);
   const daemon = await startDaemonProcess({
     dataDir: ctx.paths.data,
     workspacesRoot: ctx.paths.workspaces,
@@ -78,9 +111,10 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
     keys: keychainKeySource(ctx.runner),
     balanceFetch: globalThis.fetch,
     cliRunner: realRunner,
+    openedVault: vault,
     ...(browser ? { browser: playwrightLauncher(browserPaths) } : {}),
   }).catch((e: unknown) => {
-    rmSync(ctx.paths.pidFile, { force: true });
+    releasePid();
     throw e;
   });
   const { port } = daemon;
@@ -93,7 +127,7 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
     process.once("SIGINT", stop);
   });
   await daemon.close();
-  if (readPid(ctx) === process.pid) rmSync(ctx.paths.pidFile, { force: true });
+  releasePid();
   ctx.io.say(`${ctx.clock.now().toISOString()} oasis daemon stopped`);
 }
 

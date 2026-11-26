@@ -3,8 +3,11 @@
 //   {"cmd":"init"}     create the Keychain item (idempotent). Its access list trusts only this program.
 //   {"cmd":"release"}  {"ok":true,"key":"<base64>"} only when the caller checks pass; else {"ok":false,"error":...}
 //   {"cmd":"status"}   {"ok":true,"item":bool,"signed":bool}   no secrets
-// Release checks (daemon/environment.md, "Vault and oasis-vault"): the parent pid is the pid in ~/.oasis/daemon.pid,
-// the parent's executable and argv are the ones recorded in ~/.oasis/vault.json at setup, and its env has no NODE_OPTIONS.
+// Release checks (daemon/environment.md, "Vault and oasis-vault"): the parent pid is the pid in ~/.oasis/daemon.pid and
+// holds that file's lock, the parent's executable and argv are the ones recorded in ~/.oasis/vault.json at setup, its
+// env has no OASIS_HOME, OASIS_USER_HOME, DYLD_* or NODE_OPTIONS, and no earlier release went to the same process
+// (pid + start time, kept in a second Keychain item only this program can read). So each daemon gets the key once,
+// at startup, before it starts any child; a later child that execs this program is refused.
 // The paths come from the passwd home, never from the environment, so a caller cannot point the checks elsewhere.
 // Key material is never logged. Build: build.sh.
 
@@ -13,6 +16,8 @@ import Security
 
 let service = "dev.oasis.vault"
 let account = "master"
+/// The last process the key went to: "pid:start-seconds.start-microseconds".
+let releasedAccount = "released"
 
 func home() -> String {
   if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir { return String(cString: dir) }
@@ -45,8 +50,17 @@ func pathOf(_ pid: pid_t) -> String? {
   return n > 0 ? String(cString: buf) : nil
 }
 
-func baseQuery() -> [String: Any] {
-  [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+func baseQuery(_ acct: String = account) -> [String: Any] {
+  [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: acct]
+}
+
+/// An access list that trusts only this program.
+func selfOnlyAccess(_ label: String) -> SecAccess? {
+  var me: SecTrustedApplication?
+  guard let own = pathOf(getpid()), SecTrustedApplicationCreateFromPath(own, &me) == errSecSuccess, let app = me else { return nil }
+  var access: SecAccess?
+  guard SecAccessCreate(label as CFString, [app] as CFArray, &access) == errSecSuccess else { return nil }
+  return access
 }
 
 func itemExists() -> Bool {
@@ -72,14 +86,7 @@ func cmdInit() -> [String: Any] {
   if itemExists() { return ["ok": true, "existed": true] }
   var key = [UInt8](repeating: 0, count: 32)
   guard SecRandomCopyBytes(kSecRandomDefault, key.count, &key) == errSecSuccess else { return ["ok": false, "error": "no random bytes"] }
-  var me: SecTrustedApplication?
-  guard let own = pathOf(getpid()), SecTrustedApplicationCreateFromPath(own, &me) == errSecSuccess, let app = me else {
-    return ["ok": false, "error": "cannot trust self"]
-  }
-  var access: SecAccess?
-  guard SecAccessCreate("Oasis vault master key" as CFString, [app] as CFArray, &access) == errSecSuccess, let acl = access else {
-    return ["ok": false, "error": "cannot create access list"]
-  }
+  guard let acl = selfOnlyAccess("Oasis vault master key") else { return ["ok": false, "error": "cannot create access list"] }
   var q = baseQuery()
   q[kSecValueData as String] = Data(key)
   q[kSecAttrAccess as String] = acl
@@ -118,12 +125,68 @@ func readJSON(_ path: String) -> [String: Any]? {
   return (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
 }
 
+/// A process's start time from kinfo_proc, as "seconds.microseconds"; nil when it cannot be read.
+func startTime(_ pid: pid_t) -> String? {
+  var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+  var info = kinfo_proc()
+  var size = MemoryLayout<kinfo_proc>.stride
+  guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+  let t = info.kp_proc.p_un.__p_starttime
+  return "\(t.tv_sec).\(t.tv_usec)"
+}
+
+/// True when some process holds a flock on the file (the daemon holds daemon.pid's for its whole life).
+func lockHeld(_ path: String) -> Bool {
+  let fd = open(path, O_RDONLY)
+  if fd < 0 { return false }
+  defer { close(fd) }
+  if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+    flock(fd, LOCK_UN)
+    return false
+  }
+  return errno == EWOULDBLOCK
+}
+
+/// Environment variables that point Oasis at other files or change what the node binary loads.
+func forbiddenEnv(_ env: [String]) -> String? {
+  for e in env {
+    let name = String(e.split(separator: "=", maxSplits: 1).first ?? "")
+    if name == "OASIS_HOME" || name == "OASIS_USER_HOME" || name == "NODE_OPTIONS" || name.hasPrefix("DYLD_") { return name }
+  }
+  return nil
+}
+
+func readReleased() -> String? {
+  var q = baseQuery(releasedAccount)
+  q[kSecMatchLimit as String] = kSecMatchLimitOne
+  q[kSecReturnData as String] = true
+  var item: CFTypeRef?
+  guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let d = item as? Data else { return nil }
+  return String(decoding: d, as: UTF8.self)
+}
+
+/// Record the process the key goes to. False when it cannot be recorded: then nothing is released.
+func writeReleased(_ who: String) -> Bool {
+  let data = Data(who.utf8)
+  let st = SecItemUpdate(baseQuery(releasedAccount) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+  if st == errSecSuccess { return true }
+  if st != errSecItemNotFound { return false }
+  guard let acl = selfOnlyAccess("Oasis vault release record") else { return false }
+  var q = baseQuery(releasedAccount)
+  q[kSecValueData as String] = data
+  q[kSecAttrAccess as String] = acl
+  q[kSecAttrLabel as String] = "Oasis vault release record"
+  return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+}
+
 /// nil when the caller passes; else the reason (no secrets in it).
 func refusal() -> String? {
   let ppid = getppid()
-  guard let pidText = try? String(contentsOfFile: root + "/daemon.pid", encoding: .utf8),
+  let pidFile = root + "/daemon.pid"
+  guard let pidText = try? String(contentsOfFile: pidFile, encoding: .utf8),
         let recorded = Int32(pidText.trimmingCharacters(in: .whitespacesAndNewlines)) else { return "no daemon.pid" }
   if recorded != ppid { return "caller pid \(ppid) is not the daemon pid \(recorded)" }
+  if !lockHeld(pidFile) { return "daemon.pid is not locked by a running daemon" }
   guard let cfg = readJSON(root + "/vault.json"), let node = cfg["node"] as? String, let argv = cfg["argv"] as? [String] else {
     return "no vault.json"
   }
@@ -131,7 +194,7 @@ func refusal() -> String? {
   if exe != node { return "caller executable \(exe) is not the recorded node" }
   guard let args = procArgs(ppid) else { return "caller arguments unreadable" }
   if args.argv != argv { return "caller arguments differ from the recorded start command" }
-  if args.env.contains(where: { $0.hasPrefix("NODE_OPTIONS=") }) { return "caller has NODE_OPTIONS" }
+  if let name = forbiddenEnv(args.env) { return "caller has \(name) set" }
   return nil
 }
 
@@ -139,6 +202,21 @@ func cmdRelease() -> [String: Any] {
   if let why = refusal() {
     log("refused: \(why)")
     return ["ok": false, "error": "refused: \(why)"]
+  }
+  // Once per daemon process: the same pid and start time never get the key twice.
+  let ppid = getppid()
+  guard let started = startTime(ppid) else {
+    log("refused: caller start time unreadable")
+    return ["ok": false, "error": "refused: caller start time unreadable"]
+  }
+  let who = "\(ppid):\(started)"
+  if readReleased() == who {
+    log("refused: already released to pid \(ppid) (same process)")
+    return ["ok": false, "error": "refused: this daemon process already has the key"]
+  }
+  guard writeReleased(who) else {
+    log("refused: cannot record the release")
+    return ["ok": false, "error": "refused: cannot record the release"]
   }
   var q = baseQuery()
   q[kSecMatchLimit as String] = kSecMatchLimitOne

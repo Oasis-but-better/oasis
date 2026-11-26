@@ -131,13 +131,24 @@ export function loadRepoManifest(dir: string): { manifest: Manifest } | { proble
 
 const sha = (x: unknown): string => createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 32);
 
-/** Covers everything that changes what runs: the command, which values it gets, and its service behavior. */
-export function profileHash(p: ManifestProfile): string {
-  return sha({ run: p.run, needs: [...p.needs].sort(), service: p.service, ready: p.ready ?? null });
+/** What a command gets for a name: the declaration the union enforces. A flipped kind or tier needs a new approval. */
+export interface VarDecl {
+  name: string;
+  kind: VarKind;
+  tier: VarTier;
 }
 
-export function setupHash(commands: readonly string[]): string {
-  return sha({ setup: commands });
+const declsOf = (decls: readonly VarDecl[]): VarDecl[] =>
+  [...decls].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).map((d) => ({ name: d.name, kind: d.kind, tier: d.tier }));
+
+/** Covers everything that changes what runs: the command, which values it gets (name, kind, tier), and its service behavior. */
+export function profileHash(p: ManifestProfile, decls: readonly VarDecl[] = []): string {
+  return sha({ run: p.run, needs: [...p.needs].sort(), vars: declsOf(decls), service: p.service, ready: p.ready ?? null });
+}
+
+/** Covers the commands and the declarations of every value setup gets. */
+export function setupHash(commands: readonly string[], decls: readonly VarDecl[] = []): string {
+  return sha({ setup: commands, vars: declsOf(decls) });
 }
 
 // ---- Union per workspace ----
@@ -156,6 +167,8 @@ export interface UnionProfile extends ManifestProfile {
 export interface UnionSetup {
   repo: string;
   commands: string[];
+  /** The names setup gets: those the repo declares. */
+  names: string[];
   hash: string;
 }
 
@@ -163,24 +176,40 @@ export interface Union {
   vars: UnionVar[];
   profiles: UnionProfile[];
   setup: UnionSetup[];
+  /** The names each repo declares (its kind and tier come from `vars`, the first declaration). */
+  declared: { repo: string; names: string[] }[];
   problems: { repo: string; message: string }[];
 }
 
-/** A workspace's environment: every repo's vars (a name in two repos is one var), profiles and setup. */
+/**
+ * A workspace's environment: every repo's vars (a name in two repos is one var; the first declaration wins), profiles
+ * and setup. Read from the repo folders only: a task worktree never decides which names exist or what they are.
+ */
 export function unionManifests(items: { repo: string; manifest?: Manifest; problem?: string }[]): Union {
-  const out: Union = { vars: [], profiles: [], setup: [], problems: [] };
-  const names = new Set<string>();
+  const out: Union = { vars: [], profiles: [], setup: [], declared: [], problems: [] };
+  const byName = new Map<string, UnionVar>();
   for (const it of items) {
     if (it.problem) out.problems.push({ repo: it.repo, message: it.problem });
     const m = it.manifest;
     if (!m) continue;
     for (const v of m.vars) {
-      if (names.has(v.name)) continue;
-      names.add(v.name);
-      out.vars.push({ ...v, repo: it.repo });
+      if (byName.has(v.name)) continue;
+      const u = { ...v, repo: it.repo };
+      byName.set(v.name, u);
+      out.vars.push(u);
     }
-    for (const [name, p] of Object.entries(m.profiles)) out.profiles.push({ ...p, repo: it.repo, name, hash: profileHash(p) });
-    if (m.setup.length > 0) out.setup.push({ repo: it.repo, commands: m.setup, hash: setupHash(m.setup) });
+  }
+  const decl = (names: readonly string[]): VarDecl[] => names.flatMap((n) => {
+    const v = byName.get(n);
+    return v ? [{ name: n, kind: v.kind, tier: v.tier }] : [];
+  });
+  for (const it of items) {
+    const m = it.manifest;
+    if (!m) continue;
+    const names = m.vars.map((v) => v.name);
+    out.declared.push({ repo: it.repo, names });
+    for (const [name, p] of Object.entries(m.profiles)) out.profiles.push({ ...p, repo: it.repo, name, hash: profileHash(p, decl(p.needs)) });
+    if (m.setup.length > 0) out.setup.push({ repo: it.repo, commands: m.setup, names, hash: setupHash(m.setup, decl(names)) });
   }
   return out;
 }

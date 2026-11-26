@@ -48,7 +48,9 @@ export async function migrateLegacyKeys(legacy: KeySource, vault: Vault, account
     if (vault.protection === "memory") continue; // memory only: keep the Keychain copy
     // A Keychain item is newer than the vault's (only `oasis setup` still writes there), so it wins.
     vault.set(OASIS_SCOPE, a, v);
-    if (vault.get(OASIS_SCOPE, a) !== v) continue;
+    // Verify against the file on disk (re-opened and decrypted), not the in-memory copy, before the old item goes.
+    const back = vault.readBack ? vault.readBack(OASIS_SCOPE, a) : vault.get(OASIS_SCOPE, a);
+    if (back !== v) continue;
     await legacy.remove(a);
     moved.push(a);
   }

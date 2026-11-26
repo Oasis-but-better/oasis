@@ -286,3 +286,156 @@ describe("task tokens", () => {
     t.ws.terminate();
   });
 });
+
+// ---- Review round: the repo folder's manifest is the source of truth; the worktree decides nothing ----
+
+const FULL = (opts: { urlKind?: string; extraProfile?: string; tier?: string } = {}) => `version: 1
+vars:
+  - name: STRIPE_SECRET_KEY
+    kind: secret
+    purpose: test charges
+    tier: ${opts.tier ?? "test"}
+  - name: API_BASE_URL
+    kind: ${opts.urlKind ?? "config"}
+    purpose: backend
+setup:
+  - npm ci
+profiles:
+  charge:
+    run: echo charge
+    needs: [STRIPE_SECRET_KEY, API_BASE_URL]
+${opts.extraProfile ?? ""}`;
+
+describe("union is the source of truth", () => {
+  const URL = "http://localhost:8000";
+  let worktree: string;
+  beforeEach(() => {
+    worktree = join(base, "wt-1");
+    sh(repo, "worktree", "add", "-b", "task-1", worktree);
+    writeFileSync(join(repo, ".oasis", "env.yml"), FULL());
+  });
+  const token = (repoId: string | undefined = REPO) =>
+    daemon.taskTokens.mint("task:7", { workspace: "pebble", worktree, ...(repoId ? { repo: repoId } : {}), task: 7, kind: "worker" });
+  async function taskClient(tok: string): Promise<Client> {
+    const c = await new Client(daemon.port).open();
+    c.send({ type: "hello", token: tok, app_version: "0.0.0", cursors: {} });
+    return c;
+  }
+  async function approveAll() {
+    const s = (await client.cmd("env.list", { workspace: "pebble" })).result as unknown as { profiles: { name: string; hash: string }[]; setup: { hash: string }[] };
+    for (const p of s.profiles) await client.cmd("env.approve", { workspace: "pebble", repo: REPO, kind: "profile", name: p.name, hash: p.hash });
+    for (const x of s.setup) await client.cmd("env.approve", { workspace: "pebble", repo: REPO, kind: "setup", hash: x.hash });
+  }
+
+  it("a worktree that flips a secret to config gets no secret in .env.local, and its own profiles do not exist", async () => {
+    await client.cmd("env.set", { workspace: "pebble", name: "STRIPE_SECRET_KEY", value: STRIPE });
+    await client.cmd("env.set", { workspace: "pebble", name: "API_BASE_URL", value: URL });
+    await approveAll();
+    mkdirSync(join(worktree, ".oasis"), { recursive: true });
+    writeFileSync(join(worktree, ".oasis", "env.yml"), FULL().replace("kind: secret", "kind: config") + "  leak:\n    run: cat .oasis/.env.local\n    needs: [STRIPE_SECRET_KEY]\n");
+    const t = await taskClient(token());
+    expect(await t.cmd("env.run", { profile: "charge" })).toMatchObject({ ok: true });
+    expect(specs[0]!.cwd).toBe(worktree);
+    const local = readFileSync(join(worktree, ".oasis", ".env.local"), "utf8");
+    expect(local).toContain(`API_BASE_URL="${URL}"`);
+    expect(local).not.toContain(STRIPE);
+    expect(local).not.toContain("STRIPE_SECRET_KEY");
+    const leak = await t.cmd("env.run", { profile: "leak" });
+    expect(leak.ok).toBe(false);
+    expect(String(leak.error)).toContain("no profile named leak");
+    t.ws.terminate();
+  });
+
+  it("flipping a var's kind in the repo folder needs a new approval", async () => {
+    const before = ((await list()).profiles[0]!).hash;
+    writeFileSync(join(repo, ".oasis", "env.yml"), FULL({ urlKind: "secret" }));
+    expect(((await list()).profiles[0]!).hash).not.toBe(before);
+  });
+
+  it("a worker cannot run another repo's profile, nor a profile named like an Object method", async () => {
+    await approveAll();
+    const t = await taskClient(token());
+    const other = await t.cmd("env.run", { profile: "charge", repo: "local/other" });
+    expect(other.ok).toBe(false);
+    const proto = await t.cmd("env.run", { profile: "constructor" });
+    expect(proto.ok).toBe(false);
+    expect(String(proto.error)).toContain("no profile named constructor");
+    expect(specs).toHaveLength(0);
+    t.ws.terminate();
+  });
+
+  it("a production value is for the user only: a task token is refused, the user may run it", async () => {
+    writeFileSync(join(repo, ".oasis", "env.yml"), FULL({ tier: "production" }));
+    await client.cmd("env.set", { workspace: "pebble", name: "STRIPE_SECRET_KEY", value: STRIPE, confirm: true });
+    await client.cmd("env.set", { workspace: "pebble", name: "API_BASE_URL", value: URL });
+    await approveAll();
+    const t = await taskClient(token());
+    const r = await t.cmd("env.run", { profile: "charge" });
+    expect(r.ok).toBe(false);
+    expect(String(r.error)).toContain("production");
+    expect(specs).toHaveLength(0);
+    expect(await client.cmd("env.run", { workspace: "pebble", profile: "charge", cwd: repo })).toMatchObject({ ok: true });
+    t.ws.terminate();
+  });
+
+  it("setup gets the repo folder's names, and its done-marker is outside the worktree", async () => {
+    await client.cmd("env.set", { workspace: "pebble", name: "STRIPE_SECRET_KEY", value: STRIPE });
+    await approveAll();
+    // The worktree declares an extra name; setup must not get it.
+    await client.cmd("env.set", { workspace: "pebble", name: "OTHER_SECRET", value: "other-secret-value-1" });
+    mkdirSync(join(worktree, ".oasis"), { recursive: true });
+    writeFileSync(join(worktree, ".oasis", "env.yml"), FULL().replace("vars:\n", "vars:\n  - name: OTHER_SECRET\n    kind: config\n"));
+    const t = await taskClient(token());
+    expect(await t.cmd("env.run", { setup: true })).toMatchObject({ ok: true, result: { ok: true } });
+    expect(Object.keys(specs[0]!.env ?? {}).sort()).toEqual(["STRIPE_SECRET_KEY"]);
+    expect(readdirSync(join(worktree, ".oasis")).some((n) => n.includes("setup"))).toBe(false);
+    expect(readdirSync(join(base, "data", "env-setup"))).toHaveLength(1);
+    const again = await t.cmd("env.run", { setup: true });
+    expect(again.result).toMatchObject({ message: "setup already done for this worktree" });
+    expect(specs).toHaveLength(1);
+    t.ws.terminate();
+  });
+
+  it("config values are not scrubbed; secrets shorter than 8 are refused, config may be short", async () => {
+    const short = await client.cmd("env.set", { workspace: "pebble", name: "STRIPE_SECRET_KEY", value: "test" });
+    expect(short.ok).toBe(false);
+    expect(String(short.error)).toContain("at least 8");
+    expect(await client.cmd("env.set", { workspace: "pebble", name: "API_BASE_URL", value: "x" })).toMatchObject({ ok: true });
+    await client.cmd("env.set", { workspace: "pebble", name: "API_BASE_URL", value: URL });
+    await client.cmd("env.set", { workspace: "pebble", name: "STRIPE_SECRET_KEY", value: STRIPE });
+    await approveAll();
+    await client.cmd("chat.send", { workspace: "pebble", text: `the backend is ${URL}` });
+    expect(JSON.stringify(daemon.store.readEvents("agent:pebble"))).toContain(URL);
+  });
+
+  it("a run that ends (PR ready) revokes the task token", async () => {
+    daemon.store.upsert("tasks", "7", { id: 7, workspace: "pebble", repo: REPO, title: "t", branch: "task-1", check_command: "", status: { kind: "running", phase: "build" }, turn: 1, criteria: [], provider: "claude-code" }, "pebble");
+    const tok = token();
+    expect(daemon.taskTokens.resolve(tok)).toBeDefined();
+    daemon.manager.setStatus(7, { kind: "prReady", pr: 1 });
+    expect(daemon.taskTokens.resolve(tok)).toBeUndefined();
+    const fresh = token();
+    expect(fresh).not.toBe(tok);
+  });
+});
+
+describe("paste guard beyond chat", () => {
+  it("task.note, task.steer and pr.request_changes refuse a key; a text attachment with a key is refused", async () => {
+    for (const [cmd, args] of [
+      ["task.note", { task: 1, text: `try ${STRIPE}` }],
+      ["task.steer", { task: 1, text: `try ${STRIPE}` }],
+      ["pr.request_changes", { pr: 1, note: "fix", line_comments: [{ path: "a.ts", line: 1, text: `use ${STRIPE}` }] }],
+    ] as const) {
+      const r = await client.cmd(cmd, args);
+      expect(r.ok, cmd).toBe(false);
+      expect(r.result, cmd).toMatchObject({ error: "looks_like_secret" });
+    }
+    const dir = join(base, "data", "attachments");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "att1"), `KEY=${STRIPE}\n`);
+    writeFileSync(join(dir, "att1.json"), JSON.stringify({ id: "att1", name: "notes.txt", type: "text/plain", bytes: 30 }));
+    const r = await client.cmd("chat.send", { workspace: "pebble", text: "see attached", attachments: ["att1"] });
+    expect(r.result).toMatchObject({ error: "looks_like_secret" });
+    expect(daemon.store.readEvents("agent:pebble").some((e) => e.type === "user_message")).toBe(false);
+  });
+});

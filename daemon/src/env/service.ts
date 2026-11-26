@@ -5,8 +5,11 @@ import type { Bus, Clock } from "../core/interfaces.ts";
 import type { Vault } from "../daemon/vault.ts";
 import type { Store } from "../store/index.ts";
 import { looksLikeSecret } from "./guard.ts";
-import { loadRepoManifest, unionManifests } from "./manifest.ts";
-import type { Manifest, Union } from "./manifest.ts";
+import { statSync } from "node:fs";
+import { join } from "node:path";
+import { loadRepoManifest, MANIFEST_PATH, unionManifests } from "./manifest.ts";
+import type { Union } from "./manifest.ts";
+import { MIN_SECRET_LEN } from "./redact.ts";
 import type { EnvEntry } from "./redact.ts";
 
 export interface EnvServiceDeps {
@@ -18,6 +21,8 @@ export interface EnvServiceDeps {
 
 export class EnvService {
   private readonly lastRuns = new Map<string, { ok: boolean; at: string }>();
+  /** Parsed manifests by file, while the file's mtime and size stay the same (the store's redaction reads the union often). */
+  private readonly manifests = new Map<string, { stamp: string; loaded: ReturnType<typeof loadRepoManifest> }>();
 
   constructor(private readonly deps: EnvServiceDeps) {}
 
@@ -29,20 +34,33 @@ export class EnvService {
     return this.deps.store.get<Workspace>("workspaces", id);
   }
 
-  /** Manifests of the workspace's repos, read from the repo folders. */
+  private load(dir: string): ReturnType<typeof loadRepoManifest> {
+    const file = join(dir, MANIFEST_PATH);
+    let stamp = "none";
+    try {
+      const st = statSync(file);
+      stamp = `${st.mtimeMs}|${st.size}|${st.ino}`;
+    } catch {
+      // no manifest
+    }
+    const have = this.manifests.get(file);
+    if (have && have.stamp === stamp) return have.loaded;
+    const loaded = stamp === "none" ? null : loadRepoManifest(dir);
+    this.manifests.set(file, { stamp, loaded });
+    return loaded;
+  }
+
+  /**
+   * The source of truth: manifests read from each repo's main checkout (its folder in the workspace), never from a
+   * task worktree. Which names exist, which are config, and what a profile or setup gets all come from here.
+   */
   union(workspace: string): Union {
     const ws = this.workspace(workspace);
     const items = (ws?.repos ?? []).map((r) => {
-      const loaded = loadRepoManifest(r.path);
+      const loaded = this.load(r.path);
       return loaded === null ? { repo: r.id } : "manifest" in loaded ? { repo: r.id, manifest: loaded.manifest } : { repo: r.id, problem: loaded.problem };
     });
     return unionManifests(items);
-  }
-
-  /** One repo's manifest as it reads in a given folder (a task worktree). */
-  manifestIn(dir: string): Manifest | { problem: string } | null {
-    const r = loadRepoManifest(dir);
-    return r === null ? null : "manifest" in r ? r.manifest : r;
   }
 
   // ---- approvals ----
@@ -125,7 +143,15 @@ export class EnvService {
     return this.deps.vault.get(workspace, name);
   }
 
+  /** Config only when the union declares it config; an unknown name is a secret. */
+  isSecret(workspace: string, name: string): boolean {
+    return this.union(workspace).vars.find((v) => v.name === name)?.kind !== "config";
+  }
+
   set(workspace: string, name: string, value: string, by: "app" | "mac"): void {
+    if (this.isSecret(workspace, name) && value.length < MIN_SECRET_LEN) {
+      throw new Error(`${name} is a secret: it must be at least ${MIN_SECRET_LEN} characters. A shorter value cannot be kept out of logs.`);
+    }
     const tier = this.union(workspace).vars.find((v) => v.name === name)?.tier;
     this.deps.vault.set(workspace, name, value, { by, ...(tier ? { tier } : {}) });
   }
@@ -138,7 +164,7 @@ export class EnvService {
     return this.union(workspace).vars.find((v) => v.name === name)?.tier;
   }
 
-  /** Every stored value of the workspace, for redaction of its runs. */
+  /** Every stored value of the workspace. */
   entries(workspace: string): EnvEntry[] {
     return this.deps.vault
       .list(workspace)
@@ -146,17 +172,27 @@ export class EnvService {
       .filter((e) => e.value !== "");
   }
 
-  /** Every secret value of every workspace, for the paste guard. Config values are not secret: a URL in chat is fine. */
+  /** The workspace's secret values (per the union; an unknown name is a secret), for redaction of its runs. */
+  workspaceSecrets(workspace: string): EnvEntry[] {
+    const config = new Set(this.union(workspace).vars.filter((v) => v.kind === "config").map((v) => v.name));
+    return this.entries(workspace).filter((e) => !config.has(e.name));
+  }
+
+  /**
+   * Every secret value in the vault, for the paste guard and the logs. Scopes that are no workspace (Oasis's own keys,
+   * a removed workspace) are all secret. Config values are not secret: a URL in chat is fine.
+   */
   secretEntries(): EnvEntry[] {
+    const ids = new Set(this.deps.store.list<Workspace>("workspaces").map((w) => w.id));
     const out: EnvEntry[] = [];
-    for (const w of this.deps.store.list<Workspace>("workspaces")) {
-      const config = new Set(this.union(w.id).vars.filter((v) => v.kind === "config").map((v) => v.name));
-      for (const e of this.entries(w.id)) if (!config.has(e.name)) out.push(e);
+    for (const scope of this.deps.vault.scopes()) {
+      if (ids.has(scope)) out.push(...this.workspaceSecrets(scope));
+      else out.push(...this.entries(scope));
     }
     return out;
   }
 
-  /** Paste guard for `chat.send`. */
+  /** Paste guard for text the user sends toward the lead or a worker. */
   guard(text: string): { name_hint: string } | null {
     return looksLikeSecret(text, this.secretEntries());
   }

@@ -218,7 +218,9 @@ export function realContext(): CliContext {
   ctx.link = async (taskToken) => {
     const { DaemonClient } = await import("../tui/client.ts");
     const { connectLocal, daemonUrl } = await import("../tui/localPair.ts");
-    if (taskToken) {
+    // A task token, even a bad one, never falls back to the device token or local pairing.
+    if (taskToken !== undefined) {
+      if (!taskToken.trim()) throw new Error("OASIS_TASK_TOKEN is empty");
       const port = Number(ctx.env.OASIS_PORT) || undefined;
       const url = port ? `ws://127.0.0.1:${port}` : daemonUrl(ctx);
       const c = new DaemonClient({ url, token: taskToken, appVersion: ctx.version, noSnapshot: true });

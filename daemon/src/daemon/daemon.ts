@@ -63,6 +63,11 @@ export interface DaemonOptions {
   vault?: Vault;
   /** `oasis-vault` binary. Default `<dataDir>/../bin/oasis-vault`. */
   vaultHelperPath?: string;
+  /**
+   * The vault the caller already opened (`runDaemon` does, first thing, before any child process exists). Treated like
+   * the one opened here: a memory-only result keeps reading the Keychain.
+   */
+  openedVault?: Vault;
   clock?: Clock;
   /** The lead's model per provider id. Default: pi-ai's catalog. */
   providers?: ProviderResolver;
@@ -157,7 +162,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   const clock = opts.clock ?? systemClock;
   // The vault holds Oasis's own keys (scope `oasis`) and every workspace's environment values. Opened first: the
   // daemon.pid must already name this process, because `oasis-vault` checks its parent against it.
-  const opened = opts.vault ?? (opts.cliRunner ? await openVault({ dataDir: opts.dataDir, runner: opts.cliRunner, helperPath: opts.vaultHelperPath ?? join(opts.dataDir, "..", "bin", "oasis-vault") }) : undefined);
+  const opened = opts.vault ?? opts.openedVault ?? (opts.cliRunner ? await openVault({ dataDir: opts.dataDir, runner: opts.cliRunner, helperPath: opts.vaultHelperPath ?? join(opts.dataDir, "..", "bin", "oasis-vault") }) : undefined);
   const vault = opened ?? createMemoryVault();
   // A vault that could not open its file is memory only: keep reading the Keychain then.
   const useVault = opened !== undefined && (opts.vault !== undefined || opened.protection !== "memory");
@@ -165,14 +170,23 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   // Key values are cached so the store can redact them and the balance poller can read them synchronously.
   const keyCache = new Map<string, string>();
   // Every value the daemon holds: the log scrubbers and the store's redaction both use this.
-  /** Everything the logs must never hold: the lead's keys and every vault value in each form it can take in output. */
-  const secrets = (): string[] => [...keyCache.values(), ...vault.values().flatMap(valueForms)];
+  // The workspace environment (daemon/environment.md): manifests, vault status, per-task tokens and `oasis run`.
+  // Set right after the store: the store's redaction reads it, and a write before then has no workspace values yet.
+  let envSvc: EnvService | undefined;
+  /**
+   * Everything the logs must never hold: the lead's keys and every secret vault value (config values are not secret;
+   * an unknown name is) in each form it can take in output.
+   */
+  const secrets = (): string[] => [
+    ...keyCache.values(),
+    ...(envSvc ? envSvc.secretEntries().map((e) => e.value) : vault.values()).flatMap(valueForms),
+  ];
   const store = new Store({ dataDir: opts.dataDir, clock, knownSecrets: secrets });
   const bus = dedupEvents(createBus<BusTopics>());
-  // The workspace environment (daemon/environment.md): manifests, vault status, per-task tokens and `oasis run`.
-  const envSvc = new EnvService({ store, vault, bus, clock });
+  envSvc = new EnvService({ store, vault, bus, clock });
+  const envService = envSvc;
   const taskTokens = new TaskTokens();
-  const profiles = new ProfileRunner({ env: envSvc, tokens: taskTokens, ...(opts.envRunner ? { runner: opts.envRunner } : {}) });
+  const profiles = new ProfileRunner({ env: envService, tokens: taskTokens, dataDir: store.dataDir, ...(opts.envRunner ? { runner: opts.envRunner } : {}) });
   /** Where `oasis run` finds the daemon; set once the server listens. */
   let envPort = opts.port ?? 7878;
   const stops: (() => void)[] = [];
@@ -435,13 +449,14 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         ...createPrHandlers({ gh, onRebaseConflict: (r) => manager.onRebaseConflict(r) }),
         ...createWorkerHandlers({
           manager,
+          guard: (text) => envService.guard(text),
           onApprovalAnswered: (task, text, ok) => {
             const ws = store.get<{ workspace: string }>("tasks", String(task))?.workspace;
             if (ws) void lead(ws).resumeApproval(ws, task, { text, ok }).catch(() => undefined);
           },
         }),
         ...createLeadHandlers({
-          store, keys: keys, lead, env: envSvc,
+          store, keys: keys, lead, env: envService,
           // The worker that writes `.oasis/env.yml` after the user approves the lead's proposal.
           startEnvManifest: (workspace, repo, manifest) => {
             const ws = store.get<Workspace>("workspaces", workspace);
@@ -468,7 +483,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
             void refreshCatalog().catch(() => undefined);
           },
         }),
-        ...createEnvHandlers(envSvc),
+        ...createEnvHandlers(envService),
         ...createPushHandlers({ keys: keys, changed: () => push.jwt.reset() }),
         createRefreshHandler(refresher),
         ...createUnimplemented(),
@@ -477,7 +492,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     );
 
     leadTools = createLeadTools({
-      workers: service, handlers: all, bus, env: envSvc, ...(opts.browser ? { browser: opts.browser } : {}),
+      workers: service, handlers: all, bus, env: envService, ...(opts.browser ? { browser: opts.browser } : {}),
     });
     leadTools.tools = leadTools.tools.map((t) => withPlanRecord(t, bus));
     closers.push(() => leadTools.closeBrowser());
@@ -585,9 +600,9 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     const server = createServer({
       store, bus, clock, machine: opts.machine, port: opts.port ?? 7878,
       tailnet: opts.tailnet ?? (opts.cliRunner ? createTailnet({ runner: opts.cliRunner, port: opts.port || 7878 }) : undefined),
-      env: () => envSvc.allStates(),
+      env: () => envService.allStates(),
       taskAuth: (token) => taskTokens.resolve(token),
-      runHost: createRunHost({ runner: profiles, env: envSvc }),
+      runHost: createRunHost({ runner: profiles, env: envService }),
       handlers: all, reader: createReader({ store, gh, repos, runDiff: (t, r) => manager.runDiff(t, r) }), usage, dictation, leadCatalog: () => catalog, workerClis: () => workerClis, workerCaps: () => workerCapabilities(adapters), readiness: () => readiness, keepAwake: () => awake?.state, tools: () => tools, stats: () => weekStats(store, clock),
       ...(githubLogin ? { githubLogin: githubLogin.get } : {}),
     });
@@ -620,7 +635,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     // A merged PR may have brought a new manifest: the app reads the environment again.
     stops.push(bus.on("state", (f) => {
       const t = f.entity === "task" ? (f.value as { status?: { kind?: string }; workspace?: string } | null) : null;
-      if (t?.status?.kind === "merged" && t.workspace) envSvc.push(t.workspace);
+      if (t?.status?.kind === "merged" && t.workspace) envService.push(t.workspace);
     }));
 
     // ---- Recovery: close turns a crash left open, requeue workers, resume what a crash cut short ----

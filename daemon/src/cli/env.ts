@@ -96,8 +96,15 @@ export async function runProfile(ctx: CliContext, rest: string[], o: Opts): Prom
     io.say(RUN_USAGE);
     return 1;
   }
+  // Inside a task the variable is always set. Present but empty means a broken task environment: never fall back to the
+  // device token (user scope) or local pairing.
+  const inTask = Object.hasOwn(ctx.env, "OASIS_TASK_TOKEN");
   const taskToken = ctx.env.OASIS_TASK_TOKEN;
-  const link = await ctx.link(taskToken || undefined).catch((e: Error) => (io.say(`oasis: ${e.message}`), undefined));
+  if (inTask && !taskToken?.trim()) {
+    io.say("oasis: OASIS_TASK_TOKEN is set but empty. This task has no run token; ask the lead to restart the task.");
+    return 1;
+  }
+  const link = await ctx.link(inTask ? taskToken : undefined).catch((e: Error) => (io.say(`oasis: ${e.message}`), undefined));
   if (!link) return 1;
   try {
     const repo = flag(o, "--repo");
