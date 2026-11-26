@@ -139,7 +139,6 @@ describe("onboarding checks", () => {
       if (cmd === "gh" && args[0] === "auth") return bad();
       if (cmd === "tailscale") return ok(JSON.stringify({ BackendState: "NeedsLogin" }));
       if (cmd === "claude" && args[0] === "auth") return bad();
-      if (cmd === "codex") return absent;
       if (cmd === "docker") return absent;
       return undefined;
     });
@@ -147,7 +146,7 @@ describe("onboarding checks", () => {
     expect(by.gh?.status).toBe("warn");
     expect(by.tailscale?.status).toBe("warn");
     expect(by.claude?.status).toBe("warn");
-    expect(by.codex?.status).toBe("missing");
+    expect(by.codex).toBeUndefined(); // turned off: setup does not check it
     expect(by.docker?.status).toBe("missing");
     expect(by.docker?.required).toBe(false);
     expect(by.agy?.status).toBe("warn");

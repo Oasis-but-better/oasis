@@ -6,6 +6,24 @@ Status: spec, not built. Scope: Claude Code and Antigravity only (see [workers.m
 
 One chat per workspace. The lead is a high-judgment model: it reads the request, picks the task type, writes the brief and picks a worker model. Workers are smaller models. Each task type has a playbook: a `SKILL.md` that says how that kind of work is done and what a finished PR must carry. The lead decides *what*; the playbook decides *how*; the daemon checks the result.
 
+## Setup on any machine
+
+The package is part of the repo and ships in every app slot, so nothing depends on the Mac it was written on. On a new Mac the user only:
+
+1. Clones the repo and runs `./install.sh`, then `oasis setup` (as today).
+2. Installs and signs in to the vendor CLIs they use: `claude` and `agy`.
+
+Everything else is automatic:
+
+- **No user paths.** Skill text names no folder outside the repo and no user name. The sources in "What comes from the user's own library" are where content was adapted from; the package does not read them.
+- **Claude Code needs no files.** The daemon passes the slot's package path to the Agent SDK on every run. A new Claude install works on its first task.
+- **Antigravity links are kept by the daemon.** `ensureSkills()` (new, `src/workers/skills.ts`) makes or fixes the `oasis-*` links. It runs in `oasis setup`, in `oasis update` after the build (next to `installVault`), at daemon start, and after each CLI check (every 15 minutes). So an `agy` installed after setup gets the links within 15 minutes, with no command. When `~/.gemini/config` does not exist yet, it is created only once `agy` is on PATH.
+- **Idempotent and owned.** It creates, repoints or removes only `oasis-*` names whose target is inside `~/.oasis/app/`. A user's own skill with the same name is left alone and reported. A package skill that was removed loses its link on the next run.
+- **Turned-off vendors get nothing.** Only vendors in `ACTIVE_PROVIDERS` get links or checks. Adding a vendor later means one injection row below and one entry in that list.
+- **Setup checks match.** `oasis setup` checks only the vendors that are on (Claude Code and Antigravity); Codex is no longer listed.
+
+The readiness check `skills` (below) shows the result in the app, so a broken link is visible without a terminal.
+
 ## The package
 
 Folder `daemon/oasis-skills/`, shipped in each app slot. It is also a Claude Code plugin, so the same files serve both vendors:
@@ -116,11 +134,11 @@ This needs no vendor feature, works the same on Claude Code and Antigravity, and
 | Vendor | How it finds the package |
 |---|---|
 | Claude Code (Agent SDK) | `plugins: [{ type: "local", path: <slot>/daemon/oasis-skills }]` on `query()`; skills appear as `oasis:<name>`. Nothing is written to `~/.claude`. The `print` runtime passes `--plugin-dir` instead |
-| Antigravity (ACP) | `oasis update` links `~/.gemini/config/skills/oasis-<name>` → `~/.oasis/app/current/daemon/oasis-skills/skills/<name>`. The links follow the slot switch. Only `oasis-*` names are created or removed |
+| Antigravity (ACP) | `ensureSkills()` links `~/.gemini/config/skills/oasis-<name>` → `~/.oasis/app/current/daemon/oasis-skills/skills/<name>` (see "Setup on any machine"). The links go through `current`, so they follow the slot switch |
 
 At session start the daemon appends a `context` event: `{skills: [{name, sha}]}` for the package. When a vendor reports a skill load in its stream, the mapper logs it as a tool call (`vendor_tool: "skill"`).
 
-A readiness check `skills` reports `ok` when the plugin path exists and each Antigravity link points into the current slot; its hint is `Run: oasis update`.
+A readiness check `skills` reports `ok` when the package exists in the live slot and, for each active vendor that is installed, its links point into it. It reports `warn` with the name when a user skill blocks an `oasis-*` link. The daemon repairs links itself, so there is no hint to run.
 
 ### The lead
 
@@ -148,7 +166,7 @@ Before it opens the PR, the manager reads the playbook's `gates`. A gate that fa
 ## Build order
 
 1. Package with the eight playbooks; `playbook` on tasks; inlined playbook in the first prompt; log line. Both vendors.
-2. Helper skills: SDK `plugins` option, Antigravity links in `oasis update`, readiness check, skill-load logging.
+2. Helper skills: SDK `plugins` option, `ensureSkills()` in setup, update, daemon start and CLI checks, readiness check, skill-load logging. Test it on a clean user home (`OASIS_USER_HOME`): install, setup, then install `agy` and see the links appear.
 3. `lead.md` and the playbook catalog in the lead's prompt; model tiers.
 4. Gates in the manager.
 5. App: playbook chip on tasks, picker in plans.

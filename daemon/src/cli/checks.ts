@@ -77,7 +77,7 @@ interface WorkerCli {
 
 export const WORKER_CLIS: readonly WorkerCli[] = [
   { id: "claude", label: "Claude Code", version: ["--version"], login: ["auth", "status"], loginHint: "Run: claude auth login", installHint: "Run: npm i -g @anthropic-ai/claude-code" },
-  { id: "codex", label: "Codex", version: ["--version"], login: ["login", "status"], loginHint: "Run: codex login", installHint: "Run: npm i -g @openai/codex" },
+  // Codex is turned off for now (daemon/workers.md, "Turned-off vendors"); its check comes back with it.
   {
     id: "agy",
     label: "Antigravity",
