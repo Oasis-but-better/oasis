@@ -1,6 +1,6 @@
 // A general Agent Client Protocol driver (JSON-RPC lines on stdio), configured by a small table: one entry per agent
-// CLI. Antigravity runs on it (recorded 2026-11-21, agy 1.5.14); Kimi CLI and Gemini CLI have entries that are used
-// only when their binary is on PATH.
+// CLI. Antigravity runs on it (recorded 2026-11-21, agy 1.5.14); Kimi CLI has an entry that is used
+// only when its binary is on PATH.
 //
 // Flow: initialize, session/new {cwd, mcpServers} (or session/load after a restart), session/set_mode (the entry's
 // mode for the task's permission mode, when the agent lists it), session/set_model (only when a model is chosen), then
@@ -54,7 +54,7 @@ export function agyAddDirs(worktree: string): string[] {
   return gitDir && gitDir !== join(worktree, ".git") ? ["--add-dir", gitDir] : [];
 }
 
-export type AcpProvider = "antigravity" | "kimi" | "gemini";
+export type AcpProvider = "antigravity" | "kimi";
 
 export const ACP_AGENTS: Record<AcpProvider, AcpAgent> = {
   antigravity: {
@@ -69,15 +69,6 @@ export const ACP_AGENTS: Record<AcpProvider, AcpAgent> = {
     // T3 Code notes that Kimi answers a failed turn with `end_turn` and no error; Oasis does not read its session log yet.
     provider: "kimi", label: "Kimi", bin: "kimi", args: () => ["acp"], modes: {},
     account: "Kimi account", authHint: "Run kimi on the Mac and sign in (/login)",
-    models: { kind: "session" }, sandbox: false, verified: false,
-  },
-  gemini: {
-    // `gemini --acp` (Gemini CLI 0.34; `--experimental-acp` is the deprecated name). `initialize` checked on this Mac;
-    // `session/new` failed with "Gemini API key is missing or not configured" (signed out), so mode ids follow the
-    // CLI's approval modes and are used only if the agent lists them.
-    provider: "gemini", label: "Gemini CLI", bin: "gemini", args: () => ["--acp"],
-    modes: { "approval-required": "default", "auto-edits": "autoEdit", auto: "autoEdit", full: "yolo" },
-    account: "Google account", authHint: "Run gemini on the Mac and sign in with Google",
     models: { kind: "session" }, sandbox: false, verified: false,
   },
 };

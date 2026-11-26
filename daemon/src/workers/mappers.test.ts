@@ -190,10 +190,10 @@ describe("antigravity mapper", () => {
     expect(describeAcpTool({ toolCallId: "c1", title: "npm i -g x", kind: "execute", rawInput: { command: "npm i -g x" } })).toEqual({ kind: "bash", target: "npm i -g x", vendor: "npm i -g x" });
   });
 
-  it("names the provider in a failed prompt (Gemini signed out)", () => {
-    const m = new AcpMapper({ provider: "gemini", label: "Gemini CLI" });
-    const evs = m.fail("Gemini API key is missing or not configured.");
-    expect(evs[0]).toMatchObject({ type: "provider_error", provider: "gemini", code: "auth" });
+  it("names the provider in a failed prompt (Kimi signed out)", () => {
+    const m = new AcpMapper({ provider: "kimi", label: "Kimi" });
+    const evs = m.fail("Kimi API key is missing or not configured.");
+    expect(evs[0]).toMatchObject({ type: "provider_error", provider: "kimi", code: "auth" });
   });
 
   it("a completed tool call whose output says the sandbox refused is a failed result", () => {

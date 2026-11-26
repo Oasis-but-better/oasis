@@ -11,7 +11,7 @@ A worker is a vendor CLI running one task in its own git worktree. The daemon st
 | Claude Code | `claude --version` | `claude auth status` (JSON): account type and `subscriptionType` |
 | Codex | `codex --version` | `codex login status`; the plan is the `chatgpt_plan_type` claim decoded from `~/.codex/auth.json` (tokens are never sent or logged) |
 | Antigravity | `agy --version` | `agy -p /usage --output-format json` succeeds; it reports no plan tier |
-| Kimi CLI, Gemini CLI | `kimi --version`, `gemini --version` | ACP `initialize` then `session/new` in a temp folder (`acpSessionProbe`): a session = signed in, and its `models.availableModels` are the models; an error = signed out. No model runs. Checked with Gemini CLI 0.34.0 signed out ("Gemini API key is missing or not configured"); Kimi is not installed on the build Mac |
+| Kimi CLI | `kimi --version` | ACP `initialize` then `session/new` in a temp folder (`acpSessionProbe`): a session = signed in, and its `models.availableModels` are the models; an error = signed out. No model runs. Kimi is not installed on the build Mac |
 
 ## Accounts
 
@@ -25,7 +25,7 @@ A runtime is how Oasis talks to a CLI. `src/workers/runtime.ts` defines one inte
 |---|---|---|---|
 | Claude Code | `sdk`: `@anthropic-ai/claude-agent-sdk` `query()` with streaming input (`claudeSdk.ts`), running the installed `claude` | `print`: `claude -p` (`claude.ts`) | `settings.update` `claude_runtime` |
 | Codex | `app-server`: `codex app-server`, JSON-RPC over stdio (`codexAppServer.ts`) | `exec`: `codex exec --json` (`codex.ts`) | `codex --version` at daemon start: 0.147.0 or later uses app-server |
-| Antigravity, Kimi CLI, Gemini CLI | `acp`: the general ACP driver (`acp.ts`) | none | The ACP table below; Kimi and Gemini get an adapter only when the binary is on PATH |
+| Antigravity, Kimi CLI | `acp`: the general ACP driver (`acp.ts`) | none | The ACP table below; Kimi gets an adapter only when the binary is on PATH |
 
 Kept from the `-p` and `exec` launches: the sandbox (Claude Code's sandbox settings with writes limited to the worktree and its git dir; Codex `workspace-write` with `sandbox_workspace_write.writable_roots`), the user's own settings, the per-account config folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), and the allowlisted environment.
 
@@ -40,7 +40,6 @@ Kept from the `-p` and `exec` launches: the sandbox (Claude Code's sandbox setti
 |---|---|---|---|---|
 | Antigravity | `agy acp --add-dir <git dir>` | `default` / `accept-edits` / `auto` / `auto` (from `session/new`'s `availableModes`) | `agy models` | yes (agy 1.5.14–1.5.17) |
 | Kimi CLI | `kimi acp` | none: the agent keeps its own mode | `session/new` | no: not installed. T3 Code notes Kimi 2.5.3/2.6.1 answer a failed turn with `end_turn` and no error (the real outcome is in the session's `wire.jsonl`); Oasis does not read that log yet |
-| Gemini CLI | `gemini --acp` (`--experimental-acp` is the deprecated name) | `default` / `autoEdit` / `autoEdit` / `yolo`, sent only when `session/new` lists them | `session/new` | `initialize` and the signed-out `session/new` only (0.34.0) |
 
 Flow: `initialize`, `session/new` {cwd, mcpServers} or `session/load`, `session/set_mode` when the mode is listed and not current, `session/set_model` when a model is chosen, then `session/prompt` per turn. `session/cancel` interrupts. `session/request_permission` is the runtime request: approve once picks `allow_once`, session or always pick `allow_always`, deny picks `reject_once`. ACP has no message into a running turn, so `steer` is false.
 
@@ -65,10 +64,10 @@ Per task (`Task.permission`), from `plan.start` or `task.retry` (see [../docs/pr
 
 `src/workers/capabilities.ts` declares what Oasis can do with each runtime; the snapshot sends the set of the runtime a new task would use as `worker_capabilities`. The app shows a control only when its flag is true.
 
-| Flag | Claude Code `sdk` | Claude Code `print` | Codex `app-server` | Codex `exec` | ACP (Antigravity, Kimi, Gemini) |
+| Flag | Claude Code `sdk` | Claude Code `print` | Codex `app-server` | Codex `exec` | ACP (Antigravity, Kimi) |
 |---|---|---|---|---|---|
 | `resume` (same session, new message) | yes (`resume`) | yes (`--resume`) | yes (`thread/resume`) | yes (`exec resume`) | yes (`session/load`) |
-| `sandbox` (writes limited to the worktree) | yes (sandbox settings) | yes (settings file) | yes (`workspace-write`) | yes | Antigravity yes (terminal sandbox); Kimi, Gemini no |
+| `sandbox` (writes limited to the worktree) | yes (sandbox settings) | yes (settings file) | yes (`workspace-write`) | yes | Antigravity yes (terminal sandbox); Kimi no |
 | `reasoning_effort` (`worker_efforts`) | yes (`effort`) | no | yes (`turn/start` `effort`) | no | no |
 | `model_choice` | yes | yes | yes | yes | yes (`session/set_model`) |
 | `context_limit` | yes (`--autocompact`) | yes | yes (`model_auto_compact_token_limit`) | yes | no |
@@ -78,7 +77,7 @@ Per task (`Task.permission`), from `plan.start` or `task.retry` (see [../docs/pr
 | `interrupt` (`task.interrupt`) | yes | no | yes (`turn/interrupt`) | no | yes (`session/cancel`) |
 | `mcp` (MCP servers for a session) | yes (`mcpServers`) | no | yes (`mcp_servers` config) | no | yes (`session/new` `mcpServers`) |
 
-A CLI with no adapter on this Mac (Kimi or Gemini not on PATH) sends all flags false and `runtime: "none"`.
+A CLI with no adapter on this Mac (Kimi not on PATH) sends all flags false and `runtime: "none"`.
 
 ## Task lifecycle
 

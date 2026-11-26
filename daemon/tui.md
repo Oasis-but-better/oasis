@@ -48,4 +48,4 @@ Two levels:
 
 ## Later: more worker harnesses
 
-Workers stay behind one adapter interface. Candidates to add, each checked at build time for a headless JSON stream or ACP (Agent Client Protocol) support: Gemini CLI, OpenCode, Cursor CLI, GitHub Copilot CLI, Goose, Amp, Kimi CLI, Qwen Code, Aider, Factory Droid. Where a harness speaks ACP, a generic ACP adapter (built from the Antigravity one) should cover it with only a config entry: command, auth probe, auto-mode name, limit source.
+Workers stay behind one adapter interface. Candidates to add, each checked at build time for a headless JSON stream or ACP (Agent Client Protocol) support: OpenCode, Cursor CLI, GitHub Copilot CLI, Goose, Amp, Kimi CLI, Qwen Code, Aider, Factory Droid. Where a harness speaks ACP, a generic ACP adapter (built from the Antigravity one) should cover it with only a config entry: command, auth probe, auto-mode name, limit source.

@@ -37,29 +37,29 @@ enum Appearance: String, CaseIterable { case system = "System", light = "Light",
 
 /// Agent CLIs the daemon can drive on the Mac. Only Claude Code runs in the stub; the others are stubs.
 enum Provider: String, CaseIterable, Identifiable {
-    case claude, codex, antigravity, kimi, gemini
+    case claude, codex, antigravity, kimi
     var id: Self { self }
     /// Short name for account-level views (plan limits), where the CLI name adds nothing.
     var shortName: String {
-        switch self { case .claude: "Claude"; case .codex: "Codex"; case .antigravity: "Antigravity"; case .kimi: "Kimi"; case .gemini: "Gemini" }
+        switch self { case .claude: "Claude"; case .codex: "Codex"; case .antigravity: "Antigravity"; case .kimi: "Kimi" }
     }
     var title: String {
-        switch self { case .claude: "Claude Code"; case .codex: "Codex"; case .antigravity: "Antigravity"; case .kimi: "Kimi"; case .gemini: "Gemini CLI" }
+        switch self { case .claude: "Claude Code"; case .codex: "Codex"; case .antigravity: "Antigravity"; case .kimi: "Kimi" }
     }
-    /// Iconoir image name. Kimi and Gemini CLI have no logo in the catalog, so they show the generic terminal glyph.
-    var icon: String { switch self { case .kimi, .gemini: "terminal"; default: rawValue } }
+    /// Iconoir image name. Kimi has no logo in the catalog, so it shows the generic terminal glyph.
+    var icon: String { switch self { case .kimi: "terminal"; default: rawValue } }
     var vendor: String {
-        switch self { case .claude: "Anthropic"; case .codex: "OpenAI"; case .antigravity: "Google"; case .kimi: "Moonshot AI"; case .gemini: "Google" }
+        switch self { case .claude: "Anthropic"; case .codex: "OpenAI"; case .antigravity: "Google"; case .kimi: "Moonshot AI" }
     }
     /// The vendor name in plan-limit titles.
     var limitVendor: String {
-        switch self { case .claude: "Claude"; case .codex: "ChatGPT"; case .antigravity: "Google"; case .kimi: "Kimi"; case .gemini: "Gemini" }
+        switch self { case .claude: "Claude"; case .codex: "ChatGPT"; case .antigravity: "Google"; case .kimi: "Kimi" }
     }
     var plan: String {
-        switch self { case .claude: "Max plan"; case .codex: "ChatGPT Pro"; case .antigravity: "Google AI Pro"; case .kimi: "Kimi Allegretto"; case .gemini: "Google AI Pro" }
+        switch self { case .claude: "Max plan"; case .codex: "ChatGPT Pro"; case .antigravity: "Google AI Pro"; case .kimi: "Kimi Allegretto" }
     }
     var version: String {
-        switch self { case .claude: "2.4.1"; case .codex: "0.61.0"; case .antigravity: "1.2.0"; case .kimi: "1.4.0"; case .gemini: "0.20.0" }
+        switch self { case .claude: "2.4.1"; case .codex: "0.61.0"; case .antigravity: "1.2.0"; case .kimi: "1.4.0" }
     }
     /// Models offered in demo mode: ones each CLI really lists. Live mode reads them from `worker_clis`.
     var demoModels: [WorkerModelInfo] {
@@ -68,7 +68,7 @@ enum Provider: String, CaseIterable, Identifiable {
         case .codex: [WorkerModelInfo(id: "gpt-5.6-terra", name: "GPT-5.6-Terra"), WorkerModelInfo(id: "gpt-5.6-luna", name: "GPT-5.6-Luna")]
         case .antigravity: [WorkerModelInfo(id: "gemini-3.8-flash-high", name: "Gemini 3.8 Flash (High)"),
                             WorkerModelInfo(id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6 (Thinking)")]
-        case .kimi, .gemini: []
+        case .kimi: []
         }
     }
 }
@@ -767,9 +767,9 @@ final class AppStore {
         if mode == .demo && p == .claude { c.approvals = true; c.steer = true; c.interrupt = true; c.runtime = "sdk" }
         return c
     }
-    /// The worker CLIs a picker lists. Kimi and Gemini CLI show only when they are signed in on the Mac; demo never lists them.
+    /// The worker CLIs a picker lists. Kimi shows only when it is signed in on the Mac; demo never lists it.
     var listedProviders: [Provider] {
-        Provider.allCases.filter { ![.kimi, .gemini].contains($0) || (mode == .live && workerClis[$0]?.signedIn == true) }
+        Provider.allCases.filter { $0 != .kimi || (mode == .live && workerClis[$0]?.signedIn == true) }
     }
     /// Sets (or with "" clears) the config folder a worker CLI runs with.
     func setWorkerHome(_ p: Provider, _ dir: String) {

@@ -51,6 +51,6 @@ export const CONFIG_DIR_PROVIDERS: readonly WorkerProvider[] = ["claude-code", "
 /** `worker_capabilities` for the snapshot, from the adapters' current runtimes. */
 export function workerCapabilities(adapters: Partial<Record<WorkerProvider, { capabilities(): WorkerCapabilities }>>): Record<WorkerProvider, WorkerCapabilities> {
   const out = {} as Record<WorkerProvider, WorkerCapabilities>;
-  for (const p of ["claude-code", "codex", "antigravity", "kimi", "gemini"] as const) out[p] = adapters[p]?.capabilities() ?? NO_CAPS;
+  for (const p of ["claude-code", "codex", "antigravity", "kimi"] as const) out[p] = adapters[p]?.capabilities() ?? NO_CAPS;
   return out;
 }

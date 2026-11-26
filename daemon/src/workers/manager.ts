@@ -139,7 +139,7 @@ interface Rt {
   permission?: PermissionMode;
 }
 
-const PROVIDER_LABEL: Record<WorkerProvider, string> = { "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity", kimi: "Kimi", gemini: "Gemini CLI" };
+const PROVIDER_LABEL: Record<WorkerProvider, string> = { "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity", kimi: "Kimi" };
 
 export class WorkerManager {
   private readonly rts = new Map<number, Rt>();
