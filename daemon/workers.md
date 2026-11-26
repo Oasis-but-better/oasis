@@ -175,7 +175,7 @@ For live runtimes in `approval-required` and `auto-edits` modes the vendor asks 
 
 1. A worker's command is blocked by its sandbox or command policy. The adapter sees the denial in the stream (see the table above).
 2. If the worker gives up on it, the adapter emits `approval_needed` with the command and what was tried. The lead escalates it as `oasis.request_approval`.
-3. **Allow once:** the daemon runs that one command itself in the worktree and resumes the worker with the output. No vendor permission setting changes.
+3. **Allow once:** the daemon runs that one command itself in the worktree and resumes the worker with the output. No vendor permission setting changes. The card stays valid while the task waits on it and it is the task's latest `approval_needed`, read from the log, so a daemon restart does not void it; an answered card is refused.
 4. **Deny with a note:** the note is the worker's next message.
 5. Nothing becomes a standing rule.
 

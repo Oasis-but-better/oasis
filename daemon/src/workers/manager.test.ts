@@ -694,6 +694,20 @@ describe("approvals", () => {
     expect(told).toEqual([[1, true]]);
   });
 
+  it("a card survives a daemon restart; an answered card is refused", async () => {
+    setWorkspace(null);
+    claude.scripts.push(blockedRun("touch allowed.marker"), {});
+    m.enqueue({ task: 1, title: "T", ...brief });
+    await m.idle();
+    // A new manager over the same store: nothing in memory from the run that asked.
+    const after = new WorkerManager({ store: h.store, bus: h.bus, adapters: { "claude-code": claude, codex }, gh: new GitHub(gh.run), setTimer: () => undefined });
+    const h2 = createWorkerHandlers({ manager: after });
+    await exec(h, h2.find((x) => x.cmd === "approval.allow") as never, { task: 1, call: "c1" });
+    await after.idle();
+    expect(existsSync(join(folder, ".worktrees", "task-1", "allowed.marker"))).toBe(true);
+    await expect(exec(h, h2.find((x) => x.cmd === "approval.allow") as never, { task: 1, call: "c1" })).rejects.toThrow(/no longer valid/);
+  });
+
   it("rejects an answer for an approval that does not exist", async () => {
     setWorkspace(null);
     m.enqueue({ task: 1, title: "T", ...brief });

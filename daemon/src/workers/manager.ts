@@ -2,7 +2,6 @@
 // queued → running(plan, build, check, pr) → prReady, with retrying, stuck, waiting, changesRequested, merged, stopped
 // on the way (daemon/workers.md). Every state change is one transaction; frames go out through `tx.afterCommit`.
 
-import { createHash } from "node:crypto";
 import type {
   AgentLogEvent, ApprovalScope, FileChange, LogEvent, PermissionMode, Phase, PlanLimit, PullRequest, Repo, RunDiff, Settings, Task, TaskRequest, TaskStatus, WorkerEvent, WorkerProvider, Workspace,
 } from "../contract/index.ts";
@@ -103,10 +102,6 @@ export interface ManagerDeps {
 
 const ALLOW_TIMEOUT_MS = 300_000;
 
-export function hashCommand(command: string): string {
-  return createHash("sha256").update(command).digest("hex");
-}
-
 interface Rt {
   id: number;
   workspace: string;
@@ -152,7 +147,6 @@ export class WorkerManager {
   private readonly rts = new Map<number, Rt>();
   private readonly queue: number[] = [];
   /** `task:call` to the hash of the command on the approval card. */
-  private readonly approvals = new Map<string, string>();
   private readonly drives = new Set<Promise<void>>();
   private readonly limitBook: LimitBook;
   private readonly clock: Clock;
@@ -482,14 +476,17 @@ export class WorkerManager {
 
   /**
    * Runs the one command in the worktree (outside any vendor sandbox: the user allowed it).
-   * Runs exactly the string the approval card showed: its hash was stored when the card was made.
+   * Runs exactly the string the approval card showed, as logged in its `approval_needed` event.
    * Environment is the allowlist only. A timeout kills the whole process group.
    */
   async runAllowed(task: number, command: string, call?: string): Promise<{ code: number | null; output: string }> {
     if (call !== undefined) {
-      const stored = this.approvals.get(`${task}:${call}`);
-      if (!stored) throw new Error(`approval ${call} on task ${task} is no longer valid; ask the worker to try again`);
-      if (stored !== hashCommand(command)) throw new Error(`the command of approval ${call} changed since the card was shown; refusing to run it`);
+      // Valid while the task still waits on it and it is the task's latest blocked command. From the log, so a
+      // daemon restart keeps the card working; an answered or replaced card is refused.
+      const t = this.deps.store.get<Task>("tasks", String(task));
+      const latest = this.deps.store.readEvents(`worker:${task}`).filter((e) => e.type === "approval_needed").at(-1) as { call: string; command: string } | undefined;
+      if (t?.status.kind !== "waiting" || latest?.call !== call) throw new Error(`approval ${call} on task ${task} is no longer valid; ask the worker to try again`);
+      if (latest.command !== command) throw new Error(`the command of approval ${call} changed since the card was shown; refusing to run it`);
     }
     const p = this.run({ cmd: "/bin/sh", args: ["-c", command], cwd: this.worktreeOf(task), killGraceMs: 2000 });
     const timer = setTimeout(() => p.kill(), this.deps.allowTimeoutMs ?? ALLOW_TIMEOUT_MS);
@@ -840,7 +837,6 @@ export class WorkerManager {
   /** One worker event into the log, and the task's phase when the stream shows it. */
   private record(rt: Rt, ev: WorkerEvent): void {
     this.log(rt.id, ev);
-    if (ev.type === "approval_needed") this.approvals.set(`${rt.id}:${ev.call}`, hashCommand(ev.command));
     if (ev.type === "approval_request") {
       const request: TaskRequest = {
         id: ev.request, kind: ev.kind, title: ev.title, ...(ev.reason ? { reason: ev.reason } : {}),
