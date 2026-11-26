@@ -25,6 +25,6 @@ One per task type. A worker follows the one its task names.
 - `skills/evidence/SKILL.md`: What proof to give for each acceptance criterion, and how to collect it.
 - `skills/git-hygiene/SKILL.md`: Keep a task branch clean. Focused changes, clear commits, rebased on the base branch.
 - `skills/handoff/SKILL.md`: Pass a task to another agent without losing context, for example when a plan limit stops the current one.
-- `skills/ios-sim/SKILL.md`: Build an iOS app, run it on the simulator and take screenshots for evidence.
 - `skills/lead/SKILL.md`: Rules for the Oasis workspace agent. Judge requests, pick playbooks, brief workers, review their work.
 - `skills/pr/SKILL.md`: Write the PR description in .oasis-pr/body.md. Oasis opens and updates the PR from it.
+- `skills/xcode/SKILL.md`: Build, test and run Apple apps with Xcode's command-line tools on any Mac. iOS, iPadOS, watchOS, tvOS, visionOS and macOS; simulators and real devices; screenshots, video and logs for evidence.

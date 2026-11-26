@@ -11,7 +11,7 @@ Give proof for each criterion. A claim without proof is not done.
 |---|---|
 | Logic | The test name and its passing output |
 | Bug fix | The new test's output before the fix (fails) and after (passes) |
-| iOS UI | A simulator screenshot of the screen (skill `ios-sim`) |
+| iOS UI | A simulator screenshot of the screen (skill `xcode`) |
 | Web UI | A browser screenshot |
 | CLI or API | The exact command and its output |
 | Docs | The command you ran to confirm each documented command |

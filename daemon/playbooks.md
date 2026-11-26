@@ -45,7 +45,7 @@ daemon/oasis-skills/              → ~/.oasis/skills
     brief/SKILL.md
     evidence/SKILL.md
     pr/SKILL.md
-    ios-sim/SKILL.md
+    xcode/SKILL.md
     handoff/SKILL.md
     context-freshness/SKILL.md
     git-hygiene/SKILL.md
@@ -89,7 +89,7 @@ Each playbook ends with the same stop rule: stop when every criterion is done an
 | `brief` | The brief format: goal, numbered criteria, files likely touched, out of scope |
 | `evidence` | What proof to give per criterion: test names, command output, simulator screenshot for UI |
 | `pr` | `.oasis-pr/body.md`: summary, why, changes, criteria boxes, evidence, test plan |
-| `ios-sim` | Build, install and screenshot on the simulator |
+| `xcode` | Build, test and run Apple apps on simulators and devices; screenshots, video and logs. The one way every agent uses Xcode tools |
 | `handoff` | Pass a task to another vendor when a plan limit hits |
 | `context-freshness` | Refresh a CONTEXT.md file map when files are added, moved or removed |
 | `git-hygiene` | Small commits, no unrelated changes, rebase onto the base |
@@ -168,7 +168,7 @@ Read on 2026-11-25. The content is adapted into the package; the originals stay 
 | `~/.claude/agents/spec-writer.md`, `implementer.md`, `verifier.md` | `brief`; playbook implement steps; the lead's review |
 | `~/.agents/skills/orchestration`, `~/.gemini/config/skills/subagent-driven-dev` | `lead`: delegate, then review before reporting |
 | `~/.claude/skills/handoff` | `handoff` (instruction-handoff mode) |
-| `~/.agents/skills/sim-driver` | `ios-sim`, made app-neutral (`xcrun simctl`) |
+| `~/.agents/skills/sim-driver` | `xcode`, made app-neutral (`xcodebuild`, `xcrun simctl`, `xcrun devicectl`) |
 | `~/.claude/skills/workspace-ecosystem-architect` | `context-freshness` (the freshness rule only) |
 | Plugin `superpowers` (debugging, TDD, verification before completion) | `debugging`, `bugfix`, `evidence` |
 | Plugins `code-review`, `pr-review-toolkit`, `security-guidance` | `review` |
