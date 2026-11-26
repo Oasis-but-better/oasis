@@ -23,6 +23,13 @@ enum Route: Hashable {
     case repoPRs(workspace: String, repo: String)
     /// A GitHub PR no Oasis task opened, by its GitHub number.
     case ghPR(workspace: String, repo: String, number: Int)
+    /// A folder in the workspace, relative to the workspace folder ("" = the folder itself).
+    case files(workspace: String, path: String)
+    /// One file: downloaded from the Mac, then shown in a text view or Quick Look.
+    case file(workspace: String, path: String)
+    /// Every branch of a repo as a commit graph.
+    case commitGraph(workspace: String, repo: String)
+    case commit(workspace: String, repo: String, sha: String)
 }
 
 /// Everything Oasis signs in to, shown with one row style and one detail page.
@@ -483,6 +490,10 @@ struct Workspace: Identifiable {
     /// What the agent recorded as decided, oldest first. Only you retire or restore one.
     var decisions: [Decision] = []
 
+    /// Each repo's folder relative to the workspace folder, by repo id. Missing = the repo's name.
+    var repoDirs: [String: String] = [:]
+    func dir(of repo: String) -> String { repoDirs[repo] ?? repo.repoName }
+
     /// Every repo in the workspace, in folder order. A single-repo workspace lists just `repo`.
     var allRepos: [String] { repos.isEmpty ? [repo] : repos }
     var isMultiRepo: Bool { allRepos.count > 1 }
@@ -594,6 +605,9 @@ final class AppStore {
     var live: LiveSync?
     /// What the Mac last sent for the Repos tab (live mode).
     let repoHub = RepoHub()
+    /// Folders, file downloads and commit graphs the Mac sent (Files.swift, CommitGraph.swift).
+    let fileHub = FileHub()
+    let graphHub = GraphHub()
     /// Link and last sync per machine, written by `LiveSync`.
     var liveLinks: [String: LinkState] = [:]
     var liveSynced: [String: Date] = [:]

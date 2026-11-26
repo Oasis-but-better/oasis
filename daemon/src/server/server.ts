@@ -33,7 +33,7 @@ import { buildSnapshot } from "./snapshot.ts";
 import type { MachineInfo } from "./snapshot.ts";
 import type { Tailnet, TailnetPeer, TailnetSelf, TailnetWho } from "./tailnet.ts";
 
-export const READ_COMMANDS = ["pr.diff", "repo.overview", "repo.prs", "pr.view", "task.transcript", "evidence.get", "task.run_diff"] as const;
+export const READ_COMMANDS = ["pr.diff", "repo.overview", "repo.prs", "pr.view", "task.transcript", "evidence.get", "task.run_diff", "fs.list", "fs.read", "repo.graph", "repo.commit"] as const;
 export type ReadCommandName = (typeof READ_COMMANDS)[number];
 
 /** Answers read commands. The returned value becomes the `state` frame's `value`. */
@@ -43,17 +43,22 @@ export interface ReadCommandReader {
 
 const READ_ENTITY = {
   "pr.diff": "pr_diff", "repo.overview": "repo_overview", "repo.prs": "repo_prs", "pr.view": "gh_pr", "task.transcript": "transcript", "evidence.get": "evidence", "task.run_diff": "run_diff",
+  "fs.list": "fs_dir", "fs.read": "fs_file", "repo.graph": "repo_graph", "repo.commit": "repo_commit",
 } as const;
 
 /** The `id` of a read's state frame: the entity's key, which the app files the reply under. */
 function readId(cmd: ReadCommandName, args: unknown): string {
-  const a = args as { pr?: number; task?: number; run?: number; workspace?: string; repo?: string; state?: string; cursor?: string; number?: number };
+  const a = args as { pr?: number; task?: number; run?: number; workspace?: string; repo?: string; state?: string; cursor?: string; number?: number; path?: string; offset?: number; sha?: string };
   switch (cmd) {
     case "task.run_diff": return `${a.task}:${a.run}`;
     case "task.transcript": return String(a.task);
     case "repo.overview": return `${a.workspace}|${a.repo}`;
     case "repo.prs": return `${a.workspace}|${a.repo}|${a.state}|${a.cursor ?? "0"}`;
     case "pr.view": return `${a.workspace}|${a.repo}|${a.number}`;
+    case "fs.list": return `${a.workspace}|${a.path}`;
+    case "fs.read": return `${a.workspace}|${a.path}|${a.offset ?? 0}`;
+    case "repo.graph": return `${a.workspace}|${a.repo}|${a.cursor ?? "0"}`;
+    case "repo.commit": return `${a.workspace}|${a.repo}|${a.sha}`;
     default: return String(a.pr);
   }
 }

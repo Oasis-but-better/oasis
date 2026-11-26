@@ -41,12 +41,13 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/github/gh.ts` | `GitHub` over `gh`: clone, create (private), PR open/update/merge/close/list/diff, repo default merge method; `parseDiff` |
 | `src/github/rebase.ts` | `autoRebase`: rebase open task branches in their worktrees after a merge; optional `onConflict` callback |
 | `src/github/handlers.ts` | `createPrHandlers`: `pr.merge`, `pr.close`, `pr.diff`; `SETTINGS_ID` |
-| `src/github/overview.ts` | `RepoReader`: read-only `repo.overview`, `repo.prs`, `pr.view` for the Repos tab (gh + git, 30 s cache) |
+| `src/github/overview.ts` | `RepoReader`: read-only `repo.overview`, `repo.prs`, `pr.view`, `repo.graph`, `repo.commit` for the Repos tab (gh + git, 30 s cache) |
 | `src/github/overview.test.ts` | Tests for `RepoReader` (real temp git, fake gh) |
 | `src/github/testkit.ts` | Test only: bare remote, fake `gh`, store harness, `exec` (prepare then apply) |
 | `src/github/github.test.ts` | Stream F tests for the GitHub layer and PR handlers |
 | `src/workspace/manager.ts` | `WorkspaceManager`: folders under the root, clone, create, inspect folder, unpushed-work check |
 | `src/workspace/handlers.ts` | `createWorkspaceHandlers`: `workspace.create/update/archive/restore/delete`, `repo.add/remove`; `WorkerControl` hook |
+| `src/workspace/files.ts` | `FileReader`: `fs.list` (entries with git state) and `fs.read` (1 MiB chunks), confined to the workspace folder; tests in `files.test.ts` (also `repo.graph`, `repo.commit`) |
 | `src/workspace/workspace.test.ts` | Stream F tests for workspace handlers (real temp git repos) |
 | `src/agent/lead.ts` | `LeadAgent`: turn loop, steer/follow-up, pause/resume, crash recovery, compaction triggers, usage rows |
 | `src/agent/vendorLead.ts`, `vendorLead.test.ts` | `VendorLead` (a `LeadAgent`): the lead on a worker CLI's runtime and sign-in; input from the log, vendor events as lead events, read-only request policy, resume by `vendor_session` |
@@ -96,7 +97,7 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 | `src/tools/repo.ts` | `Read`, `Glob`, `Grep` (pure Node, repo-scoped) |
 | `src/tools/bash.ts` | Read-only `Bash`: own argv parser, no shell, per-program allowlist (git, gh pr, ls, cat, wc, head, tail, rg), injectable `ArgvRunner` |
 | `src/tools/oasis.ts`, `workerService.ts` | `oasis.*` tools; `WorkerService` is the interface stream E implements; `merge_pr` and `set_check` run F's handlers |
-| `src/tools/web.ts`, `searxng.ts` | `web_search` (SearXNG JSON), `web_fetch` (Readability to Markdown, private IPs blocked, per-hop redirect check); SearXNG setup plan (commands only) |
+| `src/tools/web.ts` | `web_search` (SearXNG JSON), `web_fetch` (Readability to Markdown, private IPs blocked, per-hop redirect check) |
 | `src/tools/browser.ts` | `browser_*` tools over an injectable `BrowserLauncher`; `playwrightLauncher` for the dedicated Chrome for Testing (untested live) |
 | `src/tools/testkit.ts`, `*.test.ts` | Test only: workspace store kit; repo, bash, oasis, web, browser tests (no network, no browser) |
 | `src/workers/manager.ts` | Stream E: `WorkerManager`: task state machine, worktree per task, 3-slot scheduler, checks with retries, PR open/update, approvals, handoff |

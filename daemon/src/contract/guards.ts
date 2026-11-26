@@ -227,6 +227,10 @@ const commandArgs: Record<Command["cmd"], V> = {
   "repo.prs": shape({ workspace: str, repo: str, state: oneOf("open", "merged", "closed"), cursor: opt(str), fresh: opt(bool) }),
   "pr.view": shape({ workspace: str, repo: str, number: num, fresh: opt(bool) }),
   "task.transcript": shape({ task: num }),
+  "fs.list": shape({ workspace: str, path: str, hidden: opt(bool) }),
+  "fs.read": shape({ workspace: str, path: str, offset: opt(num) }),
+  "repo.graph": shape({ workspace: str, repo: str, cursor: opt(str), fresh: opt(bool) }),
+  "repo.commit": shape({ workspace: str, repo: str, sha: str }),
   "task.run_diff": shape({ task: num, run: num }),
   "task.revert": shape({ task: num, run: num }),
   "evidence.get": shape({ pr: num, item: opt(str) }),
@@ -285,7 +289,7 @@ export function parseClientFrame(input: unknown): Result<ClientFrame> {
   }
 }
 
-const isEntity = oneOf("workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "tool", "stats", "repo_overview", "repo_prs", "gh_pr", "env");
+const isEntity = oneOf("workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "tool", "stats", "repo_overview", "repo_prs", "gh_pr", "env", "fs_dir", "fs_file", "repo_graph", "repo_commit");
 
 /** Parse a frame the daemon sent. Snapshot bodies are checked for their top-level keys only. */
 export function parseServerFrame(input: unknown): Result<ServerFrame> {

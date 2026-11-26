@@ -2,11 +2,14 @@
 // for status, branches and commits. Nothing here writes to GitHub or to the checkout, and nothing fetches.
 // Results are cached for CACHE_MS; `fresh` (or a `refresh` of kind `repos`) skips the cache.
 
-import type { GhPrDetail, GhPrRow, PullRequest, Repo, RepoBranch, RepoCommit, RepoOverview, RepoPrPage, RepoStatus, Workspace } from "../contract/index.ts";
+import type { GhPrDetail, GhPrRow, GraphCommit, PullRequest, RepoCommitDetail, RepoGraphPage, Repo, RepoBranch, RepoCommit, RepoOverview, RepoPrPage, RepoStatus, Workspace } from "../contract/index.ts";
 import type { Clock } from "../core/interfaces.ts";
 import type { Store } from "../store/index.ts";
-import type { GitHub } from "./gh.ts";
-import { git as realGit, hasRemote } from "./git.ts";
+import { type GitHub, parseDiff } from "./gh.ts";
+import { git as realGit, gitEnv, hasRemote } from "./git.ts";
+
+/** `git` output untrimmed (a patch keeps its shape). */
+const gitEnvRaw = (cwd: string, ...args: string[]) => gitEnv(cwd, {}, ...args);
 
 export const CACHE_MS = 30_000;
 export const OVERVIEW_PRS = 5;
@@ -14,6 +17,11 @@ export const PAGE_SIZE = 20;
 const BRANCH_LIMIT = 40;
 const COMMIT_LIMIT = 10;
 const LINK_SCAN = 100;
+/** Commits per `repo.graph` page. */
+export const GRAPH_PAGE = 150;
+const COMMIT_FILES_MAX = 300;
+const DIFF_LINES_MAX = 1500;
+const GRAPH_FORMAT = "%H%x1f%P%x1f%an%x1f%aI%x1f%D%x1f%s";
 
 export type GitFn = (cwd: string, ...args: string[]) => Promise<string>;
 
@@ -62,6 +70,17 @@ export function parseCommits(text: string): RepoCommit[] {
   });
 }
 
+/** `git log --format=GRAPH_FORMAT` lines. */
+export function parseGraph(text: string): GraphCommit[] {
+  return text.split("\n").filter(Boolean).map((l) => {
+    const [sha, parents, author, date, refs, ...subject] = l.split("\x1f");
+    return {
+      sha: sha ?? "", parents: (parents ?? "").split(" ").filter(Boolean), author: author ?? "", date: date ?? "",
+      refs: (refs ?? "").split(", ").map((r) => r.trim()).filter((r) => r && r !== "origin/HEAD"), subject: subject.join("\x1f"),
+    };
+  });
+}
+
 interface Entry<T> { at: number; value: T }
 
 export class RepoReader {
@@ -100,6 +119,37 @@ export class RepoReader {
       const p = mine.find((x) => x.number === number) ?? mine.find((x) => x.branch === branch && x.state === "open") ?? mine.find((x) => x.branch === branch);
       return p ? { oasis_pr: p.id, oasis_task: p.task } : {};
     };
+  }
+
+  /** Every branch's history in topological order, a page at a time (`cursor` = commits to skip). */
+  async graph(a: { workspace: string; repo: string; cursor?: string; fresh?: boolean }): Promise<RepoGraphPage> {
+    const repo = this.find(a.workspace, a.repo);
+    const skip = Math.max(0, Number(a.cursor ?? "0") || 0);
+    return this.cached(`g|${a.workspace}|${a.repo}|${skip}`, a.fresh, async () => {
+      const out = await this.git(repo.path, "log", "--branches", "--remotes", "--tags", "HEAD", "--topo-order", `--format=${GRAPH_FORMAT}`, `--skip=${skip}`, "-n", String(GRAPH_PAGE + 1)).catch(() => "");
+      const all = parseGraph(out);
+      const head = await this.git(repo.path, "symbolic-ref", "--short", "-q", "HEAD").catch(() => "");
+      return {
+        workspace: a.workspace, repo: a.repo, commits: all.slice(0, GRAPH_PAGE), ...(head ? { head } : {}),
+        ...(all.length > GRAPH_PAGE ? { next_cursor: String(skip + GRAPH_PAGE) } : {}), read_at: this.readAt(),
+      };
+    });
+  }
+
+  /** One commit: full message and the files it changed against its first parent. */
+  async commit(a: { workspace: string; repo: string; sha: string }): Promise<RepoCommitDetail> {
+    const repo = this.find(a.workspace, a.repo);
+    if (!/^[0-9a-f]{4,40}$/i.test(a.sha)) throw new Error(`not a commit sha: ${a.sha}`);
+    return this.cached(`c|${a.workspace}|${a.repo}|${a.sha}`, false, async () => {
+      const head = await this.git(repo.path, "show", "-s", "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%D%x1f%B", a.sha);
+      const [sha, parents, author, email, date, refs, ...msg] = head.split("\x1f");
+      const patch = await gitEnvRaw(repo.path, "show", "--format=", "--patch", "--no-color", "--find-renames", "--first-parent", a.sha).catch(() => "");
+      const files = parseDiff(patch).slice(0, COMMIT_FILES_MAX).map((f) => (f.diff && f.diff.length > DIFF_LINES_MAX ? { ...f, diff: f.diff.slice(0, DIFF_LINES_MAX) } : f));
+      return {
+        workspace: a.workspace, repo: a.repo, sha: sha ?? a.sha, parents: (parents ?? "").split(" ").filter(Boolean), author: author ?? "", email: email ?? "",
+        date: date ?? "", refs: (refs ?? "").split(", ").map((r) => r.trim()).filter(Boolean), message: msg.join("\x1f").trim(), files,
+      };
+    });
   }
 
   async overview(a: { workspace: string; repo: string; fresh?: boolean }): Promise<RepoOverview> {

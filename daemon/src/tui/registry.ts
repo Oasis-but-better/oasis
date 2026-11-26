@@ -60,12 +60,6 @@ export function buildProviderRows(reg: Registry): ProviderRow[] {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Case-insensitive match on id and name. */
-export function filterRows<T extends { id: string; name: string }>(rows: readonly T[], query: string): T[] {
-  const q = query.trim().toLowerCase();
-  return q === "" ? [...rows] : rows.filter((r) => r.id.toLowerCase().includes(q) || r.name.toLowerCase().includes(q));
-}
-
 export function buildModelRows(reg: Registry, provider: string): ModelRow[] {
   const list = reg.getModels(provider);
   const want = DEFAULT_MODELS[provider] ?? list[0]?.id;

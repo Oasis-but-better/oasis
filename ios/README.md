@@ -43,7 +43,7 @@ No tab bar. The sidebar (top-left button) switches between Home, Inbox, each wor
 
 ```sh
 xcrun simctl launch booted dev.oasis.app -start home        # or inbox, settings, profile, workspace:fulcrum, or an onboarding step: how, mac, connect, checks, notify, done
-xcrun simctl launch booted dev.oasis.app -start workspace:btw -push task:7   # also pr:52, settings:lead, workspaceSettings:btw, decisions:cadence
+xcrun simctl launch booted dev.oasis.app -start workspace:btw -push task:7   # also pr:52, settings:lead, workspaceSettings:btw, decisions:cadence, files:pebble/pebble, file:pebble/pebble/README.md, graph:pebble/you/pebble
 xcrun simctl launch booted dev.oasis.app -start home -sidebar 1
 xcrun simctl launch booted dev.oasis.app -start home -hour 23   # preview the Home greeting for another hour
 xcrun simctl launch booted dev.oasis.app -start workspace:cadence -demo 1 -demoSpeed 1.25   # play the scripted Cadence run (also: ⋯ menu > Play the run-through)
@@ -75,6 +75,8 @@ xcrun simctl launch booted dev.oasis.app -start workspace:cadence -link unavaila
 | `Sources/Decisions.swift` | Workspace → Decisions page: list, source quote, Retire and Restore |
 | `Sources/Environment.swift` | Workspace → Environment page (variables, profiles, setup, check), value sheet, "Environment needed" chat card, secret-paste sheet, `env.*` commands. Never holds a value |
 | `Sources/Workspace.swift` | Lead chat, tasks, pane switching (Chat, Tasks and Repos head the workspace menu; panes slide) |
+| `Sources/Files.swift` | Files: the workspace folder from the Mac (`fs.list`), downloads in chunks (`fs.read`) to Caches, text view with line numbers, Quick Look for the rest, share sheet; demo tree |
+| `Sources/CommitGraph.swift` | Commit graph: every branch as lanes (`repo.graph`, paged), refs as chips, one commit with its files and diffs (`repo.commit`); demo history |
 | `Sources/Repos.swift` | Repos tab: live GitHub overview (status, PRs from every author, branches, commits), the See all list, the read-only page for a PR no Oasis task opened, demo stand-ins |
 | `Sources/TaskReview.swift` | Task detail (per-run checkpoints: diff and revert), PR review |
 | `Sources/RuntimeControls.swift` | Approval card for a live worker runtime (scopes, deny with a note), shown by capability flag. Steer and pause live in the task review bottom bar (`TaskReview.swift`) |

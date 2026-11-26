@@ -76,8 +76,6 @@ final class PushCenter {
         }
     }
 
-    func resetRegistration() { registered = [] }
-
     // MARK: Taps and actions
 
     func handle(action: String, info: [AnyHashable: Any]) {

@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import { planSearxng, searxngSettings } from "./searxng.ts";
 import { kit, type Kit } from "./testkit.ts";
 import { assertPublicUrl, createWebFetchTool, pinnedLookup, createWebSearchTool, htmlToMarkdown, isPrivateAddress, readablePage, type Fetch } from "./web.ts";
 
@@ -269,34 +268,5 @@ describe("web_search", () => {
     expect((await junk.run({ query: "x" }, k.ctx())).ok).toBe(false);
     expect((await down.run({ query: "" }, k.ctx())).ok).toBe(false);
     expect((await down.run({ query: "x", limit: 99 }, k.ctx())).ok).toBe(false);
-  });
-});
-
-describe("searxng setup plan", () => {
-  it("prefers docker and binds loopback only", () => {
-    const p = planSearxng({ oasisHome: "/home/u/.oasis", hasDocker: true, secretKey: "abc" });
-    expect(p.mode).toBe("docker");
-    expect(p.start.cmd).toBe("docker");
-    expect(p.start.args).toContain("127.0.0.1:8888:8888");
-    expect(p.start.args).toContain("/home/u/.oasis/searxng:/etc/searxng");
-    expect(p.steps.at(-1)).toBe(p.start);
-    expect(p.settingsPath).toBe("/home/u/.oasis/searxng/settings.yml");
-    expect(p.url).toBe("http://127.0.0.1:8888");
-  });
-
-  it("falls back to a python venv under the oasis home", () => {
-    const p = planSearxng({ oasisHome: "/home/u/.oasis", hasDocker: false, secretKey: "abc", port: 9000 });
-    expect(p.mode).toBe("venv");
-    expect(p.steps.map((s) => s.cmd)).toEqual(["git", "python3", "/home/u/.oasis/searxng/venv/bin/python", "/home/u/.oasis/searxng/venv/bin/python", "/home/u/.oasis/searxng/venv/bin/python"]);
-    expect(p.start.env).toEqual({ SEARXNG_SETTINGS_PATH: "/home/u/.oasis/searxng/settings.yml" });
-    expect(p.settings).toContain("port: 9000");
-    expect(p.url).toBe("http://127.0.0.1:9000");
-  });
-
-  it("settings enable json and bind loopback", () => {
-    const s = searxngSettings("k");
-    expect(s).toContain('bind_address: "127.0.0.1"');
-    expect(s).toContain("- json");
-    expect(s).toContain('secret_key: "k"');
   });
 });

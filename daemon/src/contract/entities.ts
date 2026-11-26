@@ -533,6 +533,84 @@ export interface EntityMap {
   gh_pr: GhPrDetail;
   /** A workspace's environment, id = workspace. Names and status only, never a value. */
   env: EnvState;
+  /** Replies to `fs.list` (id `<workspace>|<path>`) and `fs.read` (id `<workspace>|<path>|<offset>`). */
+  fs_dir: FsDir;
+  fs_file: FsChunk;
+  /** Replies to `repo.graph` (id `<workspace>|<repo>|<cursor or 0>`) and `repo.commit` (id `<workspace>|<repo>|<sha>`). */
+  repo_graph: RepoGraphPage;
+  repo_commit: RepoCommitDetail;
+}
+
+// ---- Files and commit graph (reads) ----
+
+export interface FsEntry {
+  name: string;
+  kind: "dir" | "file" | "link";
+  /** Bytes; files only. */
+  size?: number;
+  modified: string;
+  /** Git state in its repo: `modified`, `added`, `deleted`, `renamed`, `untracked`, `conflicted`. A folder takes the state of anything changed under it (`modified`). */
+  git?: "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
+  /** Set on a folder that is one of the workspace's repos: the repo id. */
+  repo?: string;
+}
+
+export interface FsDir {
+  workspace: string;
+  /** Relative to the workspace folder; "" is the folder itself. */
+  path: string;
+  entries: FsEntry[];
+  /** The repo the folder is in, if any. */
+  repo?: string;
+  read_at: string;
+}
+
+export interface FsChunk {
+  workspace: string;
+  path: string;
+  size: number;
+  modified: string;
+  offset: number;
+  /** Base64 of up to FS_CHUNK bytes from `offset`. */
+  data: string;
+  /** Absent on the last chunk. */
+  next_offset?: number;
+}
+
+export interface GraphCommit {
+  sha: string;
+  parents: string[];
+  subject: string;
+  author: string;
+  date: string;
+  /** Branch and tag names pointing here: `HEAD -> main`, `origin/main`, `tag: v1`, as `git log --decorate` prints them. */
+  refs: string[];
+}
+
+export interface RepoGraphPage {
+  workspace: string;
+  repo: string;
+  /** Every local and remote branch, newest first in topological order. */
+  commits: GraphCommit[];
+  /** The checked-out branch; absent when detached. */
+  head?: string;
+  next_cursor?: string;
+  read_at: string;
+}
+
+export interface RepoCommitDetail {
+  workspace: string;
+  repo: string;
+  sha: string;
+  parents: string[];
+  author: string;
+  email: string;
+  date: string;
+  /** The full message. */
+  message: string;
+  refs: string[];
+  /** Files changed against the first parent, with diff lines (capped like `pr.diff`). */
+  files: FileChange[];
 }
 
 export type EnvVarStatus = "set" | "missing" | "default";
@@ -580,5 +658,5 @@ export interface EnvState {
 export type EntityName = keyof EntityMap;
 
 export const ENTITY_NAMES = [
-  "workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "tool", "stats", "readiness", "keep_awake", "github_login", "repo_overview", "repo_prs", "gh_pr", "env",
+  "workspace", "task", "pr", "plan", "plan_limit", "setting", "pr_diff", "transcript", "evidence", "run_diff", "lead_catalog", "worker_cli", "tool", "stats", "readiness", "keep_awake", "github_login", "repo_overview", "repo_prs", "gh_pr", "env", "fs_dir", "fs_file", "repo_graph", "repo_commit",
 ] as const satisfies readonly EntityName[];

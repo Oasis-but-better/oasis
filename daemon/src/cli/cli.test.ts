@@ -520,14 +520,6 @@ describe("logs", () => {
 // ---- command routing ----
 
 describe("runCli", () => {
-  it("usage and browser are stubs", async () => {
-    const io = scriptedIo();
-    const ctx = makeCtx(fakeRunner(() => ok()), io);
-    expect(await runCli(["usage"], ctx)).toBe(1);
-    expect(await runCli(["browser"], ctx)).toBe(1);
-    expect(io.out.join("\n")).toContain("not built yet");
-  });
-
   it("pair --revoke needs an id; unknown command fails; --version prints", async () => {
     const io = scriptedIo();
     const ctx = makeCtx(fakeRunner(() => ok()), io);

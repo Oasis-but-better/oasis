@@ -405,6 +405,14 @@ final class LiveSync {
             if let v { store.repoHub.apply(page: v, id: id, machine: m) }
         case "gh_pr":
             if let v { store.repoHub.apply(detail: v, machine: m) }
+        case "fs_dir":
+            if let v { store.fileHub.apply(dir: v, machine: m) }
+        case "fs_file":
+            if let v { store.receiveFileChunk(v, machine: m) }
+        case "repo_graph":
+            if let v { store.graphHub.apply(page: v, id: id, machine: m) }
+        case "repo_commit":
+            if let v { store.graphHub.apply(commit: v, machine: m) }
         case "evidence":
             guard let v, let pr = v["pr"]?.int else { return }
             evidence[m, default: [:]][pr] = Mapper.evidence(v)
@@ -868,6 +876,11 @@ final class LiveSync {
         ws.archived = j["archived"]?.bool ?? false
         ws.machine = machine
         ws.checks = checks
+        if let folder = j["folder"]?.string {
+            for r in j["repos"]?.array ?? [] {
+                if let id = r["id"]?.string, let path = r["path"]?.string, path.hasPrefix(folder + "/") { ws.repoDirs[id] = String(path.dropFirst(folder.count + 1)) }
+            }
+        }
         ws.decisions = proj?.decisions ?? []
         ws.memory = (j["memory"]?.array ?? []).compactMap(\.string)
         ws.contextLimit = j["context_limit"]?.int

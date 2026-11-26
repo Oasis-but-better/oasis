@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  authLabel, buildModelRows, buildProviderRows, defaultCompaction, filterRows, formatPrice, formatTokens, parseTokens, type Registry,
+  authLabel, buildModelRows, buildProviderRows, defaultCompaction, formatPrice, formatTokens, parseTokens, type Registry,
 } from "./registry.ts";
 
 const model = (id: string, contextWindow: number, cost = { input: 1, output: 4, cacheRead: 0.1 }) => ({ id, name: id, contextWindow, maxTokens: 8000, cost });
@@ -43,19 +43,6 @@ describe("provider rows", () => {
   });
   it("authLabel handles a provider with neither flag", () => {
     expect(authLabel({ id: "x", name: "x", auth: {} })).toBe("");
-  });
-});
-
-describe("filter", () => {
-  const rows = buildProviderRows(fake);
-  it("matches name or id, ignoring case", () => {
-    expect(filterRows(rows, "deep").map((r) => r.id)).toEqual(["deepseek"]);
-    expect(filterRows(rows, "ROUTER").map((r) => r.id)).toEqual(["openrouter"]);
-    expect(filterRows(rows, "bedrock").map((r) => r.id)).toEqual(["amazon-bedrock"]);
-  });
-  it("an empty query keeps everything; no match gives nothing", () => {
-    expect(filterRows(rows, "  ")).toHaveLength(rows.length);
-    expect(filterRows(rows, "zzz")).toEqual([]);
   });
 });
 

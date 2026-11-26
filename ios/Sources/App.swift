@@ -131,7 +131,7 @@ struct ScreenStack: View {
     let screen: Screen
     @State private var path: [Route] = ScreenStack.initialPath()
 
-    /// `-push task:<id>|pr:<n>|settings:<page>` opens a pushed screen at launch.
+    /// `-push task:<id>|pr:<n>|settings:<page>|files:…|file:…|graph:…` opens a pushed screen at launch.
     /// The `-push` launch argument applies to the first stack only; later screens start empty.
     @MainActor private static var pushConsumed = false
 
@@ -148,6 +148,15 @@ struct ScreenStack: View {
         case "decisions": return [.decisions(parts[1])]
         case "environment": return [.environment(parts[1], focus: [])]
         case "settings": return SettingsPage(rawValue: parts[1]).map { [.settings($0)] } ?? []
+        // `files:<ws>/<path>`, `file:<ws>/<path>`, `graph:<ws>/<owner>/<repo>`: the workspace is the first path part.
+        case "files", "file", "graph":
+            let ws = String(parts[1].prefix { $0 != "/" })
+            let rest = String(parts[1].dropFirst(ws.count + 1))
+            switch parts[0] {
+            case "files": return [.files(workspace: ws, path: rest)]
+            case "file": return [.files(workspace: ws, path: (rest as NSString).deletingLastPathComponent), .file(workspace: ws, path: rest)]
+            default: return [.commitGraph(workspace: ws, repo: rest)]
+            }
         default: return []
         }
     }
@@ -177,6 +186,10 @@ struct ScreenStack: View {
                 case .environment(let id, let focus): EnvironmentView(workspace: id, focus: focus)
                 case .repoPRs(let ws, let repo): RepoPRsView(workspace: ws, repo: repo)
                 case .ghPR(let ws, let repo, let n): GhPRDetailView(workspace: ws, repo: repo, number: n)
+                case .files(let ws, let path): FileBrowserView(workspace: ws, path: path)
+                case .file(let ws, let path): FilePreviewView(workspace: ws, path: path)
+                case .commitGraph(let ws, let repo): CommitGraphView(workspace: ws, repo: repo)
+                case .commit(let ws, let repo, let sha): CommitDetailView(workspace: ws, repo: repo, sha: sha)
                 }
             }
         }

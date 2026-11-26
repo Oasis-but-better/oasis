@@ -12,7 +12,6 @@ export * from "./browser.ts";
 export * from "./oasis.ts";
 export * from "./repo.ts";
 export * from "./scope.ts";
-export * from "./searxng.ts";
 export * from "./web.ts";
 export * from "./workerService.ts";
 

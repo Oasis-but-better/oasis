@@ -10,6 +10,7 @@ import type {
 import type { Bus, CommandContext, CommandHandler } from "../core/index.ts";
 import type { GitHub } from "../github/gh.ts";
 import type { RepoReader } from "../github/overview.ts";
+import type { FileReader } from "../workspace/files.ts";
 import { SETTINGS_ID } from "../github/handlers.ts";
 import { CommandRefused } from "../core/refusal.ts";
 import { parseManifest } from "../env/manifest.ts";
@@ -457,7 +458,7 @@ export function createUnimplemented(): AnyHandler[] {
 
 // ---- Read commands ----
 
-export function createReader(deps: { store: Store; gh: GitHub; repos: RepoReader; runDiff?: (task: number, run: number) => Promise<RunDiff> }): ReadCommandReader {
+export function createReader(deps: { store: Store; gh: GitHub; repos: RepoReader; files?: FileReader; runDiff?: (task: number, run: number) => Promise<RunDiff> }): ReadCommandReader {
   const { store, gh, repos } = deps;
   const pr = (id: number): PullRequest => {
     const p = store.get<PullRequest>("prs", String(id));
@@ -477,6 +478,13 @@ export function createReader(deps: { store: Store; gh: GitHub; repos: RepoReader
         case "repo.overview": return repos.overview(args as CommandArgs<"repo.overview">);
         case "repo.prs": return repos.prs(args as CommandArgs<"repo.prs">);
         case "pr.view": return repos.view(args as CommandArgs<"pr.view">);
+        case "repo.graph": return repos.graph(args as CommandArgs<"repo.graph">);
+        case "repo.commit": return repos.commit(args as CommandArgs<"repo.commit">);
+        case "fs.list":
+        case "fs.read": {
+          if (!deps.files) throw new Error("file reads are not available");
+          return cmd === "fs.list" ? deps.files.list(args as CommandArgs<"fs.list">) : deps.files.read(args as CommandArgs<"fs.read">);
+        }
         case "task.transcript": {
           const { task } = args as CommandArgs<"task.transcript">;
           if (!store.get<Task>("tasks", String(task))) throw new Error(`unknown task: ${task}`);

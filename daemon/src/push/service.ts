@@ -7,7 +7,6 @@ import type { LogEvent, PushStatus, Settings, Task, Workspace } from "../contrac
 import type { Bus, Clock } from "../core/index.ts";
 import type { KeySource } from "../daemon/keys.ts";
 import { SETTINGS_ID } from "../github/handlers.ts";
-import { hashToken } from "../server/pairing.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { APNS_HOST, APNS_SANDBOX_HOST, JwtCache, type ApnsTransport } from "./apns.ts";
 
@@ -194,5 +193,3 @@ export class PushService {
   }
 }
 
-/** Hash helper re-exported so tests can seed a device the way the server keys it. */
-export const deviceKey = hashToken;

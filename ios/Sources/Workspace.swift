@@ -59,6 +59,7 @@ struct WorkspaceView: View {
                     ContextRingButton(fraction: ws.isNew ? 0.04 : store.leadContextFraction(ws)) { showUsage = true }
                 }
                 CircleMenu(icon: "more-horiz", label: "Workspace actions", items: (store.agentsOn ? paneItems(ws) : []) + [
+                    MenuItem(title: "Files", icon: "folder") { push(.files(workspace: ws.id, path: "")) },
                     MenuItem(title: "Open on GitHub", icon: "open-new-window") { openURL(URL(string: "https://github.com")!) },
                 ] + (store.agentsOn ? [
                     MenuItem(title: "Decisions", icon: "check-circle") { push(.decisions(ws.id)) },

@@ -487,6 +487,10 @@ private struct RepoDetail: View {
                 if let o { Text(repoStatusLine(o.status) + (running > 0 ? " · \(running) worker\(running == 1 ? "" : "s")" : "")).font(.mono(12)).foregroundStyle(T.ink2).lineLimit(1) }
             }
             Hairline()
+            Button { push(.files(workspace: ws.id, path: ws.dir(of: repo))) } label: { Row(icon: "folder", title: "Browse files") { Chevron() } }.buttonStyle(.plain)
+            Hairline()
+            Button { push(.commitGraph(workspace: ws.id, repo: repo)) } label: { Row(icon: "git-merge", title: "Commit graph", detail: "Every branch, as a tree") { Chevron() } }.buttonStyle(.plain)
+            Hairline()
             Link(destination: url) { Row(icon: "open-new-window", title: "Open on GitHub") { Chevron() } }.buttonStyle(.plain)
         }
     }

@@ -151,6 +151,11 @@ export type Command =
   | { cmd: "repo.prs"; args: { workspace: string; repo: string; state: "open" | "merged" | "closed"; cursor?: string; fresh?: boolean } }
   | { cmd: "pr.view"; args: { workspace: string; repo: string; number: number; fresh?: boolean } }
   | { cmd: "task.transcript"; args: { task: number } }
+  /** Reads: the workspace folder's files (`fs_dir`, `fs_file`) and a repo's commit graph (`repo_graph`, `repo_commit`). */
+  | { cmd: "fs.list"; args: { workspace: string; path: string; hidden?: boolean } }
+  | { cmd: "fs.read"; args: { workspace: string; path: string; offset?: number } }
+  | { cmd: "repo.graph"; args: { workspace: string; repo: string; cursor?: string; fresh?: boolean } }
+  | { cmd: "repo.commit"; args: { workspace: string; repo: string; sha: string } }
   /** Read: what one worker run changed (its checkpoint against the run before). Reply: `state` entity `run_diff`, id `<task>:<run>`. */
   | { cmd: "task.run_diff"; args: { task: number; run: number } }
   /** Put the task's worktree back to the checkpoint after `run`. Refused while the task runs. */
@@ -183,6 +188,7 @@ export const COMMAND_NAMES = [
   "workspace.create", "workspace.update", "workspace.archive", "workspace.restore", "workspace.delete",
   "repo.add", "repo.remove", "settings.update", "provider.connect", "provider.disconnect",
   "apikey.set", "apikey.remove", "push.register", "push.configure", "pr.diff", "repo.overview", "repo.prs", "pr.view", "task.transcript", "evidence.get",
+  "fs.list", "fs.read", "repo.graph", "repo.commit",
   "task.run_diff", "task.revert", "attachment.upload", "device.revoke", "refresh", "env.list", "env.set", "env.remove", "env.approve", "env.check", "env.run", "dictation.start", "dictation.stop",
 ] as const satisfies readonly CommandName[];
 

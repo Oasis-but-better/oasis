@@ -26,7 +26,7 @@ import {
 } from "../workers/index.ts";
 import type { AgentRuntime } from "../workers/runtime.ts";
 import { workerCapabilities } from "../workers/capabilities.ts";
-import { WorkspaceManager, createWorkspaceHandlers } from "../workspace/index.ts";
+import { FileReader, WorkspaceManager, createWorkspaceHandlers } from "../workspace/index.ts";
 import { nextReset } from "../workers/scheduler.ts";
 import { codexHome, workerHome, workerHomeEnv } from "../workers/homes.ts";
 import { SETTINGS_ID } from "../github/handlers.ts";
@@ -631,7 +631,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       env: () => envService.allStates(),
       taskAuth: (token) => taskTokens.resolve(token),
       runHost: createRunHost({ runner: profiles, env: envService }),
-      handlers: all, reader: createReader({ store, gh, repos, runDiff: (t, r) => manager.runDiff(t, r) }), usage, dictation, leadCatalog: () => catalog, workerClis: () => workerClis, workerCaps: () => workerCapabilities(adapters), readiness: () => readiness, keepAwake: () => awake?.state, tools: () => tools, stats: () => weekStats(store, clock),
+      handlers: all, reader: createReader({ store, gh, repos, files: new FileReader({ store, clock }), runDiff: (t, r) => manager.runDiff(t, r) }), usage, dictation, leadCatalog: () => catalog, workerClis: () => workerClis, workerCaps: () => workerCapabilities(adapters), readiness: () => readiness, keepAwake: () => awake?.state, tools: () => tools, stats: () => weekStats(store, clock),
       ...(githubLogin ? { githubLogin: githubLogin.get } : {}),
     });
 

@@ -529,31 +529,3 @@ struct MacSettings: View {
     }
 }
 
-
-/// The config folder a worker CLI runs with (`worker_homes`). Tap to set another folder; empty = the CLI's default.
-struct ConfigDirRow: View {
-    @Environment(AppStore.self) private var store
-    let provider: Provider
-    @State private var editing = false
-    @State private var draft = ""
-
-    var body: some View {
-        Button {
-            draft = store.workerClis[provider]?.configDir ?? ""
-            editing = true
-        } label: {
-            Row(icon: nil, title: "Config folder", detail: "\(provider.shortName) signs in from here") {
-                ValueChevron(value: store.workerClis[provider]?.configDir ?? "Default")
-            }
-        }
-        .buttonStyle(.plain)
-        .alert("\(provider.title) config folder", isPresented: $editing) {
-            TextField("~/.\(provider.shortName.lowercased())-work", text: $draft).font(.mono(15)).textInputAutocapitalization(.never).autocorrectionDisabled()
-            Button("Use default") { store.setWorkerHome(provider, "") }
-            Button("Save") { store.setWorkerHome(provider, draft.trimmingCharacters(in: .whitespaces)) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("An absolute path or one starting with ~/. Sign the CLI in on the Mac with this folder set.")
-        }
-    }
-}

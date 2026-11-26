@@ -31,7 +31,6 @@ export const HELP = `oasis: the Oasis daemon
   oasis autostart on|off     launchd agent: start at login, restart after a crash
   oasis env list|set|remove|approve <workspace> ...   workspace environment values and approvals
   oasis run <profile> [--repo <repo>] [--stop] [--setup]   run an approved profile with its values
-  oasis usage | browser      not built yet
 `;
 
 interface Args {
@@ -138,10 +137,6 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
       return runEnv(ctx, args.positional.slice(1), args);
     case "run":
       return runProfile(ctx, args.positional.slice(1), args);
-    case "usage":
-    case "browser":
-      io.say(`oasis ${cmd}: not built yet`);
-      return 1;
     default:
       io.say(`unknown command: ${cmd}`);
       io.say(HELP);
