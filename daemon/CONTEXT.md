@@ -4,7 +4,7 @@ Phase 0 foundation. Specs are the `.md` files here and `../docs/`. Run `../scrip
 
 | Path | What |
 |---|---|
-| `README.md`, `agent-loop.md`, `workers.md`, `build-plan.md` | Specs: brief and decisions, lead agent, workers, build plan |
+| `README.md`, `agent-loop.md`, `workers.md`, `playbooks.md`, `build-plan.md` | Specs: brief and decisions, lead agent, workers, playbooks and skills package, build plan |
 | `package.json`, `package-lock.json` | Package `oasis-daemon`, ESM, Node >=25, exact-pinned deps |
 | `tsconfig.json`, `tsconfig.build.json` | Strict typecheck (noEmit); build to `dist/` |
 | `vitest.config.ts` | One fork, no file parallelism, no watch |
