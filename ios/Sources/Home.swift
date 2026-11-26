@@ -20,7 +20,7 @@ struct HomeView: View {
             OutageBanner()
             LimitNotice()
 
-            if !store.agentsOn {
+            if !store.agentsOn && store.selectedMachineID == store.primaryMachineName {
                 MacSetupCard()
             }
 
@@ -36,7 +36,7 @@ struct HomeView: View {
 
             SectionLabel(text: "Workspaces", actionTitle: "New") { store.openNewWorkspace = true }
             VStack(spacing: 10) {
-                ForEach(store.activeWorkspaces) { ws in
+                ForEach(store.activeWorkspaces.filter { $0.machine == store.selectedMachineID }) { ws in
                     Button { nav.show(.workspace(ws.id)) } label: { WorkspaceCard(ws: ws) }
                         .buttonStyle(.plain)
                 }
@@ -47,15 +47,13 @@ struct HomeView: View {
         } center: {
             Button { showMachines = true } label: {
                 HeaderCapsule {
-                    let up = store.machines.filter { store.link(of: $0.id) == .live }.count
-                    let name = store.machines.count > 1 ? "\(up) of \(store.machines.count) Macs" : store.primaryMachineLabel
-                    StatusDot(color: up == store.machines.count ? T.success : (up == 0 ? store.link.color : T.warning))
-                    Text(name).font(.sans(14, .semibold)).foregroundStyle(T.ink).lineLimit(1)
+                    StatusDot(color: store.link(of: store.selectedMachineID).color)
+                    Text(store.selectedMachineLabel).font(.sans(14, .semibold)).foregroundStyle(T.ink).lineLimit(1)
                 }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(store.machines.count > 1 ? "\(store.machines.filter { store.link(of: $0.id) == .live }.count) of \(store.machines.count) Macs online" : "\(store.primaryMachineLabel), \(store.link.short)")
-            .accessibilityHint("Shows your Macs")
+            .accessibilityLabel("\(store.selectedMachineLabel), \(store.link(of: store.selectedMachineID).short)")
+            .accessibilityHint("Shows your machines")
         } trailing: {
             CircleButton(icon: "search", label: "Search") { searching = true }
         }
@@ -169,8 +167,9 @@ struct HomeView: View {
 
     private var summary: String {
         if !store.agentsOn {
-            let w = store.workspaces.count
-            let r = Set(store.workspaces.flatMap(\.allRepos).filter { $0 != "local" }).count
+            let mine = store.workspaces.filter { $0.machine == store.selectedMachineID }
+            let w = mine.count
+            let r = Set(mine.flatMap(\.allRepos).filter { $0 != "local" }).count
             return "\(w) \(w == 1 ? "workspace" : "workspaces") · \(r) GitHub \(r == 1 ? "repo" : "repos")"
         }
         let n = store.inbox.count
@@ -295,7 +294,7 @@ struct MacSetupCard: View {
     var body: some View {
         let checks = store.readiness
         let open = checks.filter { $0.status != .ok }
-        SectionLabel(text: "This Mac")
+        SectionLabel(text: "This machine")
         Button { push(.settings(.mac)) } label: {
             Card {
                 HStack(spacing: 12) {

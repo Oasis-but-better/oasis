@@ -28,6 +28,13 @@ extension AppStore {
         return otherLinks[machine] ?? .unavailable
     }
 
+    /// The selected machine's id: the saved pick while it is still paired, else the first machine.
+    var selectedMachineID: String {
+        machines.contains { $0.id == selectedMachineRaw } ? selectedMachineRaw : primaryMachineName
+    }
+    var selectedMachine: Machine? { machines.first { $0.id == selectedMachineID } }
+    var selectedMachineLabel: String { selectedMachine?.label ?? primaryMachineLabel }
+
     /// The first machine: its name, or "your Mac" while none is connected. Live mode never shows the demo's mac-mini.
     var primaryMachineName: String { machines.first?.id ?? "your Mac" }
 
@@ -181,8 +188,8 @@ struct MachinesCard: View {
 
 // MARK: - Machine pane
 
-/// The sheet behind Home's header pill. One Mac: its detail. Several: each Mac with its state in words.
-/// Every paired Mac stays linked at once, so there is no active Mac to switch; a row opens that Mac's page.
+/// The sheet behind Home's header pill. One machine: its detail. Several: pick the one Home shows.
+/// The pick is app-side only; every paired machine keeps its own link either way.
 struct MachinePane: View {
     @Environment(AppStore.self) private var store
     @Environment(\.push) private var push
@@ -198,6 +205,7 @@ struct MachinePane: View {
                             machineRow(m)
                         }
                     }
+                    settingsLink
                 } else if let m = store.machines.first {
                     Card {
                         row("Name", m.label)
@@ -216,18 +224,17 @@ struct MachinePane: View {
                     }
                     settingsLink
                 } else {
-                    Text("No Mac is connected.").font(.sans(16)).foregroundStyle(T.ink2)
+                    Text("No machine is connected.").font(.sans(16)).foregroundStyle(T.ink2)
                 }
             }
-            .floatingHeader(inSheet: true) { CircleButton(icon: "xmark", label: "Close") { dismiss() } } center: { HeaderTitle(title: store.machines.count > 1 ? "Your Macs" : (store.machines.first?.label ?? "Mac")) } trailing: { HeaderSpacer() }
+            .floatingHeader(inSheet: true) { CircleButton(icon: "xmark", label: "Close") { dismiss() } } center: { HeaderTitle(title: store.machines.count > 1 ? "Your machines" : (store.machines.first?.label ?? "Machine")) } trailing: { HeaderSpacer() }
         }
         .presentationDetents([.medium, .large])
         .presentationBackground(T.canvas)
     }
 
     private func stateWords(_ m: Machine) -> String {
-        let l = store.link(of: m.id)
-        switch l {
+        switch store.link(of: m.id) {
         case .live: return "Online"
         case .reconnecting: return "Reconnecting"
         case .unavailable: return "Not answering"
@@ -237,24 +244,28 @@ struct MachinePane: View {
 
     private func machineRow(_ m: Machine) -> some View {
         let l = store.link(of: m.id)
-        let primary = m.id == store.primaryMachineName
+        let selected = m.id == store.selectedMachineID
         let seen = l == .live ? "" : " · " + store.syncedLabel(of: m.id).lowercasedFirst
-        let content = HStack(spacing: 14) {
-            StatusDot(color: l.color)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(m.label).font(.sans(16, relativeTo: .body)).foregroundStyle(T.ink)
-                Text(stateWords(m) + seen).font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2)
-                if m.label != m.id { Text(m.id).font(.mono(12)).foregroundStyle(T.ink3) }
+        return Button {
+            withAnimation(.snappy) { store.selectedMachineRaw = m.id }
+            dismiss()
+        } label: {
+            HStack(spacing: 14) {
+                StatusDot(color: l.color)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(m.label).font(.sans(16, relativeTo: .body)).foregroundStyle(T.ink)
+                    Text(stateWords(m) + seen).font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2)
+                    if m.label != m.id { Text(m.id).font(.mono(12)).foregroundStyle(T.ink3) }
+                }
+                Spacer(minLength: 8)
+                if selected { Icon("check", size: 20, color: T.accent) }
             }
-            Spacer(minLength: 8)
-            if primary { Chevron() }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(selected ? .isSelected : [])
         }
-        .padding(.horizontal, 16).padding(.vertical, 12)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        return Group {
-            if primary { Button { open() } label: { content }.buttonStyle(.plain) } else { content }
-        }
+        .buttonStyle(.plain)
     }
 
     private func row(_ title: String, _ value: String, mono: Bool = false) -> some View {
@@ -267,12 +278,12 @@ struct MachinePane: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// The settings page holds the first machine's data only, so it opens for that one.
     private var settingsLink: some View {
-        Button { open() } label: {
-            Card { Row(icon: "settings", title: "Mac settings", detail: "Readiness, keep awake, accounts") { Chevron() } }
+        let other = store.selectedMachineID != store.primaryMachineName
+        return Button { dismiss(); push(.settings(.mac)) } label: {
+            Card { Row(icon: "settings", title: "Machine settings", detail: other ? "Opens \(store.primaryMachineLabel)" : "Readiness, keep awake, accounts") { Chevron() } }
         }
         .buttonStyle(.plain)
     }
-
-    private func open() { dismiss(); push(.settings(.mac)) }
 }

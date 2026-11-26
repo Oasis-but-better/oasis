@@ -712,6 +712,10 @@ final class AppStore {
     var claudeSignedOut = false
     /// Connected machines, first one first.
     var machines: [Machine] = []
+    /// The machine Home shows, chosen in the header pane. App-side only; kept across launches.
+    var selectedMachineRaw: String = UserDefaults.standard.string(forKey: "selectedMachine") ?? "" {
+        didSet { UserDefaults.standard.set(selectedMachineRaw, forKey: "selectedMachine") }
+    }
     /// Demo links to machines other than the first, whose link is `link`.
     var otherLinks: [String: LinkState] = [:] {
         didSet { if mode == .demo, otherLinks.contains(where: { $0.value == .live && oldValue[$0.key] != .live }) { sendQueued() } }
