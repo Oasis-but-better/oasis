@@ -5,6 +5,7 @@
 import type {
   AgentLogEvent, ApprovalScope, FileChange, LogEvent, PermissionMode, Phase, PlanLimit, PullRequest, Repo, RunDiff, Settings, Task, TaskRequest, TaskStatus, WorkerEvent, WorkerProvider, Workspace,
 } from "../contract/index.ts";
+import { isActiveProvider } from "../contract/index.ts";
 import { decisionsBrief } from "../agent/decisions.ts";
 import type { Bus, Clock, LimitReader, WorkerStartSpec } from "../core/index.ts";
 import { systemClock } from "../core/clock.ts";
@@ -1083,7 +1084,7 @@ export class WorkerManager {
 
   private adapter(provider: WorkerProvider): WorkerRunAdapter {
     const a = this.deps.adapters[provider];
-    if (!a) throw new Error(`${PROVIDER_LABEL[provider]} is not installed on this Mac`);
+    if (!a) throw new Error(isActiveProvider(provider) ? `${PROVIDER_LABEL[provider]} is not installed on this Mac` : `${PROVIDER_LABEL[provider]} is turned off in Oasis for now`);
     return a;
   }
 

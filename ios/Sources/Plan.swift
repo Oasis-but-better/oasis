@@ -295,7 +295,7 @@ struct PlanSheet: View {
         .background(changed ? T.accentSoft : T.well, in: Capsule())
         if editable {
             Menu {
-                ForEach(Provider.allCases.filter { store.isConnected($0) }, id: \.self) { p in
+                ForEach(Provider.active.filter { store.isConnected($0) }, id: \.self) { p in
                     Button(p.title) { store.editPlan(id) { $0.tasks[index(t, $0)].provider = p } }
                 }
             } label: { label }

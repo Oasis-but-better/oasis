@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { BalancePoller, LeadAgent, type RetryOptions } from "../agent/index.ts";
 import { LeadMcpHost } from "../agent/mcp.ts";
 import { VendorLead } from "../agent/vendorLead.ts";
-import { WORKER_PROVIDERS, type KeepAwakeState, type LeadCatalogProvider, type ReadinessCheck, type Task, type ToolStatus, type WorkerCliStatus, type LogEvent, type Plan, type Settings, type UsageSummary, type WorkerProvider, type Workspace } from "../contract/index.ts";
+import { ACTIVE_PROVIDERS, WORKER_PROVIDERS, isActiveProvider, type KeepAwakeState, type LeadCatalogProvider, type ReadinessCheck, type Task, type ToolStatus, type WorkerCliStatus, type LogEvent, type Plan, type Settings, type UsageSummary, type WorkerProvider, type Workspace } from "../contract/index.ts";
 import { createBus } from "../core/bus.ts";
 import { systemClock } from "../core/clock.ts";
 import type { Bus, BusTopics, Clock, LeadTool } from "../core/index.ts";
@@ -223,7 +223,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     const codexExec = new CodexAdapter({ ...adapterDeps, sessionsDir: codexSessions });
     const codexApp = new RuntimeAdapter(new CodexAppServerRuntime({ run, putBlob: adapterDeps.putBlob, now: () => clock.now(), sessionsDir: codexSessions }), adapterDeps);
     let codexHasAppServer = false;
-    if (!opts.adapters?.codex) void detectAppServer(run).then((ok) => (codexHasAppServer = ok));
+    if (!opts.adapters?.codex && isActiveProvider("codex")) void detectAppServer(run).then((ok) => (codexHasAppServer = ok));
     const adapters: Partial<Record<WorkerProvider, WorkerRunAdapter>> = {
       "claude-code": opts.adapters?.["claude-code"] ?? new ChoiceAdapter("claude-code", () => (settingsNow()?.claude_runtime === "print" ? claudePrint : claudeSdk)),
       codex: opts.adapters?.codex ?? new ChoiceAdapter("codex", () => (codexHasAppServer ? codexApp : codexExec)),
@@ -234,6 +234,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       if (opts.adapters?.[p]) adapters[p] = opts.adapters[p];
       else if (findOnPath(agent.bin)) adapters[p] = new RuntimeAdapter(new AcpRuntime(agent, { run, putBlob: adapterDeps.putBlob }), adapterDeps);
     }
+    // Turned-off vendors run nothing, unless a test hands in its own adapter.
+    for (const p of WORKER_PROVIDERS) if (!isActiveProvider(p) && !opts.adapters?.[p]) delete adapters[p];
     /** The worker CLIs as last probed (`checkClis` below). */
     let workerClis: WorkerCliStatus[] = [];
     const manager = new WorkerManager({
@@ -262,6 +264,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     closers.push(() => mcpHost.close());
     const leadRuntime = (p: WorkerProvider): AgentRuntime | undefined => {
       if (opts.leadRuntimes?.[p]) return opts.leadRuntimes[p];
+      if (!isActiveProvider(p)) return undefined;
       if (p === "claude-code") return new ClaudeSdkRuntime({ putBlob: adapterDeps.putBlob, now: () => clock.now() });
       if (p === "codex") return codexHasAppServer ? new CodexAppServerRuntime({ run, putBlob: adapterDeps.putBlob, now: () => clock.now(), sessionsDir: codexSessions }) : undefined;
       return findOnPath(ACP_AGENTS[p].bin) ? new AcpRuntime(ACP_AGENTS[p], { run, putBlob: adapterDeps.putBlob }) : undefined;
@@ -355,7 +358,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     let catalog: LeadCatalogProvider[] = [];
     let piCatalog: LeadCatalogProvider[] = [];
     const hasLeadRuntime = (p: WorkerProvider): boolean =>
-      opts.leadRuntimes?.[p] !== undefined || p === "claude-code" || (p === "codex" && codexHasAppServer) || (p !== "codex" && findOnPath(ACP_AGENTS[p as "antigravity"].bin) !== undefined);
+      opts.leadRuntimes?.[p] !== undefined ||
+      (isActiveProvider(p) && (p === "claude-code" || (p === "codex" && codexHasAppServer) || (p !== "codex" && findOnPath(ACP_AGENTS[p as "antigravity"].bin) !== undefined)));
     const refreshCatalog = async (): Promise<void> => {
       const vendors = vendorLeadCatalog(workerClis, hasLeadRuntime);
       if (opts.providers && vendors.length === 0) return; // a test resolver has no catalog
@@ -385,7 +389,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         const d = workerHome(settingsNow(), p, opts.userHome);
         if (d) dirs[p] = d;
       }
-      const next = await probeWorkerClis(opts.cliRunner, clock.now(), opts.userHome, dirs);
+      const next = await probeWorkerClis(opts.cliRunner, clock.now(), opts.userHome, dirs, ACTIVE_PROVIDERS);
       for (const s of next) {
         const old = workerClis.find((o) => o.provider === s.provider);
         const key = (x: WorkerCliStatus) => JSON.stringify({ ...x, checked_at: "" });

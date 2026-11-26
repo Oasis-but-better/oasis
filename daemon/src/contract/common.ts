@@ -8,6 +8,13 @@ export type WorkerProvider = "claude-code" | "codex" | "antigravity" | "kimi";
 export const WORKER_PROVIDERS = ["claude-code", "codex", "antigravity", "kimi"] as const satisfies readonly WorkerProvider[];
 
 /**
+ * The vendors this build turns on (daemon/workers.md, "Turned-off vendors"). The others keep their code and contract
+ * names but are not probed, run or offered. Support comes back one vendor at a time by adding it here.
+ */
+export const ACTIVE_PROVIDERS: readonly WorkerProvider[] = ["claude-code", "antigravity"];
+export const isActiveProvider = (p: string): p is WorkerProvider => (ACTIVE_PROVIDERS as readonly string[]).includes(p);
+
+/**
  * How much a worker may do without asking (daemon/workers.md, "Permission modes"). `auto` is the default and
  * never asks the phone; `approval-required` and `auto-edits` send the vendor's own permission requests to the app.
  */

@@ -531,7 +531,7 @@ struct ReviewView: View {
         let chosen = agent ?? current
         return Menu {
             Picker("Send to", selection: Binding(get: { chosen }, set: { agent = $0 })) {
-                ForEach(Provider.allCases.filter { $0 == current || store.isConnected($0) }, id: \.self) { p in
+                ForEach(Provider.active.filter { $0 == current || store.isConnected($0) }, id: \.self) { p in
                     Text(p.title).tag(p)
                 }
             }

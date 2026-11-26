@@ -37,9 +37,11 @@ enum SettingsPage: String, Hashable {
 
 enum Appearance: String, CaseIterable { case system = "System", light = "Light", dark = "Dark" }
 
-/// Agent CLIs the daemon can drive on the Mac. Only Claude Code runs in the stub; the others are stubs.
+/// Agent CLIs the daemon can drive on the Mac. Codex and Kimi keep their names in the contract but are turned off for now
+/// (daemon/workers.md, "Turned-off vendors"): `active` is what the app offers.
 enum Provider: String, CaseIterable, Identifiable {
     case claude, codex, antigravity, kimi
+    static let active: [Provider] = [.claude, .antigravity]
     var id: Self { self }
     /// Short name for account-level views (plan limits), where the CLI name adds nothing.
     var shortName: String {
@@ -746,7 +748,7 @@ final class AppStore {
     var macTools: [MacTool] = []
     /// Distinct repos across every workspace.
     var repoCount: Int { Set(workspaces.flatMap { $0.repos.isEmpty ? ($0.repo == "local" ? [] : [$0.repo]) : $0.repos }).count }
-    var connectedProviders: Set<Provider> = [.claude, .codex, .antigravity]
+    var connectedProviders: Set<Provider> = [.claude, .antigravity]
 
     func isConnected(_ c: Connection) -> Bool {
         switch c {
@@ -779,10 +781,8 @@ final class AppStore {
         if mode == .demo && p == .claude { c.approvals = true; c.steer = true; c.interrupt = true; c.runtime = "sdk" }
         return c
     }
-    /// The worker CLIs a picker lists. Kimi shows only when it is signed in on the Mac; demo never lists it.
-    var listedProviders: [Provider] {
-        Provider.allCases.filter { $0 != .kimi || (mode == .live && workerClis[$0]?.signedIn == true) }
-    }
+    /// The worker CLIs a picker lists: the ones turned on.
+    var listedProviders: [Provider] { Provider.active }
     /// Sets (or with "" clears) the config folder a worker CLI runs with.
     func setWorkerHome(_ p: Provider, _ dir: String) {
         guard mode == .live else { return }

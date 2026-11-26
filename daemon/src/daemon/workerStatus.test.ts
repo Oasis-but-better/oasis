@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Runner, RunResult } from "../cli/runner.ts";
+import { ACTIVE_PROVIDERS } from "../contract/index.ts";
 import { codexCachedModels, codexConfigModel, parseAgyModels, probeWorkerClis } from "./workerStatus.ts";
 
 const ok = (stdout: string): RunResult => ({ code: 0, stdout, stderr: "" });
@@ -26,6 +27,14 @@ describe("probeWorkerClis", () => {
     expect(s[0]).toEqual({ provider: "claude-code", checked_at: now.toISOString(), installed: true, version: "2.1.302", signed_in: true, account: "Claude account", plan: "Pro", models: [{ id: "opus", name: "Opus" }, { id: "sonnet", name: "Sonnet" }, { id: "haiku", name: "Haiku" }] });
     expect(s[1]).toMatchObject({ provider: "codex", installed: true, version: "0.147.0", signed_in: true, account: "ChatGPT account", plan: "Plus" });
     expect(s[2]).toMatchObject({ provider: "antigravity", installed: false, signed_in: false });
+  });
+
+  it("probes only the vendors it is given: a turned-off CLI is never run", async () => {
+    const ran: string[] = [];
+    const run: Runner = { run: async (cmd, args) => (ran.push(cmd), { code: 127, stdout: "", stderr: "", notFound: true }) };
+    const s = await probeWorkerClis(run, now, undefined, {}, ACTIVE_PROVIDERS);
+    expect(s.map((c) => c.provider)).toEqual(["claude-code", "antigravity"]);
+    expect(new Set(ran)).toEqual(new Set(["claude", "agy"]));
   });
 
   it("marks a signed-out CLI with what to do", async () => {

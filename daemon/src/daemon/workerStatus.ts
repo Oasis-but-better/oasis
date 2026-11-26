@@ -207,7 +207,7 @@ export async function probeWorkerCli(run: Runner, p: Probe, now: Date, home = ho
   return { ...base, installed: true, ...(version ? { version } : {}), ...s, ...(s.signed_in ? {} : { hint }), ...(m.models?.length ? m : {}) };
 }
 
-/** `dirs`: the config folder per CLI from `worker_homes`, expanded. */
-export async function probeWorkerClis(run: Runner, now: Date, home?: string, dirs: Partial<Record<WorkerProvider, string>> = {}): Promise<WorkerCliStatus[]> {
-  return Promise.all(PROBES.map((p) => probeWorkerCli(run, p, now, home, dirs[p.provider])));
+/** `dirs`: the config folder per CLI from `worker_homes`, expanded. `only`: the vendors to probe (default all). */
+export async function probeWorkerClis(run: Runner, now: Date, home?: string, dirs: Partial<Record<WorkerProvider, string>> = {}, only?: readonly WorkerProvider[]): Promise<WorkerCliStatus[]> {
+  return Promise.all(PROBES.filter((p) => !only || only.includes(p.provider)).map((p) => probeWorkerCli(run, p, now, home, dirs[p.provider])));
 }

@@ -2,6 +2,10 @@
 
 A worker is a vendor CLI running one task in its own git worktree. The daemon starts it, reads its stream through a vendor adapter, runs checks, opens the PR, and reports to the lead agent.
 
+## Turned-off vendors
+
+Only Claude Code and Antigravity are on (`ACTIVE_PROVIDERS` in `src/contract/common.ts`). Oasis targets the subscriptions in use and adds vendors back one at a time. Codex and Kimi keep their code, tests and contract names, but the daemon does not probe them, build their adapters or lead runtimes, or list them in `worker_clis` and `lead_catalog`. A task or lead set to a turned-off vendor fails with "<Vendor> is turned off in Oasis for now". The app offers only `Provider.active`. To turn a vendor back on, add it to both lists.
+
 ## Worker CLI status
 
 `src/daemon/workerStatus.ts` reads each CLI's own status at start and every 15 minutes, and sends `worker_clis` to the app. Nothing is hard-coded: a plan shows only when the CLI reports one.

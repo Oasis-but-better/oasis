@@ -302,22 +302,91 @@ extension AppStore {
         await wait(0.8)
         appendChat(ws, .error("Claude Code hit the plan limit. It resets at **18:00**. The worker on task 45 stopped with its branch saved."))
         await wait(1.2)
-        await stream(ws, "Codex is connected. I can hand task 45 to Codex: it starts a new session from the brief, the branch diff and a summary of what Claude Code did. Or it can wait until 18:00.", time: "14:26", wait: wait)
+        step(45, .build, "edit-pencil", "Editing JournalEntryView.swift")
+
+        // You add to the request while workers run; the agent folds it into a brief instead of a new task.
+        await wait(1.4)
+        appendChat(ws, .user("Also make the event chips tappable. Open the event."), time: "14:07")
+        await wait(0.5)
+        setLeadBusy(ws, true)
+        await wait(1.3)
+        setLeadBusy(ws, false)
+        revisePlan("cad-p2", time: "14:07", note: "You asked for tappable chips while task 2 was building, so it joined task 2's brief instead of becoming a new task.") {
+            $0[1].criteria.append("Tapping a chip opens the event")
+        }
+        appendChat(ws, .action(icon: "message-text", title: "Messaged task 45",
+                               detail: "oasis.message_worker task=45\n  brief += \"Tapping a chip opens the event.\"\n  criteria += \"Tapping a chip opens the event\"\n→ queued for its next turn"))
+        await stream(ws, "Task 45 is building that header right now, so I added this to its brief instead of starting a new worker. It picks it up on its next turn.", time: "14:07", wait: wait)
+        updateTask(45) { $0.criteria.append(Criterion(text: "Tapping a chip opens the event", done: false)) }
+
+        await wait(1.2)
+        step(44, .build, "edit-pencil", "Edited 3 files +84 −12")
+        await wait(0.8)
+        step(44, .check, "terminal", "Running xcodebuild test")
+        await wait(1.0)
+        step(45, .build, "edit-pencil", "Edited 2 files +61 −4")
+        await wait(1.2)
+        // Task 44's first check fails; the worker reads the failure and fixes it without you.
+        updateTask(44) {
+            $0.activity.append(Activity(phase: .check, icon: "xmark-circle", title: "xcodebuild test · 1 failed",
+                                        output: "testAllDaySpanningEvent: expected 1 event, got 0", isError: true))
+            $0.status = .retrying(attempt: 2)
+        }
+        await wait(1.6)
+        step(44, .build, "edit-pencil", "Compared all-day events by day, not by instant")
+        await wait(0.9)
+        step(45, .check, "terminal", "Running xcodebuild test")
+        await wait(1.0)
+        step(44, .check, "check-circle", "xcodebuild test · 121 passed")
+        await wait(0.8)
+        step(45, .check, "camera", "Captured the header in the simulator")
+        await wait(1.0)
+        finish(44, pr: 61, ui: false)
+        appendChat(ws, .taskReady(task: 44, pr: 61), time: "14:16")
+        await wait(1.6)
+        step(45, .check, "check-circle", "xcodebuild test · 7 passed")
+        await wait(0.8)
+        finish(45, pr: 62, ui: true)
+        appendChat(ws, .taskReady(task: 45, pr: 62), time: "14:19")
+        await wait(0.8)
+        setLeadBusy(ws, true)
+        await wait(0.9)
+        appendChat(ws, .tools(["gh pr diff 61", "gh pr diff 62", "Read PR #62 evidence"]))
+        await wait(0.8)
+        setLeadBusy(ws, false)
+        await stream(ws, "Both PRs are ready and I read both diffs. #62 changes UI, so it has a recording and before and after screenshots. Merge #61 first: #62 builds on its query.", time: "14:20", wait: wait)
+
+        // You ask the agent to merge #61; the merge is its own row. Then a change on #62 after Claude Code runs out.
+        await wait(1.6)
+        appendChat(ws, .user("Merge 61."), time: "14:24")
+        await wait(0.5)
+        setLeadBusy(ws, true)
+        await wait(1.0)
+        setLeadBusy(ws, false)
+        merge(61)
+        appendChat(ws, .action(icon: "git-merge", title: "Merged PR #61 into main",
+                               detail: "gh pr merge 61 --squash --delete-branch\n✓ Squashed and merged · 2/2 checks green\n✓ Deleted task/44-events-for-day\n→ worktree removed on mac-mini"))
+        await wait(1.6)
+        appendChat(ws, .user("On #62, put the chips on one line and scroll sideways."), time: "14:26")
+        await wait(0.8)
+        appendChat(ws, .error("Claude Code hit the plan limit. It resets at **18:00**. The worker on task 45 stopped with its branch saved."))
+        await wait(1.2)
+        await stream(ws, "Antigravity is connected. I can hand task 45 to Antigravity: it starts a new session from the brief, the branch diff and a summary of what Claude Code did. Or it can wait until 18:00.", time: "14:26", wait: wait)
         await wait(1.8)
-        appendChat(ws, .user("Hand it to Codex."), time: "14:27")
+        appendChat(ws, .user("Hand it to Antigravity."), time: "14:27")
         await wait(0.6)
         updateTask(45) {
-            $0.activity.append(Activity(phase: .build, icon: "refresh-double", title: "Handoff: Claude Code to Codex",
+            $0.activity.append(Activity(phase: .build, icon: "refresh-double", title: "Handoff: Claude Code to Antigravity",
                                         output: "Brief: Event header in journal entries\nBranch: task/45-entry-header (git diff main...task/45-entry-header)\nPrevious session: summary of \($0.activity.count) steps\nReview note: put the chips on one line and scroll sideways"))
             $0.provider = .codex
             $0.status = .changesRequested(62)
         }
-        revisePlan("cad-p2", time: "14:27", note: "Claude Code hit its plan limit, so task 2 moved to Codex with your review note as a new criterion.") {
+        revisePlan("cad-p2", time: "14:27", note: "Claude Code hit its plan limit, so task 2 moved to Antigravity with your review note as a new criterion.") {
             $0[1].provider = .codex
             $0[1].criteria.append("Chips sit on one line and scroll sideways")
         }
-        appendChat(ws, .action(icon: "refresh-double", title: "Handed task 45 to Codex",
-                               detail: "oasis.handoff task=45 to=codex\n  brief: Event header in journal entries (3 criteria)\n  diff: git diff main...task/45-entry-header (+61 −4)\n  summary: 9 steps by Claude Code\n  note: chips on one line, scroll sideways\n→ Codex session started on task/45-entry-header"))
+        appendChat(ws, .action(icon: "refresh-double", title: "Handed task 45 to Antigravity",
+                               detail: "oasis.handoff task=45 to=antigravity\n  brief: Event header in journal entries (3 criteria)\n  diff: git diff main...task/45-entry-header (+61 −4)\n  summary: 9 steps by Claude Code\n  note: chips on one line, scroll sideways\n→ Antigravity session started on task/45-entry-header"))
         await wait(1.4)
         step(45, .build, "edit-pencil", "Wrapped the chips in a horizontal ScrollView", keep: .changesRequested(62))
         await wait(1.2)
@@ -332,7 +401,7 @@ extension AppStore {
         merge(62)
         appendChat(ws, .status("You merged PR #62 · branch deleted"), time: "14:35")
         await wait(1.0)
-        await stream(ws, "Done. Journal entries now show the day's events, and each chip opens its event. Task 45 finished on Codex; its transcript keeps both sessions.", time: "14:35", wait: wait)
+        await stream(ws, "Done. Journal entries now show the day's events, and each chip opens its event. Task 45 finished on Antigravity; its transcript keeps both sessions.", time: "14:35", wait: wait)
     }
 
     private func stream(_ ws: String, _ text: String, time: String? = nil, wait: (Double) async -> Void) async {
