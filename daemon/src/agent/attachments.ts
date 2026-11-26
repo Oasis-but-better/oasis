@@ -3,7 +3,7 @@
 // ids. `chat.send` checks the limits and saves a copy of every file the lead cannot read inline under the workspace
 // folder, so the lead can hand its path to a worker. The request builder reloads everything from those two places.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { commonGitDir } from "../workers/claude.ts";
@@ -146,6 +146,11 @@ export function attachmentText(dir: string, id: string): string | undefined {
   const type = meta.type.toLowerCase();
   if (type.startsWith("text/") || type === "application/json" || type.endsWith("+json")) return data.toString("utf8");
   return utf8(data);
+}
+
+/** Delete an uploaded attachment and its metadata (a refused upload's plaintext does not stay on disk). */
+export function removeAttachment(dir: string, id: string): void {
+  for (const f of [id, `${id}.json`]) rmSync(join(dir, f), { force: true });
 }
 
 /** `chat.send` check: at most 10, each uploaded and at most 20 MB. Throws a message the app shows. */

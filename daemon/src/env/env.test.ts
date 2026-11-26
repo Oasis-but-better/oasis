@@ -127,7 +127,12 @@ describe("redaction", () => {
   it("redacts each line of a multi-line value (a PEM split across log lines)", () => {
     const pem = ["-----BEGIN PRIVATE KEY-----", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", "BKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj", "-----END PRIVATE KEY-----"].join("\n");
     const f = makeRedactor([{ name: "PEM", value: pem }]);
-    for (const line of pem.split("\n")) expect(f(`> ${line}`)).toBe("> [PEM]");
+    for (const line of pem.split("\n").slice(1, -1)) expect(f(`> ${line}`)).toBe("> [PEM]");
+    // Structure lines are not secrets: they stay readable in every log.
+    expect(f("> -----BEGIN PRIVATE KEY-----")).toBe("> -----BEGIN PRIVATE KEY-----");
+    const sa = makeRedactor([{ name: "SA", value: '{\n  "type": "service_account",\n  "private_key_id": "a1b2c3d4e5f6a7b8"\n}' }]);
+    expect(sa('"type": "service_account",')).toBe('"type": "service_account",');
+    expect(sa('"private_key_id": "a1b2c3d4e5f6a7b8"')).toBe("[SA]");
   });
   it("a stream scrubber catches a value split across chunks and holds back only a short tail", () => {
     const pem = ["-----BEGIN PRIVATE KEY-----", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", "-----END PRIVATE KEY-----"].join("\n");

@@ -22,6 +22,19 @@ function base64At(buf: Buffer, k: number, url: boolean): string {
 }
 
 /**
+ * A line of a multi-line value worth scrubbing on its own. Structure lines are left alone, so they are not scrubbed in
+ * every log: PEM armor (`-----BEGIN PRIVATE KEY-----`), JSON punctuation, and a JSON field whose value is a plain word
+ * (`"type": "service_account",`).
+ */
+function secretLine(line: string): boolean {
+  const t = line.trim();
+  if (/^-----[A-Z0-9 ]+-----$/.test(t)) return false;
+  if (/^[\s{}[\],:]*$/.test(t)) return false;
+  if (/^"[^"]*"\s*:\s*("[A-Za-z_ -]*"|true|false|null)\s*,?$/.test(t)) return false;
+  return true;
+}
+
+/**
  * Every form a value can take in output: raw; each line of a multi-line value; JSON-escaped; base64 (padded,
  * unpadded, and the inner characters at each of the 3 byte offsets of a longer stream), the same in base64url;
  * URL-encoded; hex (both cases). Forms shorter than `MIN_SECRET_LEN` are dropped.
@@ -42,7 +55,7 @@ export function valueForms(value: string): string[] {
   ];
   for (const k of [0, 1, 2]) forms.push(base64At(buf, k, false), base64At(buf, k, true));
   if (/[\r\n]/.test(value)) {
-    for (const line of value.split(/\r?\n/)) forms.push(line, line.trim());
+    for (const line of value.split(/\r?\n/)) if (secretLine(line)) forms.push(line, line.trim());
   }
   return [...new Set(forms)].filter((f) => f.length >= MIN_SECRET_LEN);
 }

@@ -3,7 +3,7 @@
 
 import type { LeadAgent } from "../agent/index.ts";
 import { decisionsFrom } from "../agent/decisions.ts";
-import { attachmentText, attachmentsDir, checkAttachments, saveForMessage } from "../agent/attachments.ts";
+import { attachmentText, attachmentsDir, checkAttachments, removeAttachment, saveForMessage } from "../agent/attachments.ts";
 import type {
   AgentLogEvent, ApiKeyStatus, CommandArgs, CommandName, LogEvent, Plan, PullRequest, Repo, RunDiff, Settings, Task, WorkerProvider, Workspace,
 } from "../contract/index.ts";
@@ -151,7 +151,10 @@ export function createLeadHandlers(deps: LeadHandlerDeps): AnyHandler[] {
       for (const id of files) {
         const t = deps.env ? attachmentText(dir, id) : undefined;
         const found = t !== undefined ? deps.env?.guard(t) : null;
-        if (found) throw new CommandRefused("looks_like_secret", { name_hint: found.name_hint, attachment: id });
+        if (found) {
+          removeAttachment(dir, id);
+          throw new CommandRefused("looks_like_secret", { name_hint: found.name_hint, attachment: id });
+        }
       }
       // Save the copies a worker will need next to the workspace; the lead's request builder does the same if one is missing.
       if (files.length) tx.afterCommit(() => { try { saveForMessage(dir, ws.folder, files); } catch { /* the request builder retries */ } });

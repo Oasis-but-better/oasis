@@ -4,8 +4,8 @@
 //   {"cmd":"release"}  {"ok":true,"key":"<base64>"} only when the caller checks pass; else {"ok":false,"error":...}
 //   {"cmd":"status"}   {"ok":true,"item":bool,"signed":bool}   no secrets
 // Release checks (daemon/environment.md, "Vault and oasis-vault"): the parent pid is the pid in ~/.oasis/daemon.pid and
-// holds that file's lock, the parent's executable and argv are the ones recorded in ~/.oasis/vault.json at setup, its
-// env has no OASIS_HOME, OASIS_USER_HOME, DYLD_* or NODE_OPTIONS, and no earlier release went to the same process
+// holds that file's lock (has it open, and it is locked), the parent's executable and argv are the ones recorded in ~/.oasis/vault.json at setup, its
+// env has HOME set to the passwd home and no OASIS_HOME, OASIS_USER_HOME, DYLD_*, NODE_OPTIONS or NODE_PATH, and no earlier release went to the same process
 // (pid + start time, kept in a second Keychain item only this program can read). So each daemon gets the key once,
 // at startup, before it starts any child; a later child that execs this program is refused.
 // The paths come from the passwd home, never from the environment, so a caller cannot point the checks elsewhere.
@@ -147,13 +147,42 @@ func lockHeld(_ path: String) -> Bool {
   return errno == EWOULDBLOCK
 }
 
-/// Environment variables that point Oasis at other files or change what the node binary loads.
-func forbiddenEnv(_ env: [String]) -> String? {
-  for e in env {
-    let name = String(e.split(separator: "=", maxSplits: 1).first ?? "")
-    if name == "OASIS_HOME" || name == "OASIS_USER_HOME" || name == "NODE_OPTIONS" || name.hasPrefix("DYLD_") { return name }
+/// True when the process has the file open (same device and inode): the daemon opens daemon.pid with O_EXLOCK and keeps
+/// that descriptor, so the lock is the caller's own, not one another process holds on the same path.
+func holdsOpen(_ pid: pid_t, _ path: String) -> Bool {
+  var st = stat()
+  guard stat(path, &st) == 0 else { return false }
+  let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+  guard size > 0 else { return false }
+  let count = Int(size) / MemoryLayout<proc_fdinfo>.stride
+  var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: count)
+  let got = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, size)
+  guard got > 0 else { return false }
+  for fd in fds.prefix(Int(got) / MemoryLayout<proc_fdinfo>.stride) where fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
+    var info = vnode_fdinfowithpath()
+    let n = proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, &info, Int32(MemoryLayout<vnode_fdinfowithpath>.stride))
+    guard n == Int32(MemoryLayout<vnode_fdinfowithpath>.stride) else { continue }
+    let vs = info.pvip.vip_vi.vi_stat
+    if vs.vst_ino == st.st_ino && UInt64(bitPattern: Int64(vs.vst_dev)) == UInt64(bitPattern: Int64(st.st_dev)) { return true }
   }
-  return nil
+  return false
+}
+
+/// Environment variables that point Oasis at other files or change what the node binary loads. HOME must be the
+/// passwd home: the daemon finds its files from HOME, so another HOME is another daemon's files.
+func forbiddenEnv(_ env: [String]) -> String? {
+  var sawHome = false
+  for e in env {
+    let parts = e.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+    let name = String(parts.first ?? "")
+    if name == "OASIS_HOME" || name == "OASIS_USER_HOME" || name == "NODE_OPTIONS" || name == "NODE_PATH" || name.hasPrefix("DYLD_") { return name }
+    if name == "HOME" {
+      sawHome = true
+      let value = parts.count > 1 ? String(parts[1]) : ""
+      if (value as NSString).standardizingPath != (home() as NSString).standardizingPath { return "HOME (not the passwd home)" }
+    }
+  }
+  return sawHome ? nil : "no HOME"
 }
 
 func readReleased() -> String? {
@@ -187,6 +216,7 @@ func refusal() -> String? {
         let recorded = Int32(pidText.trimmingCharacters(in: .whitespacesAndNewlines)) else { return "no daemon.pid" }
   if recorded != ppid { return "caller pid \(ppid) is not the daemon pid \(recorded)" }
   if !lockHeld(pidFile) { return "daemon.pid is not locked by a running daemon" }
+  if !holdsOpen(ppid, pidFile) { return "caller does not hold daemon.pid" }
   guard let cfg = readJSON(root + "/vault.json"), let node = cfg["node"] as? String, let argv = cfg["argv"] as? [String] else {
     return "no vault.json"
   }
