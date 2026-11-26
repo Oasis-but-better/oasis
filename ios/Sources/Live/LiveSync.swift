@@ -130,7 +130,7 @@ final class LiveSync {
     /// Connects to the Mac named `input` on the tailnet: no code, no token. Success is a snapshot.
     @discardableResult
     func connect(name input: String) async throws -> PairedMachine {
-        let host = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let host = PairedMachine.tailnetName(input)
         let m = try await join(host: host, name: host)
         var gone = Set(defaults.stringArray(forKey: Self.forgottenKey) ?? [])
         gone.remove(m.id); gone.remove(host.lowercased())

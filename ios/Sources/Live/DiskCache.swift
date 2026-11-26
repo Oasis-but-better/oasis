@@ -14,6 +14,20 @@ struct PairedMachine: Codable, Identifiable, Hashable {
 
     var url: URL? { Self.url(for: host) }
 
+    /// What the user typed as a tailnet name: the Mac's display name ("MacBook Pro") becomes its MagicDNS name
+    /// (`macbook-pro`), the way Tailscale derives it: lowercase, spaces and other symbols to `-`. A URL, an IP or a
+    /// `*.ts.net` name keeps its characters (lowercased: DNS ignores case).
+    static func tailnetName(_ input: String) -> String {
+        let h = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if h.hasPrefix("ws://") || h.hasPrefix("wss://") { return h }
+        var out = ""
+        for c in h.lowercased() where c != "'" && c != "\u{2019}" { // "Hiten's" → "hitens", as Tailscale does
+            if c.isASCII && (c.isLetter || c.isNumber || c == "." || c == ":" || c == "-") { out.append(c) }
+            else if out.last != "-" { out.append("-") }
+        }
+        return out.trimmingCharacters(in: CharacterSet(charactersIn: "-."))
+    }
+
     /// A bare name, a `*.ts.net` name or an IP becomes `ws://<name>:7878` (WireGuard encrypts the tailnet); a full URL stays as typed.
     static func url(for host: String) -> URL? {
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines)

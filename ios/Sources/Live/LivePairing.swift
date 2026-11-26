@@ -17,7 +17,7 @@ final class LivePairModel {
         defer { busy = false }
         do {
             _ = try await store.ensureLive().connect(name: host)
-            UserDefaults.standard.set(host.trimmingCharacters(in: .whitespaces), forKey: "oasis.lastHost")
+            UserDefaults.standard.set(PairedMachine.tailnetName(host), forKey: "oasis.lastHost")
             store.enterLive()
             return true
         } catch {
@@ -38,7 +38,7 @@ struct LivePairForm: View {
                 TextField("macbook-pro", text: $model.host)
                     .font(.mono(16)).foregroundStyle(T.ink)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .keyboardType(.URL)
+                    .keyboardType(.asciiCapable) // has a space bar: "MacBook Pro" works too
                     .padding(.horizontal, 14).frame(minHeight: 50)
                     .background(T.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(model.error != nil ? T.danger : T.hairline, lineWidth: 0.5))
@@ -50,7 +50,7 @@ struct LivePairForm: View {
                     Text(error).font(.sans(13)).foregroundStyle(T.danger)
                 }
             } else {
-                Text("The Mac's name on your tailnet. `oasis` shows it at setup. Tailscale must be on, with the same account, on both.")
+                Text("The Mac's name as Tailscale shows it, such as MacBook Pro or macbook-pro. `oasis` shows it at setup. Tailscale must be on, with the same account, on both.")
                     .font(.sans(13)).foregroundStyle(T.ink3)
             }
         }
