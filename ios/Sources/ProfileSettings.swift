@@ -139,14 +139,8 @@ struct SettingsPageView: View {
     let page: SettingsPage
 
     var body: some View {
-        Page { content }
-            .floatingHeader { BackButton() } center: { HeaderTitle(title: title) } trailing: {
-                if page == .mac || page == .github {
-                    RefreshButton { await store.refreshLive() }
-                } else {
-                    HeaderSpacer()
-                }
-            }
+        Page(onRefresh: page == .mac || page == .github ? { await store.refreshLive() } : nil) { content }
+            .floatingHeader { BackButton() } center: { HeaderTitle(title: title) } trailing: { HeaderSpacer() }
     }
 
     private var title: String {

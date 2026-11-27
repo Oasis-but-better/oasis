@@ -35,7 +35,7 @@ struct HomeView: View {
             LimitNotice()
             MacSetupCard()
 
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 18) {
                 SectionLabel(text: "Workspaces", actionTitle: "New") { newWorkspace = true }
                 if mine.isEmpty {
                     VStack(spacing: 14) {
@@ -152,37 +152,29 @@ struct WorkspaceCard: View {
     }
 }
 
-/// The selected Mac's readiness & setup guide on Home.
+/// The selected Mac's readiness & setup guide on Home (hidden until checks exist and at least one is not green).
 struct MacSetupCard: View {
     @Environment(AppStore.self) private var store
     @Environment(\.push) private var push
 
     var body: some View {
-        let checks = store.readiness
-        let open = checks.filter { $0.status != .ok }
-        let machineLabel = store.selectedMachine?.label ?? store.primaryMachineLabel
-        Button { push(.settings(.mac)) } label: {
-            Card {
-                HStack(spacing: 12) {
-                    StatusDot(color: checks.isEmpty ? store.link.color : (open.isEmpty ? T.success : (open.contains { $0.status == .fail } ? T.danger : T.warning)))
-                    VStack(alignment: .leading, spacing: 2) {
-                        if checks.isEmpty {
-                            Text("Connecting to \(machineLabel)…").font(.sans(16, .semibold)).foregroundStyle(T.ink)
-                            Text("Waiting for readiness checks").font(.sans(13)).foregroundStyle(T.ink2)
-                        } else if open.isEmpty {
-                            Text("\(machineLabel) is ready").font(.sans(16, .semibold)).foregroundStyle(T.ink)
-                            Text("All \(checks.count) checks pass").font(.sans(13)).foregroundStyle(T.ink2)
-                        } else {
+        let open = store.readiness.filter { $0.status != .ok }
+        if !open.isEmpty {
+            Button { push(.settings(.mac)) } label: {
+                Card {
+                    HStack(spacing: 12) {
+                        StatusDot(color: open.contains { $0.status == .fail } ? T.danger : T.warning)
+                        VStack(alignment: .leading, spacing: 2) {
                             Text("\(open.count) \(open.count == 1 ? "item needs" : "items need") attention").font(.sans(16, .semibold)).foregroundStyle(T.ink)
                             Text(open.map(\.title).joined(separator: " · ")).font(.sans(13)).foregroundStyle(T.ink2).lineLimit(1)
                         }
+                        Spacer()
+                        Chevron()
                     }
-                    Spacer()
-                    Chevron()
+                    .padding(.horizontal, 16).padding(.vertical, 14)
                 }
-                .padding(.horizontal, 16).padding(.vertical, 14)
             }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
     }
 }

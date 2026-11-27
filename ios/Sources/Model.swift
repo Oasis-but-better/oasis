@@ -320,8 +320,8 @@ final class AppStore {
             onboarded = true
             sync.start()
         }
-        if let start = UserDefaults.standard.string(forKey: "start"), !OnboardingView.Step.names.contains(start) {
-            onboarded = true
+        if let start = UserDefaults.standard.string(forKey: "start") {
+            onboarded = !OnboardingView.Step.names.contains(start)
         }
         if let host = UserDefaults.standard.string(forKey: "connectHost") {
             let token = UserDefaults.standard.string(forKey: "connectToken")
@@ -445,9 +445,9 @@ final class AppStore {
         }
     }
 
-    func connect(name host: String, token: String? = nil) async throws -> PairedMachine {
+    func connect(name host: String, token: String? = nil, completeOnboarding: Bool = true) async throws -> PairedMachine {
         let m = try await ensureLive().connect(name: host, token: token)
-        onboarded = true
+        if completeOnboarding { onboarded = true }
         return m
     }
 

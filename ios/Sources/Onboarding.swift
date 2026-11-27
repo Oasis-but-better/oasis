@@ -8,6 +8,7 @@ struct OnboardingView: View {
 
     @Environment(AppStore.self) private var store
     @State private var step: Step
+    @State private var forward = true
     @State private var connectModel = LivePairModel()
 
     init() {
@@ -20,14 +21,25 @@ struct OnboardingView: View {
 
     var body: some View {
         Page(spacing: 24) {
-            switch step {
-            case .welcome: welcome
-            case .mac: mac
-            case .connect: connectView
-            case .checks: checksView
-            case .done: done
+            Group {
+                switch step {
+                case .welcome: welcome
+                case .mac: mac
+                case .connect: connectView
+                case .checks: checksView
+                case .done: done
+                }
             }
+            .id(step)
+            .transition(
+                .asymmetric(
+                    insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
+                    removal: .move(edge: forward ? .leading : .trailing).combined(with: .opacity)
+                )
+            )
         }
+        .clipped()
+        .animation(.snappy(duration: 0.34), value: step)
         .safeAreaBar(edge: .top, spacing: 0) { header }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) { footer }
@@ -35,12 +47,13 @@ struct OnboardingView: View {
                 .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 10)
                 .background(LinearGradient(stops: [.init(color: T.canvas.opacity(0), location: 0), .init(color: T.canvas, location: 0.35)],
                                            startPoint: .top, endPoint: .bottom))
+                .animation(.snappy(duration: 0.25), value: step)
         }
         .background(T.canvas.ignoresSafeArea())
     }
 
     @ViewBuilder private var header: some View {
-        HStack {
+        HStack(spacing: 16) {
             if step != .welcome && step != .done {
                 CircleButton(icon: "nav-arrow-left", label: "Back") {
                     if let prev = Step(rawValue: step.rawValue - 1) { go(prev) }
@@ -48,12 +61,35 @@ struct OnboardingView: View {
             } else {
                 HeaderSpacer()
             }
-            Spacer()
-            Text("\(step.rawValue + 1) of \(Step.allCases.count)").font(.mono(12)).foregroundStyle(T.ink3)
-            Spacer()
-            HeaderSpacer()
+            progressBar
+                .frame(maxWidth: 160)
+                .frame(maxWidth: .infinity)
+            if step == .checks {
+                RefreshButton {
+                    await store.refreshLive()
+                }
+            } else {
+                HeaderSpacer()
+            }
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+
+    private var progressBar: some View {
+        let fraction = CGFloat(step.rawValue + 1) / CGFloat(Step.allCases.count)
+        return GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(T.well)
+                Capsule()
+                    .fill(T.accent)
+                    .frame(width: max(8, geo.size.width * fraction))
+            }
+        }
+        .frame(height: 4)
+        .animation(.snappy(duration: 0.34), value: step)
+        .accessibilityLabel("Onboarding progress")
+        .accessibilityValue("Step \(step.rawValue + 1) of \(Step.allCases.count)")
     }
 
     @ViewBuilder private var footer: some View {
@@ -64,7 +100,7 @@ struct OnboardingView: View {
             Button("Continue") { go(.connect) }.buttonStyle(.oasis(.primary))
         case .connect:
             Button {
-                Task { if await connectModel.submit(store) { go(.checks) } }
+                Task { if await connectModel.submit(store, completeOnboarding: false) { go(.checks) } }
             } label: {
                 if connectModel.busy { ProgressView().tint(T.onAccent) } else { Text("Connect") }
             }
@@ -93,7 +129,7 @@ struct OnboardingView: View {
                 Hairline()
                 howRow("github", "Inspect repos & PRs", "Browse branches, diffs, commit graphs, checks, and files directly from your Mac.")
                 Hairline()
-                howRow("stats-up-square", "Monitor Mac readiness & CLIs", "Verify git, gh, Xcode, Tailscale, Claude Code, and Antigravity quotas from anywhere.")
+                howRow("stats-up-square", "Monitor Mac readiness & CLIs", "Verify git, gh, Xcode, Tailscale, Claude Code, Antigravity, and Codex quotas.")
             }
             HStack(spacing: 10) {
                 Icon("shield-check", size: 18)
@@ -107,10 +143,10 @@ struct OnboardingView: View {
     private var mac: some View {
         VStack(alignment: .leading, spacing: 20) {
             title("Set up your Mac", "Do this once on each Mac you want to manage.")
-            numbered(1, "On the Mac, install the Oasis daemon with Homebrew or curl:")
+            numbered(1, "On your Mac, install the Oasis CLI and daemon:")
             CodeBlock(text: "curl -fsSL https://raw.githubusercontent.com/Oasis-but-better/oasis/main/install.sh | bash", copyable: true)
                 .padding(.leading, 38)
-            numbered(2, "Run oasis to finish setup, then scan its QR code with your Camera or note your Mac's Tailscale name.")
+            numbered(2, "Run oasis to complete Mac setup and start the daemon in the background:")
             CodeBlock(text: "oasis", copyable: true).padding(.leading, 38)
             numbered(3, "Make sure Tailscale is enabled on both your Mac and this iPhone.")
         }
@@ -118,7 +154,7 @@ struct OnboardingView: View {
 
     private var connectView: some View {
         VStack(alignment: .leading, spacing: 22) {
-            title("Connect your Mac", "Scan the QR code from oasis setup, or pick or type its Tailscale name below.")
+            title("Connect your Mac", "Scan the QR code from oasis, or pick or type its Tailscale name below.")
             LivePairForm(model: connectModel)
         }
     }
@@ -140,7 +176,7 @@ struct OnboardingView: View {
                 }
                 ForEach(store.macTools) { t in
                     Hairline()
-                    Row(icon: t.name == "github" ? "github" : "terminal", title: t.name, detail: t.installed ? (t.version ?? "Installed") : "Not installed") {
+                    Row(icon: toolIcon(t.name), title: t.name, detail: t.installed ? (t.version ?? "Installed") : "Not installed") {
                         mark(t.installed, optional: t.name == "xcodebuild")
                     }
                 }
@@ -151,8 +187,17 @@ struct OnboardingView: View {
                     }
                 }
             }
-            Text("Fix any missing items on your Mac with oasis, then pull to refresh.")
+            Text("Fix any missing items on your Mac with oasis, then tap refresh.")
                 .font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4)
+        }
+    }
+
+    private func toolIcon(_ name: String) -> String {
+        switch name {
+        case "gh": "github"
+        case "tailscale": "shield-check"
+        case "xcodebuild": "sf.hammer"
+        default: "terminal"
         }
     }
 
@@ -220,7 +265,8 @@ struct OnboardingView: View {
     // MARK: Actions
 
     private func go(_ s: Step) {
-        withAnimation(.snappy(duration: 0.32)) { step = s }
+        forward = s.rawValue >= step.rawValue
+        withAnimation(.snappy(duration: 0.34)) { step = s }
     }
 
     private func finish(newWorkspace: Bool) {

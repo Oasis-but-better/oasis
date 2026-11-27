@@ -11,12 +11,12 @@ final class LivePairModel {
     var canSubmit: Bool { !host.trimmingCharacters(in: .whitespaces).isEmpty && !busy }
 
     /// Connects, then switches the app to live data. True on success.
-    func submit(_ store: AppStore) async -> Bool {
+    func submit(_ store: AppStore, completeOnboarding: Bool = true) async -> Bool {
         busy = true
         error = nil
         defer { busy = false }
         do {
-            _ = try await store.connect(name: host)
+            _ = try await store.connect(name: host, completeOnboarding: completeOnboarding)
             UserDefaults.standard.set(PairedMachine.tailnetName(host), forKey: "oasis.lastHost")
             return true
         } catch {
@@ -44,7 +44,9 @@ struct LivePairForm: View {
                 Text("Macs with Oasis nearby").font(.sans(13, .semibold)).foregroundStyle(T.ink3)
                 Card {
                     if nearby.isEmpty {
-                        Row(icon: nil, title: "Looking on this Wi-Fi…", detail: "A Mac on another network: type its name below")
+                        Row(icon: nil, title: "Looking on this network…", detail: "A Mac on another network: type its name below") {
+                            ProgressView().controlSize(.small)
+                        }
                     }
                     ForEach(Array(nearby.enumerated()), id: \.element.id) { i, mac in
                         if i > 0 { Hairline(inset: 16) }
