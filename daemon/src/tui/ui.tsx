@@ -1,5 +1,5 @@
 // Small shared widgets: a text field (optionally hidden), a scrolling pick list with `/` filter, hint lines.
-// Keys: arrows and Enter, Esc back, `/` filter, `q` quit (never while a text field has focus).
+// Keys: Up/Down move, Right/Enter open, Left/Esc back, `/` filter, `q` quit (never while a text field has focus).
 
 import { Box, Text, useInput } from "ink";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
@@ -115,8 +115,8 @@ export function Pick<T>({ items, render, match, onSelect, onCancel, onKey, heigh
     }
     if (key.upArrow) return setIndex(Math.max(0, at - 1));
     if (key.downArrow) return setIndex(Math.min(shown.length - 1, at + 1));
-    if (key.return) return void (shown[at] !== undefined && onSelect(shown[at]!));
-    if (key.escape) {
+    if (key.return || key.rightArrow) return void (shown[at] !== undefined && onSelect(shown[at]!));
+    if (key.escape || key.leftArrow) {
       if (q !== "") return setQuery("");
       return onCancel?.();
     }

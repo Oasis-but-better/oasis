@@ -56,7 +56,7 @@ function Checks({ onNext, onQuit }: { onNext: () => void; onQuit: () => void }) 
           onCancel={onQuit}
         />
       </Box>
-      <Hint>Enter select · q quit</Hint>
+      <Hint>↑/↓ move · →/Enter select · q quit</Hint>
     </Box>
   );
 }
@@ -81,7 +81,7 @@ function Folders({ onNext, onBack }: { onNext: () => void; onBack: () => void })
           onCancel={onBack}
         />
       </Box>
-      <Hint>Enter continue · Esc back</Hint>
+      <Hint>→/Enter continue · ←/Esc back</Hint>
     </Box>
   );
 }
@@ -127,7 +127,13 @@ function Finish({ onDone, onBack }: { onDone: () => void; onBack: () => void }) 
               if (t === "Check again") return setRun((n) => n + 1);
               setBusy(true);
               if (t.startsWith("Skip")) {
-                if (!daemonRunning(ctx)) await startDaemon(ctx);
+                if (!daemonRunning(ctx)) {
+                  const r = await startDaemon(ctx);
+                  if (!r.ok) {
+                    setBusy(false);
+                    return setAuto(r.message);
+                  }
+                }
                 setBusy(false);
                 return finish();
               }
@@ -142,7 +148,7 @@ function Finish({ onDone, onBack }: { onDone: () => void; onBack: () => void }) 
         )}
       </Box>
       {auto ? <Note ok={false}>{auto}</Note> : null}
-      <Hint>Setup is saved when you finish. Esc back</Hint>
+      <Hint>Setup is saved when you finish · ←/Esc back</Hint>
     </Box>
   );
 

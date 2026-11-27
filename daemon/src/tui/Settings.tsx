@@ -1,8 +1,10 @@
 // Machine & CLI setup screen in TUI: readiness, Agent Quotas & CLIs, keep awake, GitHub merge defaults, profile, devices/QR, autostart, update.
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { Box, Text, useInput } from "ink";
 import { Fragment, useEffect, useState, type ReactElement } from "react";
-import { restartDaemon, daemonRunning, stopDaemon } from "../cli/daemonctl.ts";
+import { daemonRunning, portOf, readPid, restartDaemon, stopDaemon } from "../cli/daemonctl.ts";
 import { autostartEnabled, autostartOff, autostartOn } from "../cli/launchd.ts";
 import { pairRevoke } from "../cli/pair.ts";
 import { liveSlot, readState } from "../cli/slots.ts";
@@ -16,7 +18,7 @@ import { mintCode } from "./localPair.ts";
 import { useServices } from "./services.ts";
 import { Hint, Note, Pick, TextField, Title } from "./ui.tsx";
 
-export type SettingsPage = "menu" | "readiness" | "clis" | "awake" | "github" | "profile" | "devices" | "autostart" | "update";
+export type SettingsPage = "menu" | "readiness" | "clis" | "awake" | "github" | "profile" | "devices" | "autostart" | "daemon" | "update";
 
 export function Settings({ client, onBack, initialPage = "menu" }: { client: DaemonClient; onBack: () => void; initialPage?: SettingsPage }) {
   const svc = useServices();
@@ -43,6 +45,7 @@ export function Settings({ client, onBack, initialPage = "menu" }: { client: Dae
           { id: "profile" as const, label: "Profile & folders", value: s.user_name ?? svc.ctx.paths.workspaces },
           { id: "devices" as const, label: "Devices & pairing", value: `${devCount} active` },
           { id: "autostart" as const, label: "Autostart", value: autostartEnabled(svc.ctx) ? "on" : "off" },
+          { id: "daemon" as const, label: "Daemon & logs", value: daemonRunning(svc.ctx) ? `pid ${readPid(svc.ctx)} · :${portOf(svc.ctx)}` : "stopped" },
           { id: "update" as const, label: "Update Oasis", value: svc.ctx.version },
           { id: "back" as const, label: "Back", value: "" },
         ];
@@ -51,7 +54,7 @@ export function Settings({ client, onBack, initialPage = "menu" }: { client: Dae
             <Title>Settings</Title>
             <Pick
               items={items}
-              height={10}
+              height={11}
               render={(i, sel) => <Text bold={sel}>{i.label.padEnd(24)}<Text dimColor>{i.value}</Text></Text>}
               onSelect={(i) => {
                 setMsg(undefined);
@@ -61,7 +64,7 @@ export function Settings({ client, onBack, initialPage = "menu" }: { client: Dae
               onCancel={onBack}
             />
             {msg ? <Note ok={msg.ok}>{msg.text}</Note> : null}
-            <Hint>Enter open · Esc back</Hint>
+            <Hint>→/Enter open · ←/Esc back</Hint>
           </Box>
         );
       }
@@ -119,6 +122,8 @@ export function Settings({ client, onBack, initialPage = "menu" }: { client: Dae
         return <Devices onBack={back} />;
       case "autostart":
         return <Autostart onBack={back} />;
+      case "daemon":
+        return <DaemonLogs onBack={back} />;
       case "update":
         return <Update onBack={back} />;
     }
@@ -305,7 +310,7 @@ function Clis({ client, onBack }: { client: DaemonClient; onBack: () => void }) 
 
 function QrView({ tail, onBack }: { tail: TailnetStepResult; onBack: () => void }) {
   useInput((_input, key) => {
-    if (key.return || key.escape) onBack();
+    if (key.return || key.escape || key.leftArrow) onBack();
   });
   return (
     <Box flexDirection="column">
@@ -316,7 +321,7 @@ function QrView({ tail, onBack }: { tail: TailnetStepResult; onBack: () => void 
         <Text color="yellow">{tail.lines[0] ?? "Tailscale is not connected."}</Text>
       )}
       {tail.connectUrl ? <Text dimColor>{tail.connectUrl}</Text> : null}
-      <Hint>Enter or Esc back</Hint>
+      <Hint>←/Esc/Enter back</Hint>
     </Box>
   );
 }
@@ -370,7 +375,61 @@ function Devices({ onBack }: { onBack: () => void }) {
       </Box>
       {code ? <Text>Pairing code: <Text bold color="cyan">{code}</Text> <Text dimColor>(5 minutes, one use). Enter in Oasis on iPhone.</Text></Text> : null}
       {msg ? <Note ok={msg.ok}>{msg.text}</Note> : null}
-      <Hint>Enter on a device revokes it · / filter · Esc back</Hint>
+      <Hint>→/Enter on a device revokes it · / filter · ←/Esc back</Hint>
+    </Box>
+  );
+}
+
+function tailDaemonLog(path: string, count = 10): string[] {
+  try {
+    const lines = readFileSync(path, "utf8").trimEnd().split("\n");
+    return lines.slice(-count).map((l) => (l.length > 100 ? `${l.slice(0, 99)}…` : l));
+  } catch {
+    return [];
+  }
+}
+
+function DaemonLogs({ onBack }: { onBack: () => void }) {
+  const { ctx } = useServices();
+  const logFile = join(ctx.paths.logs, "daemon.log");
+  const [lines, setLines] = useState<string[]>(() => tailDaemonLog(logFile));
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
+  const up = daemonRunning(ctx);
+  const pid = readPid(ctx);
+  const slot = liveSlot(ctx.paths);
+
+  return (
+    <Box flexDirection="column">
+      <Title>Daemon & logs</Title>
+      <Text>Status: <Text color={up ? "green" : "red"}>{up ? `running (pid ${pid}, port ${portOf(ctx)})` : "stopped"}</Text></Text>
+      <Text dimColor>Version {ctx.version}{slot ? ` · slot ${slot}` : ""} · log {logFile}</Text>
+      <Box marginTop={1} flexDirection="column">
+        {lines.length === 0 ? <Text dimColor>(no daemon log output yet)</Text> : lines.map((l, i) => <Text key={i} dimColor>{l}</Text>)}
+      </Box>
+      <Box marginTop={1}>
+        {busy ? <Text dimColor>restarting daemon…</Text> : (
+          <Pick
+            items={["Restart daemon", "Refresh logs", "Back"]}
+            render={(t) => <Text>{t}</Text>}
+            onSelect={async (t) => {
+              if (t === "Back") return onBack();
+              if (t === "Refresh logs") {
+                setLines(tailDaemonLog(logFile));
+                return setMsg(undefined);
+              }
+              setBusy(true);
+              const r = await restartDaemon(ctx);
+              setBusy(false);
+              setMsg({ ok: r.ok, text: r.message });
+              setLines(tailDaemonLog(logFile));
+            }}
+            onCancel={onBack}
+          />
+        )}
+      </Box>
+      {msg ? <Note ok={msg.ok}>{msg.text}</Note> : null}
+      <Hint>→/Enter select · ←/Esc back</Hint>
     </Box>
   );
 }

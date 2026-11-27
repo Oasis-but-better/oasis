@@ -16,6 +16,8 @@ import { Workspaces } from "./Workspaces.tsx";
 const wait = (ms = 40) => new Promise((r) => setTimeout(r, ms));
 const ENTER = "\r";
 const DOWN = "\x1B[B";
+const RIGHT = "\x1B[C";
+const LEFT = "\x1B[D";
 const SECRET = "sk-topsecret-9f3a";
 
 const dirs: string[] = [];
@@ -102,6 +104,20 @@ describe("Pick", () => {
     await wait();
     expect(picked).toBe("gamma");
   });
+
+  it("navigates forward with Right arrow and back with Left arrow", async () => {
+    let picked: string | undefined;
+    let backed = false;
+    const { stdin } = render(
+      wrap(services(), <Pick items={["one", "two"]} render={(s) => <Text>{s}</Text>} onSelect={(s) => (picked = s)} onCancel={() => (backed = true)} />),
+    );
+    stdin.write(RIGHT);
+    await wait();
+    expect(picked).toBe("one");
+    stdin.write(LEFT);
+    await wait();
+    expect(backed).toBe(true);
+  });
 });
 
 describe("Settings TUI", () => {
@@ -152,5 +168,14 @@ describe("Workspaces TUI", () => {
     await wait();
     expect(lastFrame()).toContain("Atlas");
     expect(lastFrame()).not.toContain("Pebble");
+  });
+
+  it("renders Daemon & logs page in Settings", async () => {
+    const { client } = fakeClient();
+    const { lastFrame } = render(wrap(services(), <Settings client={client} initialPage="daemon" onBack={() => {}} />));
+    await wait();
+    const frame = lastFrame()!;
+    expect(frame).toContain("Daemon & logs");
+    expect(frame).toContain("Restart daemon");
   });
 });

@@ -90,7 +90,7 @@ function Connected(p: { route: Route; setRoute: (r: Route) => void; home: () => 
               onSelect={(i) => (i.to === "quit" ? svc.exit() : p.setRoute(i.to))}
             />
           </Box>
-          <Hint>Up/Down, Enter · q quit</Hint>
+          <Hint>↑/↓ move · →/Enter open · q quit</Hint>
         </Box>
       );
     }

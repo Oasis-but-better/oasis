@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import type {
   AckFrame, ClientFrame, CommandArgs, CommandName, KeepAwakeState, Machine, PlanLimit,
-  ReadinessCheck, ServerFrame, Settings, ToolStatus, WorkerCliStatus, Workspace,
+  ReadinessCheck, RepoOverview, ServerFrame, Settings, ToolStatus, WorkerCliStatus, Workspace, WorkspaceInspect,
 } from "../contract/index.ts";
 
 export interface Ack {
@@ -28,6 +28,8 @@ export interface ClientState {
   readiness: ReadinessCheck[];
   keepAwake?: KeepAwakeState;
   githubLogin?: string;
+  repoOverviews: Record<string, RepoOverview>;
+  workspaceInspects: Record<string, WorkspaceInspect>;
 }
 
 export function emptyState(): ClientState {
@@ -39,6 +41,8 @@ export function emptyState(): ClientState {
     workerClis: [],
     tools: [],
     readiness: [],
+    repoOverviews: {},
+    workspaceInspects: {},
   };
 }
 
@@ -76,6 +80,12 @@ export function applyFrame(s: ClientState, f: ServerFrame): boolean {
         case "readiness": s.readiness = (f.value as { checks: ReadinessCheck[] } | null)?.checks ?? []; break;
         case "keep_awake": s.keepAwake = (f.value as KeepAwakeState | null) ?? undefined; break;
         case "github_login": s.githubLogin = typeof f.value === "string" ? f.value : undefined; break;
+        case "repo_overview":
+          if (f.value && typeof f.value === "object") s.repoOverviews = { ...s.repoOverviews, [f.id]: f.value as RepoOverview };
+          break;
+        case "workspace_inspect":
+          if (f.value && typeof f.value === "object") s.workspaceInspects = { ...s.workspaceInspects, [f.id]: f.value as WorkspaceInspect };
+          break;
         default: return false;
       }
       break;
