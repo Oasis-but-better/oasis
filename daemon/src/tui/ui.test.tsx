@@ -5,6 +5,7 @@ import { Text } from "ink";
 import { render } from "ink-testing-library";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CliContext } from "../cli/context.ts";
+import { coreActions, optionalCliActions } from "../cli/installers.ts";
 import { resolvePaths } from "../cli/paths.ts";
 import { fixedClock } from "../core/clock.ts";
 import { emptyState, type DaemonClient } from "./client.ts";
@@ -177,5 +178,21 @@ describe("Workspaces TUI", () => {
     const frame = lastFrame()!;
     expect(frame).toContain("Daemon & logs");
     expect(frame).toContain("Restart daemon");
+  });
+});
+
+describe("Setup installers", () => {
+  it("builds core install/login actions and optional skippable CLI + skills actions", () => {
+    const core = coreActions([
+      { id: "gh", label: "gh", status: "missing", detail: "not installed", required: false },
+      { id: "tailscale", label: "Tailscale", status: "warn", detail: "not signed in", required: false },
+    ]);
+    expect(core.map((a) => a.id)).toEqual(["install-gh", "open-tailscale"]);
+
+    const opt = optionalCliActions([
+      { id: "claude", label: "Claude Code", status: "warn", detail: "installed, not logged in", required: false },
+      { id: "codex", label: "Codex", status: "missing", detail: "not installed", required: false },
+    ], "/tmp/user", "/tmp/nonexistent-skills");
+    expect(opt.map((a) => a.id)).toEqual(["login-claude", "install-codex", "install-skills"]);
   });
 });

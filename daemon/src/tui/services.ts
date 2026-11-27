@@ -1,5 +1,6 @@
-// What the terminal screens need from outside: CliContext, daemon connection, and exit.
+// What the terminal screens need from outside: CliContext, daemon connection, interactive shell runner, and exit.
 
+import { spawnSync } from "node:child_process";
 import { createContext, useContext, useEffect, useState } from "react";
 import type { CliContext } from "../cli/context.ts";
 import { daemonRunning, startDaemon } from "../cli/daemonctl.ts";
@@ -9,6 +10,7 @@ import { connectLocal } from "./localPair.ts";
 export interface Services {
   ctx: CliContext;
   connect(): Promise<DaemonClient>;
+  runInteractive?(cmd: string, args: string[]): Promise<{ ok: boolean; message: string }>;
   exit(): void;
 }
 
@@ -31,6 +33,20 @@ export function realServices(ctx: CliContext, exit: () => void): Services {
         if (!r.ok) throw new Error(`the daemon did not start: ${r.message}`);
       }
       return (client = await connectLocal(ctx));
+    },
+    async runInteractive(cmd, args) {
+      const wasRaw = process.stdin.isTTY && (process.stdin as { isRaw?: boolean }).isRaw;
+      if (wasRaw) process.stdin.setRawMode(false);
+      process.stdin.pause();
+      process.stdout.write("\n");
+      const res = spawnSync(cmd, args, { stdio: "inherit", env: ctx.env });
+      process.stdout.write("\n");
+      process.stdin.resume();
+      if (wasRaw) process.stdin.setRawMode(true);
+      if (res.error) return { ok: false, message: res.error.message };
+      return res.status === 0
+        ? { ok: true, message: `${cmd} finished` }
+        : { ok: false, message: `${cmd} exited ${res.status ?? 1}` };
     },
     exit,
   };
