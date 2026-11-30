@@ -16,10 +16,11 @@ The messages between the app and a daemon. One WebSocket per Mac, at `ws://<Magi
 
 | Frame | Holds |
 |---|---|
-| `snapshot` | `machine` (`id`, `name`, `host?`, `model?`, `version`, `started_at?`, `tailnet?`, `workspace_root?`), `workspaces`, `plan_limits`, `settings`, `worker_clis?` (per provider: `installed`, `signed_in`, `version?`, `account?`, `plan?`, `email?`, `hint?`, `models?`, `current_model?`, `config_dir?`, `app?: { name, version? }`; `installed` means the CLI runs, `app` means the vendor's desktop app is on the Mac, so an app with no CLI is `installed: false` with `app` set), `tools?`, `readiness?`, `keep_awake?`, `machine_status?`, `github_login?`, `peers: [{ name, host, dns }]` |
-| `state` | `{ entity, id, value }` upsert or `value: null` delete for `workspace`, `plan_limit`, `worker_cli`, `tool`, `setting` (id `"global"`), `readiness` (id `"global"`), `keep_awake` (id `"global"`), `machine_status` (id `"global"`, every minute: power source, battery, CPU load, memory, disk, uptime), `github_login` (id `"global"`), `repo_check` (id `<workspace>\|<repo>`), plus read replies (`repo_overview`, `repo_prs`, `gh_pr`, `github_repos`, `fs_dir`, `host_dir`, `fs_file`, `repo_graph`, `repo_commit`, `workspace_inspect`) |
+| `snapshot` | `machine` (`id`, `name`, `host?`, `model?`, `version`, `started_at?`, `tailnet?`, `workspace_root?`), `workspaces`, `plan_limits`, `settings`, `worker_clis?` (per provider: `installed`, `signed_in`, `version?`, `account?`, `plan?`, `email?`, `hint?`, `models?`, `current_model?`, `config_dir?`, `app?: { name, version? }`; `installed` means the CLI runs, `app` means the vendor's desktop app is on the Mac, so an app with no CLI is `installed: false` with `app` set), `tools?`, `readiness?`, `keep_awake?`, `machine_status?`, `github_login?`, `terminal?` (`TerminalStatus`), `peers: [{ name, host, dns }]` |
+| `state` | `{ entity, id, value }` upsert or `value: null` delete for `workspace`, `plan_limit`, `worker_cli`, `tool`, `setting` (id `"global"`), `readiness` (id `"global"`), `keep_awake` (id `"global"`), `machine_status` (id `"global"`, every minute: power source, battery, CPU load, memory, disk, uptime), `github_login` (id `"global"`), `terminal` (id `"global"`, per connection), `repo_check` (id `<workspace>\|<repo>`), plus read replies (`repo_overview`, `repo_prs`, `gh_pr`, `github_repos`, `fs_dir`, `host_dir`, `fs_file`, `repo_graph`, `repo_commit`, `workspace_inspect`) |
 | `ack` | `{ id, ok, error?, result? }` acknowledging a command. Command-specific results include `workspace.create` -> `{ workspace }` and `workspace.delete` -> `{ deleted, blocked? }` |
 | `paired` | `{ token, machine: { id, model, version } }` in reply to `pair` |
+| `terminal.*` | See [Terminal](#terminal) |
 | `error` | `{ code, message? }` |
 
 A `plan_limit` is `{ provider, group?, plan?, account?, windows: [{ window, used, resets_at }], read_at }`, keyed `<provider>:<group>`. `account` is the signed-in email from `worker_clis` and is set only for Claude Code and Codex, only when known. Antigravity never has one. A reading labelled with a previous account is deleted when the CLI's account changes. `read_at` is when the numbers were read; for Codex it is the session-log record's own `timestamp`, so old data shows as old.
@@ -67,3 +68,44 @@ Every command is `{"type":"command","id":"<uuid>","cmd":"…","args":{…}}`. Re
 - **QR Deep Link:** `oasis setup` and `oasis pair` render a scannable QR code and URL `oasis://connect?host=<MagicDNS>` so the app's own scanner or the iPhone Camera opens Oasis and connects directly over the tailnet even when off local Wi-Fi.
 - **Multi-Mac Discovery:** `snapshot.peers` lists other online macOS nodes on the same tailnet responding on port 7878; the app connects to them automatically.
 - **Terminal pairing:** The TUI pairs itself over loopback with a single-use code it writes to the store (`{"type":"pair","code":"…","device":"…"}`). No code is shown to the user; the app does not use this frame.
+
+## Terminal
+
+A shell on the Mac for an approved iPhone. Off by default. It runs any command as the Mac's user, so the rules below are strict.
+
+| Frame from the app | Holds |
+|---|---|
+| `terminal.open` | `{ id, workspace, cols, rows }`. Starts the user's login shell in the workspace's stored folder (never a path from the app) |
+| `terminal.attach` | `{ id, terminal, cols, rows }`. Takes over a session this node opened before |
+| `terminal.input` | `{ terminal, data }`, base64, at most 64 KB decoded |
+| `terminal.resize` | `{ terminal, cols, rows }`, 2 to 500 columns, 1 to 300 rows |
+| `terminal.detach` | `{ terminal }`. Stops output to this connection; the shell keeps running |
+| `terminal.close` | `{ terminal }`. Ends the shell |
+
+| Frame from the daemon | Holds |
+|---|---|
+| `terminal.opened` | `{ id, terminal, workspace, reattached, replay? }`. `replay` is the recent output (base64, at most 256 KB), sent on attach |
+| `terminal.denied` | `{ id, reason, message }`. `reason`: `off`, `pending`, `revoked`, `not_tailnet`, `unknown_workspace`, `limit`, `not_found`, `unavailable` |
+| `terminal.output` | `{ terminal, seq, data }`, base64 bytes in order; `seq` counts up from 1 within one attachment |
+| `terminal.exit` | `{ terminal, reason, code? }`. `reason`: `exited`, `closed`, `revoked`, `off`, `detached`, `shutdown` |
+
+`TerminalStatus` is `{ enabled, access, sessions: [{ terminal, workspace, started_at }] }`. `access` is `unavailable`, `none`, `pending`, `approved` or `revoked` for this connection's node, and `sessions` lists only that node's sessions. It is read only.
+
+**Who may open one**
+
+- **Switch:** Only the Mac turns the terminal on, with `oasis terminal on` or the TUI (Settings, iPhone terminal). Both write the local store. No frame or command can turn it on, `settings.update` included.
+- **Approval:** A device is its Tailscale `StableID` from `tailscale whois`, not its name. The first `terminal.open` from an unknown node records a request. Only the Mac approves it, with `oasis terminal approve <device>` or the TUI. The default is to deny.
+- **Not over loopback or with a token:** Such a connection has no verified node. It always gets `not_tailnet`.
+- **Taking it away:** `oasis terminal off` and `oasis terminal revoke <device>` end live sessions within about a second. Every input frame is checked too.
+- **Session IDs:** 32 random bytes, bound to the node that opened them. Another node gets `not_found`.
+- **Face ID:** The app asks for Face ID or the device passcode before each open and attach. This gate is on the phone only. The daemon cannot check it, so a modified app on an approved phone could skip it.
+
+**Limits**
+
+- 4 sessions per Mac.
+- 256 KB of output per session in memory, for replay. Nothing goes to disk.
+- A slow connection pauses the shell's output (256 KB queued, resumes at 64 KB).
+- A detached session ends after 30 minutes. A connection that misses a 30-second ping is detached. All sessions end when the daemon stops.
+- The daemon log records start, attach, end, deny, request, on, off, approve and revoke with node, workspace and time. It never records input or output.
+
+**Known limit:** `repo.run_check` runs a command the app can set with `workspace.update`. Any device on the owner's Tailscale account, and any paired token, can thus run a command without this switch. The terminal rules do not close that older path.

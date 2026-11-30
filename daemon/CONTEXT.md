@@ -12,6 +12,7 @@ Workspace manager daemon and Ink TUI. Run `../scripts/verify.sh --full` from the
 | `src/workspace/` | `WorkspaceManager` (`manager.ts`), handlers (`workspace.*`, `repo.add/remove/attach_github`), `FileReader` (`fs.browse`, `fs.list`, `fs.read`) |
 | `src/github/` | `GitHub` (`gh.ts`), `git.ts`, `RepoReader` (`repo.overview`, `repo.prs`, `pr.view`, `repo.graph`, `repo.commit`, `github.repos`), `createPrHandlers` |
 | `src/server/` | `createServer` WebSocket server, `tailnet.ts` (`whois`, `peers`), `bonjour.ts`, `snapshot.ts`, `pairing.ts` |
-| `src/cli/` | `oasis` CLI subcommands (`main.ts`, `daemonctl.ts`, `onboarding.ts`, `pair.ts`, `qr.ts`, `tailnetStep.ts`, `launchd.ts`, `update.ts`, `logs.ts`) |
+| `src/terminal/` | `TerminalManager` (phone shells: access checks, scrollback, backpressure, limits), `pty.ts` (lazy `node-pty`) |
+| `src/cli/` | `oasis` CLI subcommands (`main.ts`, `daemonctl.ts`, `onboarding.ts`, `pair.ts`, `qr.ts`, `tailnetStep.ts`, `launchd.ts`, `update.ts`, `logs.ts`, `terminal.ts`) |
 | `src/tui/` | Ink terminal UI (`App.tsx`, `Setup.tsx`, `Workspaces.tsx`, `Settings.tsx`, `client.ts`, `services.ts`) |
 | `src/skills/` | Checks `agent-kit` skill install (`~/.agents/skills`) |

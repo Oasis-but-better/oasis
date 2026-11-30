@@ -14,6 +14,7 @@ enum Route: Hashable {
     case repoPRs(workspace: String, repo: String)
     case ghPR(workspace: String, repo: String, number: Int)
     case files(workspace: String, path: String)
+    case terminal(workspace: String)
     case file(workspace: String, path: String)
     case commitGraph(workspace: String, repo: String)
     case commit(workspace: String, repo: String, sha: String)
@@ -248,6 +249,7 @@ final class AppStore {
     let repoHub = RepoHub()
     let fileHub = FileHub()
     let graphHub = GraphHub()
+    let terminalHub = TerminalHub()
 
     /// Link and last sync per machine ID.
     var liveLinks: [String: LinkState] = [:]

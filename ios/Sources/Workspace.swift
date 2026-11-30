@@ -65,6 +65,11 @@ struct WorkspaceView: View {
                         Row(icon: "page", title: "Browse files", detail: "Inspect files on \(store.machineName(for: ws.id))") { Chevron() }
                     }
                     .buttonStyle(.plain)
+                    Hairline()
+                    Button { push(.terminal(workspace: ws.id)) } label: {
+                        Row(icon: "terminal", title: "Terminal", detail: "Open a shell on \(store.machineName(for: ws.id))") { Chevron() }
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 SectionLabel(text: "GitHub")
@@ -109,6 +114,7 @@ struct WorkspaceView: View {
     private func menuItems(_ ws: Workspace) -> [MenuItem] {
         var items: [MenuItem] = [
             MenuItem(title: "Browse files", icon: "folder") { push(.files(workspace: ws.id, path: "")) },
+            MenuItem(title: "Terminal", icon: "terminal") { push(.terminal(workspace: ws.id)) },
             MenuItem(title: "Workspace settings", icon: "settings") { push(.workspaceSettings(ws.id)) },
         ]
         if !ws.hasGithubRepo {

@@ -15,6 +15,7 @@ Available CLI commands (`daemon/src/cli/main.ts`):
 - `oasis start | stop | restart | status` — daemon lifecycle
 - `oasis autostart on | off` — per-user LaunchAgent management
 - `oasis pair` (`--list`, `--revoke <device>`) — Tailscale QR link, paired devices
+- `oasis terminal on | off | list | approve <device> | revoke <device>` — iPhone terminal on this Mac, off by default ([rules](../docs/protocol.md#terminal)); `on` and `approve` need an interactive terminal
 - `oasis logs` (`--lines N`, `--follow`) — daemon logs
 - `oasis update` — two-slot self-update from git/GitHub
 
@@ -31,6 +32,10 @@ At startup and on `refresh`, the daemon verifies:
 - Agent apps and CLIs: the Claude app, the ChatGPT app (Codex) and the Antigravity app, found in `/Applications` or `~/Applications` (name and version from `Info.plist`, never launched). Sign-in status and quota windows come from each CLI: the one on PATH, else the one the app ships (Claude's under `~/Library/Application Support/Claude/claude-code/`, Codex's inside ChatGPT.app). Antigravity ships none, so it still needs `agy`
 - `@agents` skills (`~/.agents/skills/design-system/SKILL.md`, override `OASIS_SKILLS_DIR`)
 - Mac power & launchd checks: `sleep 0`, `autorestart 1`, `caffeinate` keep-awake assertion, Tailscale daemon state, LaunchAgent autostart
+
+## iPhone Terminal
+
+`src/terminal/` runs shells through `node-pty` (exact version, prebuilt binaries). It loads on the first open: without the native module only the terminal fails, with a line in the daemon log. The loader makes `spawn-helper` executable, because the npm package ships it without that bit.
 
 ## Verification
 

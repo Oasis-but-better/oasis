@@ -26,7 +26,8 @@ Stored per machine ID in Application Support (`DiskCache.swift`, 200 MB cap):
 - **Always cached:** Workspace list, `github_login`, `workspace_root`, settings, CLI statuses, tool checks, readiness checks, keep-awake state, and plan limits.
 - **Cached when opened:** `repo_overview` and `github_repos` snapshots.
 - **Queued while offline:** `workspace.update`, `workspace.archive`, `workspace.restore`, `settings.update`, `pr.merge`, `pr.close`, `device.revoke`.
-- **Requires live Mac:** `workspace.create`, `workspace.delete`, `repo.add`, `repo.remove`, `repo.attach_github`, `fs.browse`, `fs.list`, `fs.read`, `repo.graph`, `repo.commit`, `refresh`.
+- **Requires live Mac:** `workspace.create`, `workspace.delete`, `repo.add`, `repo.remove`, `repo.attach_github`, `fs.browse`, `fs.list`, `fs.read`, `repo.graph`, `repo.commit`, `refresh`, `terminal.*`.
+- **Never cached or queued:** Terminal access, session IDs, input and output. They stay in memory, and the app drops the output when the screen closes or the app goes to the background. After a drop the app attaches again, with Face ID, and the Mac replays the recent output.
 
 ## CLI Plan Limits
 
