@@ -13,6 +13,10 @@ export interface WorkspaceUpdate {
   checks?: Record<string, string | null>;
 }
 
+/** Providers whose desktop app Oasis can open on the Mac (Kimi has none). */
+export const DESKTOP_APP_PROVIDERS = ["claude-code", "codex", "antigravity"] as const satisfies readonly WorkerProvider[];
+export type DesktopAppProvider = (typeof DESKTOP_APP_PROVIDERS)[number];
+
 export const REFRESH_KINDS = ["limits", "worker_clis", "tools", "repos", "readiness", "machine"] as const;
 export type RefreshKind = (typeof REFRESH_KINDS)[number];
 
@@ -23,6 +27,7 @@ export type Command =
   | { cmd: "workspace.restore"; args: { workspace: string } }
   | { cmd: "workspace.delete"; args: { workspace: string; force?: boolean } }
   | { cmd: "workspace.inspect"; args: { workspace: string } }
+  | { cmd: "workspace.open_app"; args: { workspace: string; provider: DesktopAppProvider } }
   | { cmd: "repo.add"; args: { workspace: string; repo: string; create?: boolean; private?: boolean } }
   | { cmd: "repo.attach_github"; args: { workspace: string; path?: string; repo: string; private?: boolean; create?: boolean } }
   | { cmd: "repo.remove"; args: { workspace: string; repo: string } }
@@ -63,7 +68,7 @@ export type CommandName = Command["cmd"];
 export type CommandArgs<C extends CommandName> = Extract<Command, { cmd: C }>["args"];
 
 export const COMMAND_NAMES = [
-  "workspace.create", "workspace.update", "workspace.archive", "workspace.restore", "workspace.delete", "workspace.inspect",
+  "workspace.create", "workspace.update", "workspace.archive", "workspace.restore", "workspace.delete", "workspace.inspect", "workspace.open_app",
   "repo.add", "repo.attach_github", "repo.remove",
   "repo.fetch", "repo.pull", "repo.checkout", "repo.run_check",
   "settings.update",

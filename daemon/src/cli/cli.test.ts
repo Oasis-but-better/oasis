@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fixedClock } from "../core/clock.ts";
 import { Store } from "../store/index.ts";
 import { agyUsageOk, blockingFailures, checkNode, runChecks } from "./checks.ts";
+import { optionalCliActions } from "./installers.ts";
 import type { CliContext, Io } from "./context.ts";
 import { autostartOff, autostartOn, plistContent } from "./launchd.ts";
 import { machineHost } from "./daemonctl.ts";
@@ -136,6 +137,22 @@ describe("onboarding checks", () => {
     expect(by.docker?.status).toBe("missing");
     expect(by.docker?.required).toBe(false);
     expect(by.agy?.status).toBe("warn");
+  });
+
+  it("treats an installed app with no CLI as installed, desktop app first in the hints", async () => {
+    const fs = { exists: (p: string) => p.startsWith("/Applications/Antigravity.app") || p.startsWith("/Applications/ChatGPT.app/Contents/Resources/codex"), list: () => [] };
+    const runner = fakeRunner((cmd, args) => {
+      if (cmd === "claude" || cmd === "agy" || cmd === "codex") return absent;
+      if (cmd === "/Applications/ChatGPT.app/Contents/Resources/codex") return args[0] === "--version" ? ok("codex-cli 0.150.0\n") : ok("Logged in using ChatGPT\n");
+      return undefined;
+    });
+    const by = Object.fromEntries((await runChecks(runner, "v25.0.0", { fs, home: "/Users/me" })).map((r) => [r.id, r]));
+    expect(by.claude).toMatchObject({ status: "missing", hint: expect.stringMatching(/^Install the Claude app/) });
+    expect(by.agy).toMatchObject({ status: "warn", appOnly: true, detail: "Antigravity app installed, no agy CLI", hint: expect.stringContaining("needs agy") });
+    expect(by.codex).toMatchObject({ status: "ok" });
+    expect(runner.calls.some((c) => c.cmd === "/Applications/ChatGPT.app/Contents/Resources/codex" && c.args[0] === "login")).toBe(true);
+    // No login action for an app whose CLI is missing: there is nothing to run.
+    expect(optionalCliActions([by.agy!, by.claude!], "/Users/me").map((a) => a.id)).toEqual(["install-claude", expect.stringMatching(/skills/)]);
   });
 
   it("reads Antigravity sign-in from /usage", async () => {

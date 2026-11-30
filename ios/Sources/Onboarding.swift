@@ -206,7 +206,10 @@ struct OnboardingView: View {
 
     private func cliDetail(_ p: Provider) -> String {
         guard synced else { return "Waiting for the Mac…" }
-        guard let w = store.workerClis[p], w.installed else { return "Not installed" }
+        guard let w = store.workerClis[p], w.installed else {
+            guard let w = store.workerClis[p], let app = w.appName else { return "Not installed" }
+            return w.hint ?? "\(app) app installed, no CLI"
+        }
         if !w.signedIn { return w.hint ?? "Not signed in" }
         return [w.email ?? w.account, w.plan ?? w.version].compactMap { $0 }.joined(separator: " · ")
     }

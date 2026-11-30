@@ -224,14 +224,14 @@ struct MacSettings: View {
         MacStatusSection()
         ReadinessSection()
 
-        SectionLabel(text: "Agent CLIs")
+        SectionLabel(text: "Agent apps and CLIs")
         Card {
             ForEach(Array(store.listedProviders(for: mid).enumerated()), id: \.element) { i, p in
                 if i > 0 { Hairline() }
                 agentRow(p, on: mid)
             }
         }
-        Text("Oasis verifies your CLIs and reads their plan limits from this Mac.")
+        Text("Oasis finds the agent apps on this Mac, then verifies their CLIs and reads their plan limits.")
             .font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4).padding(.top, -14)
 
         SectionLabel(text: "Tools")
@@ -263,6 +263,10 @@ struct MacSettings: View {
         } else if let w, w.installed {
             Row(icon: p.icon, title: p.title, detail: w.hint ?? "Sign in on the Mac") {
                 Tag(text: "Signed out", color: T.danger)
+            }
+        } else if let w, let app = w.appName {
+            Row(icon: p.icon, title: p.title, detail: [w.hint ?? "\(app) app installed", w.appVersion].compactMap { $0 }.joined(separator: " · ")) {
+                Tag(text: "App only", color: T.warning)
             }
         } else if let w {
             Row(icon: p.icon, title: p.title, detail: w.hint ?? "Install it on the Mac") {

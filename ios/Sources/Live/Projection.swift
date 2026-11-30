@@ -66,7 +66,9 @@ enum Mapper {
             models: models,
             currentModel: j["current_model"]?.string,
             email: j["email"]?.string,
-            configDir: j["config_dir"]?.string
+            configDir: j["config_dir"]?.string,
+            appName: j["app"]?["name"]?.string,
+            appVersion: j["app"]?["version"]?.string
         )
         return (p, cli)
     }

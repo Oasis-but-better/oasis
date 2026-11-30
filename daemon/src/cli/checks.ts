@@ -1,5 +1,7 @@
 // Onboarding checks: what this Mac has. Pure logic over a Runner, so tests use a fake.
 
+import type { WorkerProvider } from "../contract/index.ts";
+import { findDesktopApp, resolveCli, type AppFs } from "../daemon/desktopApps.ts";
 import type { Runner } from "./runner.ts";
 
 export type CheckStatus = "ok" | "missing" | "warn" | "unknown";
@@ -12,6 +14,8 @@ export interface CheckResult {
   hint?: string;
   /** A failed required check stops setup. */
   required: boolean;
+  /** The vendor's desktop app is installed but its CLI is not: there is nothing to sign in to from here. */
+  appOnly?: boolean;
 }
 
 export const MIN_NODE_MAJOR = 25;
@@ -65,6 +69,7 @@ export async function checkTailscale(runner: Runner): Promise<CheckResult> {
 
 interface WorkerCli {
   id: string;
+  provider: WorkerProvider;
   label: string;
   version: string[];
   /** Command that exits 0 only when logged in. Null when the CLI has no known login check. */
@@ -72,21 +77,35 @@ interface WorkerCli {
   /** When set, login also needs this to accept stdout (for CLIs that exit 0 when signed out). */
   loginOk?: (stdout: string) => boolean;
   loginHint: string;
+  /** What to install when neither the desktop app nor the CLI is there: the app first, then the CLI. */
   installHint: string;
+  /** What to say when the desktop app is installed but no CLI was found. */
+  appOnlyHint: string;
 }
 
 export const WORKER_CLIS: readonly WorkerCli[] = [
-  { id: "claude", label: "Claude Code", version: ["--version"], login: ["auth", "status"], loginHint: "Run: claude auth login", installHint: "Run: npm i -g @anthropic-ai/claude-code" },
+  {
+    id: "claude", provider: "claude-code", label: "Claude Code", version: ["--version"], login: ["auth", "status"], loginHint: "Run: claude auth login",
+    installHint: "Install the Claude app from claude.ai/download, or the CLI: npm i -g @anthropic-ai/claude-code",
+    appOnlyHint: "Claude app found, no claude CLI. Install it: npm i -g @anthropic-ai/claude-code",
+  },
   {
     id: "agy",
+    provider: "antigravity",
     label: "Antigravity",
     version: ["--version"],
     // `/usage` is a local command: no model call. It reports quota only when signed in.
     login: ["-p", "/usage", "--output-format", "json"],
     loginOk: agyUsageOk,
-    loginHint: "Run: agy, and sign in", installHint: "Install Antigravity from antigravity.google",
+    loginHint: "Run: agy, and sign in",
+    installHint: "Install the Antigravity app from antigravity.google. Oasis also needs the agy CLI",
+    appOnlyHint: "Antigravity app found, no agy CLI. Oasis needs agy for sign-in and usage",
   },
-  { id: "codex", label: "Codex", version: ["--version"], login: ["login", "status"], loginHint: "Run: codex login", installHint: "Run: npm i -g @openai/codex" },
+  {
+    id: "codex", provider: "codex", label: "Codex", version: ["--version"], login: ["login", "status"], loginHint: "Run: codex login",
+    installHint: "Install the ChatGPT app (it includes Codex), or the CLI: npm i -g @openai/codex",
+    appOnlyHint: "ChatGPT app found, no codex CLI. Install it: npm i -g @openai/codex",
+  },
 ];
 
 export function agyUsageOk(stdout: string): boolean {
@@ -98,14 +117,20 @@ export function agyUsageOk(stdout: string): boolean {
   }
 }
 
-export async function checkWorkerCli(runner: Runner, cli: WorkerCli): Promise<CheckResult> {
+/** The CLI on PATH, else the one in the vendor's desktop app. `apps`: where to look for apps (the real disk by default). */
+export async function checkWorkerCli(runner: Runner, cli: WorkerCli, apps: { fs?: AppFs; home?: string } = {}): Promise<CheckResult> {
   const base = { id: cli.id, label: cli.label, required: false } as const;
-  const v = await present(runner, cli.id, cli.version);
-  if (!v.installed) return { ...base, status: "missing", detail: "not installed", hint: cli.installHint };
-  if (cli.login === null) {
-    return { ...base, status: "unknown", detail: `${v.stdout.trim().split("\n")[0] ?? ""} (login not checkable)`.trim(), hint: cli.loginHint };
+  const found = await resolveCli(runner, cli.provider, cli.id, apps.fs, apps.home);
+  if (found.version.notFound) {
+    const app = findDesktopApp(cli.provider, apps.fs, apps.home);
+    return app
+      ? { ...base, status: "warn", detail: `${app.name} app installed, no ${cli.id} CLI`, hint: cli.appOnlyHint, appOnly: true }
+      : { ...base, status: "missing", detail: "not installed", hint: cli.installHint };
   }
-  const l = await runner.run(cli.id, cli.login, { timeoutMs: 20_000 });
+  if (cli.login === null) {
+    return { ...base, status: "unknown", detail: `${found.version.stdout.trim().split("\n")[0] ?? ""} (login not checkable)`.trim(), hint: cli.loginHint };
+  }
+  const l = await runner.run(found.bin, cli.login, { timeoutMs: 20_000 });
   return l.code === 0 && (cli.loginOk?.(l.stdout) ?? true)
     ? { ...base, status: "ok", detail: "installed, logged in" }
     : { ...base, status: "warn", detail: "installed, not logged in", hint: cli.loginHint };
@@ -128,14 +153,14 @@ export async function checkXcode(runner: Runner): Promise<CheckResult> {
   return { id: "xcode", label: "Xcode", required: false, status: "ok", detail: ver ? `Xcode ${ver}` : "installed" };
 }
 
-export async function runChecks(runner: Runner, nodeVersion?: string): Promise<CheckResult[]> {
+export async function runChecks(runner: Runner, nodeVersion?: string, apps?: { fs?: AppFs; home?: string }): Promise<CheckResult[]> {
   return [
     checkNode(nodeVersion),
     await checkGit(runner),
     await checkGh(runner),
     await checkXcode(runner),
     await checkTailscale(runner),
-    ...(await Promise.all(WORKER_CLIS.map((c) => checkWorkerCli(runner, c)))),
+    ...(await Promise.all(WORKER_CLIS.map((c) => checkWorkerCli(runner, c, apps)))),
     await checkDocker(runner),
   ];
 }

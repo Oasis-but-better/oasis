@@ -28,7 +28,7 @@ Available CLI commands (`daemon/src/cli/main.ts`):
 At startup and on `refresh`, the daemon verifies:
 
 - `git`, `gh` (and signed-in `github_login`), `xcodebuild` (plus simulator count), `tailscale`
-- AI CLIs: `claude-code`, `antigravity`, and `codex` sign-in status + quota windows
+- Agent apps and CLIs: the Claude app, the ChatGPT app (Codex) and the Antigravity app, found in `/Applications` or `~/Applications` (name and version from `Info.plist`, never launched). Sign-in status and quota windows come from each CLI: the one on PATH, else the one the app ships (Claude's under `~/Library/Application Support/Claude/claude-code/`, Codex's inside ChatGPT.app). Antigravity ships none, so it still needs `agy`
 - `@agents` skills (`~/.agents/skills/design-system/SKILL.md`, override `OASIS_SKILLS_DIR`)
 - Mac power & launchd checks: `sleep 0`, `autorestart 1`, `caffeinate` keep-awake assertion, Tailscale daemon state, LaunchAgent autostart
 

@@ -35,6 +35,9 @@ struct WorkspaceView: View {
                         CircleButton(icon: "folder", label: "Files") {
                             push(.files(workspace: ws.id, path: ""))
                         }
+                        if !openableApps(ws).isEmpty {
+                            CircleMenu(icon: "mac-os-window", label: "Open on Mac", items: openOnMacItems(ws))
+                        }
                         CircleMenu(icon: "more-horiz", label: "Workspace actions", items: menuItems(ws))
                     }
                 }
@@ -75,6 +78,29 @@ struct WorkspaceView: View {
                     .buttonStyle(.plain)
                     .needsMac("Attaching a GitHub repo")
                     .environment(\.machine, ws.machine)
+                }
+            }
+        }
+    }
+
+    /// The agent apps installed on this workspace's Mac, in the order the app lists providers.
+    private func openableApps(_ ws: Workspace) -> [Provider] {
+        let clis = store.workerClis(for: ws.machine)
+        return Provider.allCases.filter { clis[$0]?.appName != nil }
+    }
+
+    private func openOnMacItems(_ ws: Workspace) -> [MenuItem] {
+        openableApps(ws).map { p in
+            MenuItem(title: p.shortName, icon: p.icon) {
+                guard store.reachable("Open \(p.shortName)", on: ws.machine) else { return }
+                Task {
+                    do {
+                        let withFolder = try await store.openApp(ws.id, p)
+                        let mac = store.machineName(for: ws.id)
+                        store.flash(withFolder ? "Opened \(p.shortName) on \(mac)" : "Opened \(p.shortName) on \(mac). It cannot open a folder: pick \(ws.name) there")
+                    } catch {
+                        store.flash(error.localizedDescription, error: true)
+                    }
                 }
             }
         }

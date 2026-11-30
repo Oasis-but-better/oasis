@@ -182,8 +182,15 @@ export interface WorkerModel {
   name: string;
 }
 
+/** The vendor's desktop app on the Mac, read from its Info.plist. */
+export interface DesktopAppInfo {
+  name: string;
+  version?: string;
+}
+
 export interface WorkerCliStatus {
   provider: WorkerProvider;
+  /** The CLI runs (on PATH, or the one bundled in the desktop app). */
   installed: boolean;
   version?: string;
   signed_in: boolean;
@@ -194,6 +201,8 @@ export interface WorkerCliStatus {
   models?: WorkerModel[];
   current_model?: string;
   config_dir?: string;
+  /** Set when the vendor's desktop app is installed, whether or not the CLI is. */
+  app?: DesktopAppInfo;
   checked_at: string;
 }
 
