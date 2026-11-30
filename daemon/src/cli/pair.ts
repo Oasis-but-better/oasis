@@ -1,6 +1,6 @@
-// `oasis pair`: generate a pairing code + print the Tailscale deep-link and scannable QR code.
+// `oasis pair`: print the Tailscale deep link and its scannable QR code.
 
-import { createPairCode, listDevices, revokeDevice } from "../server/pairing.ts";
+import { listDevices, revokeDevice } from "../server/pairing.ts";
 import { Store } from "../store/index.ts";
 import type { CliContext } from "./context.ts";
 import { daemonRunning } from "./daemonctl.ts";
@@ -15,21 +15,19 @@ function withStore<T>(ctx: CliContext, fn: (s: Store) => T): T {
   }
 }
 
-export async function pairCode(ctx: CliContext): Promise<{ code: string; expiresAt: string; connectUrl?: string }> {
-  const out = withStore(ctx, (s) => createPairCode(s, { clock: ctx.clock }));
-  ctx.io.say(`Pairing code: ${out.code}`);
-  ctx.io.say("Valid 5 minutes, one use (for loopback / same-Wi-Fi pairing).");
+export async function pairLink(ctx: CliContext): Promise<{ connectUrl?: string }> {
   const tail = await tailnetStep(ctx.runner);
   if (tail.ok && tail.connectUrl) {
-    ctx.io.say("");
     ctx.io.say(`Tailscale link: ${tail.connectUrl}`);
     if (tail.qr) {
       ctx.io.say("");
       for (const l of tail.qr) ctx.io.say(`  ${l}`);
     }
+  } else {
+    for (const l of tail.lines) ctx.io.say(l);
   }
   if (!daemonRunning(ctx)) ctx.io.say("The daemon is not running. Run: oasis start");
-  return { ...out, ...(tail.connectUrl ? { connectUrl: tail.connectUrl } : {}) };
+  return tail.connectUrl ? { connectUrl: tail.connectUrl } : {};
 }
 
 export function pairList(ctx: CliContext): void {

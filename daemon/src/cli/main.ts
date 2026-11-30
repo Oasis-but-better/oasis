@@ -12,7 +12,7 @@ import { daemonRunning, restartDaemon, runDaemon, startDaemon, statusLines, stop
 import { autostartOff, autostartOn } from "./launchd.ts";
 import { runLogs } from "./logs.ts";
 import { isSetUp, runOnboarding } from "./onboarding.ts";
-import { pairCode, pairList, pairRevoke } from "./pair.ts";
+import { pairLink, pairList, pairRevoke } from "./pair.ts";
 import { resolvePaths } from "./paths.ts";
 import { realRunner } from "./runner.ts";
 import { updateDaemon } from "./update.ts";
@@ -25,7 +25,7 @@ export const HELP = `oasis: the Oasis Mac & workspace manager
   oasis start [--foreground] start the daemon (detached by default)
   oasis stop | restart | status
   oasis logs [--follow] [-n <lines>]   daemon log output
-  oasis pair [--list] [--revoke <id>]   pairing code, Tailscale QR link, paired devices
+  oasis pair [--list] [--revoke <id>]   Tailscale QR link, paired devices
   oasis update [--ref <git-ref>] [--no-fetch]   build the new version into the idle slot, swap, restart
   oasis autostart on|off     launchd agent: start at login, restart after a crash
 `;
@@ -107,7 +107,7 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
       if (args.flags.has("--list")) return (pairList(ctx), 0);
       const revoke = flagStr(args, "--revoke");
       if (args.flags.has("--revoke")) return revoke ? report(pairRevoke(ctx, revoke)) : (io.say("usage: oasis pair --revoke <id>"), 1);
-      await pairCode(ctx);
+      await pairLink(ctx);
       return 0;
     }
     case "update": {

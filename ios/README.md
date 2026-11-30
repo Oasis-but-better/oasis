@@ -24,7 +24,7 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 - **Fonts:** Plus Jakarta Sans, DM Mono, and Bitter (display serif for greetings and empty states).
 - **Palette:** Warm paper light mode (`#F9F5E8` canvas, `#1565C0` marine accent) and neutral-cool charcoal dark mode (`#161614` canvas, `#FFF09E` butter accent). Pastel red destructive actions (`#BC5246` / `#E89A8F`).
 - **Navigation:** Floating Liquid Glass header circles + slide-out sidebar (no tab bar). Supports Dynamic Type `.xSmall ... .accessibility2`.
-- **Deep Link:** Registers the `oasis://` URL scheme (`oasis://connect?host=<MagicDNS>`) so scanning the QR code printed by `oasis setup` or `oasis pair` launches Oasis and pairs directly over Tailscale.
+- **Deep Link:** Registers the `oasis://` URL scheme (`oasis://connect?host=<MagicDNS>`) so scanning (in the app's Connect screen, or with the Camera) the QR code printed by `oasis setup` or `oasis pair` launches Oasis and pairs directly over Tailscale.
 
 ## Files
 

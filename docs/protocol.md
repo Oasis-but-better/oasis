@@ -60,6 +60,6 @@ Every command is `{"type":"command","id":"<uuid>","cmd":"…","args":{…}}`. Re
 
 - **Listeners:** `127.0.0.1:7878` and the Mac's Tailscale IPv4 address (`port 7878`). Browsers (requests with `Origin`) are refused.
 - **Identity:** Connections on the Tailscale IP are checked via `tailscale whois --json`; only nodes belonging to the Mac's own Tailscale account (`Self.UserID`) are accepted without a pairing code.
-- **QR Deep Link:** `oasis setup` and `oasis pair` render a scannable QR code and URL `oasis://connect?host=<MagicDNS>` so iPhone Camera opens Oasis and connects directly over the tailnet even when off local Wi-Fi.
+- **QR Deep Link:** `oasis setup` and `oasis pair` render a scannable QR code and URL `oasis://connect?host=<MagicDNS>` so the app's own scanner or the iPhone Camera opens Oasis and connects directly over the tailnet even when off local Wi-Fi.
 - **Multi-Mac Discovery:** `snapshot.peers` lists other online macOS nodes on the same tailnet responding on port 7878; the app connects to them automatically.
-- **Fallback Pairing Code:** `oasis pair` still generates 6-digit single-use pairing codes (`5 min` TTL) handled via `{"type":"pair","code":"…","device":"…"}`.
+- **Terminal pairing:** The TUI pairs itself over loopback with a single-use code it writes to the store (`{"type":"pair","code":"…","device":"…"}`). No code is shown to the user; the app does not use this frame.

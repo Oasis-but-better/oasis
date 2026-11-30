@@ -193,7 +193,9 @@ final class DaemonConnection {
             }
             group.addTask {
                 // A cold tailnet path (MagicDNS plus the first WireGuard handshake, often via a relay) can take several seconds.
-                try await Task.sleep(for: .seconds(20))
+                try await Task.sleep(for: .seconds(12))
+                // The group waits for the socket task, which ignores task cancellation: without this the caller waits for URLSession's 60 s.
+                task.cancel(with: .goingAway, reason: nil)
                 throw ConnectError.unreachable(name)
             }
             guard let first = try await group.next() else { throw ConnectError.unreachable(name) }

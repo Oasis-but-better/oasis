@@ -14,7 +14,6 @@ import type { CommandArgs, KeepAwakeMode, MergeMethod, PlanLimit, ReadinessCheck
 import type { TokenRow } from "../store/index.ts";
 import { activeDevices, listDeviceRows } from "./admin.ts";
 import type { DaemonClient } from "./client.ts";
-import { mintCode } from "./localPair.ts";
 import { useServices } from "./services.ts";
 import { Hint, Note, Pick, TextField, Title } from "./ui.tsx";
 
@@ -329,7 +328,6 @@ function QrView({ tail, onBack }: { tail: TailnetStepResult; onBack: () => void 
 function Devices({ onBack }: { onBack: () => void }) {
   const { ctx } = useServices();
   const [rows, setRows] = useState<TokenRow[]>(() => listDeviceRows(ctx));
-  const [code, setCode] = useState<string>();
   const [showQr, setShowQr] = useState(false);
   const [tail, setTail] = useState<TailnetStepResult>();
   const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
@@ -339,8 +337,8 @@ function Devices({ onBack }: { onBack: () => void }) {
 
   if (showQr && tail) return <QrView tail={tail} onBack={() => setShowQr(false)} />;
 
-  type DevItem = { kind: "qr" } | { kind: "code" } | { kind: "row"; row: TokenRow };
-  const items: DevItem[] = [{ kind: "qr" }, { kind: "code" }, ...rows.map((row) => ({ kind: "row" as const, row }))];
+  type DevItem = { kind: "qr" } | { kind: "row"; row: TokenRow };
+  const items: DevItem[] = [{ kind: "qr" }, ...rows.map((row) => ({ kind: "row" as const, row }))];
 
   return (
     <Box flexDirection="column">
@@ -353,7 +351,6 @@ function Devices({ onBack }: { onBack: () => void }) {
           match={(item) => (item.kind === "row" ? item.row.device : "")}
           render={(item, sel) => {
             if (item.kind === "qr") return <Text bold={sel}>+ Show Tailscale QR code</Text>;
-            if (item.kind === "code") return <Text bold={sel}>+ Generate 6-digit pairing code</Text>;
             const r = item.row;
             return (
               <Text bold={sel} dimColor={r.revoked_at !== null}>
@@ -364,7 +361,6 @@ function Devices({ onBack }: { onBack: () => void }) {
           onSelect={(item) => {
             setMsg(undefined);
             if (item.kind === "qr") return setShowQr(true);
-            if (item.kind === "code") return setCode(mintCode(ctx));
             if (item.row.revoked_at) return;
             const out = pairRevoke(ctx, item.row.hash);
             setMsg({ ok: out.ok, text: out.message });
@@ -373,7 +369,6 @@ function Devices({ onBack }: { onBack: () => void }) {
           onCancel={onBack}
         />
       </Box>
-      {code ? <Text>Pairing code: <Text bold color="cyan">{code}</Text> <Text dimColor>(5 minutes, one use). Enter in Oasis on iPhone.</Text></Text> : null}
       {msg ? <Note ok={msg.ok}>{msg.text}</Note> : null}
       <Hint>→/Enter on a device revokes it · / filter · ←/Esc back</Hint>
     </Box>

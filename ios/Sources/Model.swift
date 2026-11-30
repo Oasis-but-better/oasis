@@ -453,11 +453,7 @@ final class AppStore {
 
     /// Handles `oasis://connect?host=<dns>` deep links scanned from `oasis setup` / `oasis pair` QR codes.
     func handleOpenURL(_ url: URL) {
-        guard url.scheme?.lowercased() == "oasis" else { return }
-        let hostMatch = url.host?.lowercased() == "connect"
-        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let host = comps?.queryItems?.first(where: { $0.name == "host" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard hostMatch, let host, !host.isEmpty else { return }
+        guard let host = PairedMachine.host(fromLink: url) else { return }
         flash("Connecting to \(PairedMachine.tailnetName(host))…")
         Task { @MainActor in
             do {

@@ -1,4 +1,4 @@
-// The terminal pairs itself as a local device. It writes a pair code into the store (as `oasis pair` does),
+// The terminal pairs itself as a local device. It writes a pair code into the store directly,
 // sends it over the loopback socket, and keeps the token in `~/.oasis/tui-token` (mode 0600).
 
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
@@ -28,7 +28,7 @@ export function writeToken(ctx: CliContext, token: string): void {
 }
 
 /** A fresh 6-digit pair code, written to the local store. */
-export function mintCode(ctx: CliContext): string {
+function mintCode(ctx: CliContext): string {
   const store = new Store({ dataDir: ctx.paths.data, clock: ctx.clock });
   try {
     return createPairCode(store, { clock: ctx.clock }).code;

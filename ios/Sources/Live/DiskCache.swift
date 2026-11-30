@@ -28,6 +28,14 @@ struct PairedMachine: Codable, Identifiable, Hashable {
         return out.trimmingCharacters(in: CharacterSet(charactersIn: "-."))
     }
 
+    /// The Mac's name in an `oasis://connect?host=<dns>` link; nil for any other link.
+    static func host(fromLink url: URL) -> String? {
+        guard url.scheme?.lowercased() == "oasis", url.host?.lowercased() == "connect" else { return nil }
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        let host = items?.first { $0.name == "host" }?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return host.isEmpty ? nil : host
+    }
+
     /// A bare name, a `*.ts.net` name or an IP becomes `ws://<name>:7878` (WireGuard encrypts the tailnet); a full URL stays as typed.
     static func url(for host: String) -> URL? {
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines)

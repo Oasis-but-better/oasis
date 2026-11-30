@@ -61,7 +61,7 @@ function Connected(p: { route: Route; setRoute: (r: Route) => void; home: () => 
       const items: { label: string; detail?: string; to: Route | "quit" }[] = [
         { label: "Workspaces", detail: `${client.state.workspaces.length} total`, to: "workspaces" },
         { label: "Settings", detail: warnCount > 0 ? `${warnCount} readiness item${warnCount === 1 ? "" : "s"} to check` : "Machine, CLIs, quotas & merge defaults", to: "settings" },
-        { label: "Pair device", detail: "Tailscale QR & 6-digit code", to: "pair" },
+        { label: "Pair device", detail: "Tailscale QR code", to: "pair" },
         { label: "Run setup wizard", to: "setup" },
         { label: "Quit", to: "quit" },
       ];

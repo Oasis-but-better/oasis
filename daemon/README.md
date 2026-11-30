@@ -14,7 +14,7 @@ Available CLI commands (`daemon/src/cli/main.ts`):
 - `oasis` / `oasis setup` — interactive Ink TUI setup & management portal (`Home`, `Workspaces`, `Settings`), printing the Tailscale QR code (`oasis://connect?host=...`)
 - `oasis start | stop | restart | status` — daemon lifecycle
 - `oasis autostart on | off` — per-user LaunchAgent management
-- `oasis pair` (`--list`, `--revoke <device>`) — Tailscale QR + fallback 6-digit pairing codes
+- `oasis pair` (`--list`, `--revoke <device>`) — Tailscale QR link, paired devices
 - `oasis logs` (`--lines N`, `--follow`) — daemon logs
 - `oasis update` — two-slot self-update from git/GitHub
 
