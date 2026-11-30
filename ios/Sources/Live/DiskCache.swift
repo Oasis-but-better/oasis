@@ -54,6 +54,7 @@ struct MachineState: Codable {
     var settings: JSON = .null
     var readiness: JSON?
     var keepAwake: JSON?
+    var machineStatus: JSON?
     var githubLogin: String?
     var workspaceRoot: String?
     var machineStartedAt: Date?

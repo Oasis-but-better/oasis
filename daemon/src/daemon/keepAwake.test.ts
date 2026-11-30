@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { KeepAwakeMode, KeepAwakeState } from "../contract/index.ts";
 import type { Runner } from "../cli/runner.ts";
 import { fixedClock } from "../core/clock.ts";
-import { GRACE_MS, KeepAwake, parseOnBattery, type AwakeHandle } from "./keepAwake.ts";
+import { KeepAwake, parseOnBattery, type AwakeHandle } from "./keepAwake.ts";
 
 const AC = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t100%; charged; 0:00 remaining present: true";
 const BATT = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t80%; discharging; 3:10 remaining present: true";
@@ -11,7 +11,7 @@ function kit(opts: { mode?: KeepAwakeMode; onBattery?: boolean; batt?: string } 
   const clock = fixedClock();
   const spawned: { args: string[]; killed: boolean; exit?: () => void }[] = [];
   const changes: KeepAwakeState[] = [];
-  const env = { mode: opts.mode ?? "while_working", onBattery: opts.onBattery ?? false, working: false, batt: opts.batt ?? AC };
+  const env = { mode: opts.mode ?? "always", onBattery: opts.onBattery ?? false, until: undefined as string | undefined, batt: opts.batt ?? AC };
   const runner: Runner = { run: async () => ({ code: 0, stdout: env.batt, stderr: "" }) };
   const ka = new KeepAwake({
     clock, runner, pid: 4242,
@@ -20,7 +20,7 @@ function kit(opts: { mode?: KeepAwakeMode; onBattery?: boolean; batt?: string } 
       spawned.push(rec);
       return { kill: () => void (rec.killed = true), onExit: (cb) => void (rec.exit = cb) };
     },
-    mode: () => env.mode, onBattery: () => env.onBattery, working: () => env.working,
+    mode: () => env.mode, onBattery: () => env.onBattery, until: () => env.until,
     onChange: (s) => changes.push(s),
   });
   return { clock, spawned, changes, env, ka };
@@ -34,7 +34,6 @@ describe("KeepAwake", () => {
 
   it("off never spawns", async () => {
     const k = kit({ mode: "off" });
-    k.env.working = true;
     await k.ka.tick();
     expect(k.spawned).toHaveLength(0);
     expect(k.ka.state).toEqual({ held: false, reason: "Off", on_battery: false });
@@ -49,28 +48,30 @@ describe("KeepAwake", () => {
     expect(k.ka.state).toEqual({ held: true, reason: "Always on", on_battery: false });
   });
 
-  it("while_working holds during work and releases 2 minutes after the last work", async () => {
-    const k = kit();
+  it("the old while_working setting holds like always", async () => {
+    const k = kit({ mode: "while_working" });
     await k.ka.tick();
-    expect(k.ka.state).toMatchObject({ held: false, reason: "Idle" });
-    k.env.working = true;
-    k.ka.evaluate();
-    expect(k.ka.state).toMatchObject({ held: true, reason: "Working" });
-    k.clock.advance(10 * 60_000);
-    k.ka.evaluate(); // still working
-    expect(k.ka.state.held).toBe(true);
-    k.env.working = false;
-    k.ka.evaluate();
-    expect(k.ka.state).toMatchObject({ held: true, reason: "Just finished" });
-    k.clock.advance(GRACE_MS - 1000);
+    expect(k.ka.state).toMatchObject({ held: true, reason: "Always on" });
+  });
+
+  it("timed holds until its end, then releases", async () => {
+    const k = kit({ mode: "timed" });
+    k.env.until = new Date(k.clock.now().getTime() + 60 * 60_000).toISOString();
+    await k.ka.tick();
+    expect(k.ka.state).toMatchObject({ held: true, reason: "Timed", until: k.env.until });
+    k.clock.advance(60 * 60_000 - 1000);
     k.ka.evaluate();
     expect(k.ka.state.held).toBe(true);
-    expect(k.spawned[0]!.killed).toBe(false);
     k.clock.advance(2000);
     k.ka.evaluate();
-    expect(k.ka.state).toMatchObject({ held: false, reason: "Idle" });
+    expect(k.ka.state).toEqual({ held: false, reason: "Timer ended", on_battery: false });
     expect(k.spawned[0]!.killed).toBe(true);
-    expect(k.spawned).toHaveLength(1);
+  });
+
+  it("timed without an end does not hold", async () => {
+    const k = kit({ mode: "timed" });
+    await k.ka.tick();
+    expect(k.ka.state.held).toBe(false);
   });
 
   it("drops the assertion on battery unless allowed", async () => {
@@ -87,7 +88,7 @@ describe("KeepAwake", () => {
   it("polls the battery at most once a minute", async () => {
     const k = kit({ mode: "always" });
     let calls = 0;
-    const ka = new KeepAwake({ clock: k.clock, runner: { run: async () => (calls++, { code: 0, stdout: AC, stderr: "" }) }, pid: 1, spawner: () => ({ kill() {}, onExit() {} }), mode: () => "always", onBattery: () => false, working: () => false });
+    const ka = new KeepAwake({ clock: k.clock, runner: { run: async () => (calls++, { code: 0, stdout: AC, stderr: "" }) }, pid: 1, spawner: () => ({ kill() {}, onExit() {} }), mode: () => "always", onBattery: () => false, until: () => undefined });
     await ka.tick();
     k.clock.advance(30_000);
     await ka.tick();

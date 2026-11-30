@@ -13,7 +13,7 @@ export interface WorkspaceUpdate {
   checks?: Record<string, string | null>;
 }
 
-export const REFRESH_KINDS = ["limits", "worker_clis", "tools", "repos", "readiness"] as const;
+export const REFRESH_KINDS = ["limits", "worker_clis", "tools", "repos", "readiness", "machine"] as const;
 export type RefreshKind = (typeof REFRESH_KINDS)[number];
 
 export type Command =
@@ -36,6 +36,8 @@ export type Command =
         user_name?: string;
         merge_method?: MergeMethod;
         keep_awake?: KeepAwakeMode;
+        /** With `keep_awake: "timed"`: how long, from when the Mac applies it (1 to 1440). */
+        keep_awake_minutes?: number;
         keep_awake_on_battery?: boolean;
         delete_branch?: boolean;
         worker_homes?: Partial<Record<WorkerProvider, string | null>>;
@@ -52,6 +54,7 @@ export type Command =
   | { cmd: "fs.read"; args: { workspace: string; path: string; offset?: number } }
   | { cmd: "repo.graph"; args: { workspace: string; repo: string; cursor?: string; fresh?: boolean } }
   | { cmd: "repo.commit"; args: { workspace: string; repo: string; sha: string } }
+  | { cmd: "machine.display_off"; args: Record<string, never> }
   | { cmd: "device.revoke"; args: { device: string } }
   | { cmd: "refresh"; args: { what?: RefreshKind[] } };
 
@@ -68,5 +71,5 @@ export const COMMAND_NAMES = [
   "repo.overview", "repo.prs", "pr.view", "github.repos",
   "fs.browse", "fs.list", "fs.read",
   "repo.graph", "repo.commit",
-  "device.revoke", "refresh",
+  "machine.display_off", "device.revoke", "refresh",
 ] as const satisfies readonly CommandName[];

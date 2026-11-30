@@ -154,10 +154,13 @@ describe("workspace & host browsing e2e", () => {
     client.ws.terminate();
     await daemon.close();
     await boot({ awakeSpawner: (args) => { const r = { args, killed: false }; spawned.push(r); return { kill: () => void (r.killed = true), onExit: () => undefined }; } });
-    expect(client.of("snapshot")[0]!.keep_awake).toMatchObject({ held: false, reason: "Idle" });
-    expect((client.of("snapshot")[0]!.settings as Record<string, unknown>).keep_awake).toBe("while_working");
+    expect(client.of("snapshot")[0]!.keep_awake).toMatchObject({ held: true, reason: "Always on" });
+    expect((client.of("snapshot")[0]!.settings as Record<string, unknown>).keep_awake).toBe("always");
     expect(await client.cmd("settings.update", { keep_awake: "always", keep_awake_on_battery: true })).toMatchObject({ ok: true });
-    await client.until(() => client.states("keep_awake").some((f) => (f.value as { held: boolean }).held), "held");
+    expect(spawned).toHaveLength(1);
+    expect(await client.cmd("settings.update", { keep_awake: "timed" })).toMatchObject({ ok: false, error: expect.stringContaining("keep_awake_minutes") });
+    expect(await client.cmd("settings.update", { keep_awake: "timed", keep_awake_minutes: 60 })).toMatchObject({ ok: true });
+    await client.until(() => client.states("keep_awake").some((f) => (f.value as { until?: string }).until !== undefined), "timed");
     expect(spawned).toHaveLength(1);
     expect(await client.cmd("settings.update", { keep_awake: "off" })).toMatchObject({ ok: true });
     await client.until(() => spawned[0]!.killed, "killed");

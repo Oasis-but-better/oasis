@@ -296,11 +296,29 @@ final class AppStore {
     var deleteBranch = true {
         didSet { if !applyingRemote, oldValue != deleteBranch { sendSetting(["delete_branch": .bool(deleteBranch)]) } }
     }
-    var keepAwake: KeepAwakeMode = .whileWorking {
-        didSet { if !applyingRemote, oldValue != keepAwake { sendSetting(["keep_awake": .string(keepAwake.rawValue)]) } }
+    /// Power settings belong to one Mac, unlike the merge defaults.
+    var machineKeepAwake: [String: KeepAwakeSetting] = [:]
+    var machineStatus: [String: MacStatus] = [:]
+
+    func setKeepAwake(_ mode: KeepAwakeMode, minutes: Int? = nil, on m: String) {
+        machineKeepAwake[m, default: KeepAwakeSetting()].mode = mode
+        var fields: [String: JSON?] = ["keep_awake": .string(mode.rawValue)]
+        if let minutes { fields["keep_awake_minutes"] = .number(Double(minutes)) }
+        sendSetting(fields, to: m)
     }
-    var keepAwakeOnBattery = false {
-        didSet { if !applyingRemote, oldValue != keepAwakeOnBattery { sendSetting(["keep_awake_on_battery": .bool(keepAwakeOnBattery)]) } }
+
+    func setKeepAwakeOnBattery(_ on: Bool, on m: String) {
+        machineKeepAwake[m, default: KeepAwakeSetting()].onBattery = on
+        sendSetting(["keep_awake_on_battery": .bool(on)], to: m)
+    }
+
+    func turnDisplayOff(on m: String) {
+        Task {
+            do {
+                _ = try await ensureLive().commandAsync("machine.display_off", .obj([:]), machine: m, timeoutSeconds: 10)
+                flash("Display off")
+            } catch { flash(error.localizedDescription, error: true) }
+        }
     }
 
     var workspaces: [Workspace] = []

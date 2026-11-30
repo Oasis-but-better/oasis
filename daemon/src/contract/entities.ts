@@ -169,6 +169,8 @@ export interface PlanLimit {
 export interface Settings {
   user_name?: string;
   keep_awake?: KeepAwakeMode;
+  /** When a `timed` keep-awake ends. */
+  keep_awake_until?: string;
   keep_awake_on_battery?: boolean;
   merge_method?: MergeMethod;
   delete_branch?: boolean;
@@ -215,6 +217,31 @@ export interface KeepAwakeState {
   held: boolean;
   reason: string;
   on_battery: boolean;
+  /** When a timed hold ends. */
+  until?: string;
+}
+
+export interface BatteryStatus {
+  percent: number;
+  charging: boolean;
+  charged: boolean;
+  /** To empty on battery, to full while charging. */
+  minutes_left?: number;
+}
+
+export interface MachineStatus {
+  power_source: "ac" | "battery" | "unknown";
+  /** Missing on a Mac without a battery. */
+  battery?: BatteryStatus;
+  /** One-minute load average. */
+  cpu_load: number;
+  cpu_count: number;
+  memory_total: number;
+  memory_free_percent?: number;
+  disk_total?: number;
+  disk_free?: number;
+  uptime_s: number;
+  read_at: string;
 }
 
 // ---- Files, host browsing, inspect, and commit graph (reads) ----
@@ -320,6 +347,7 @@ export interface EntityMap {
   tool: ToolStatus;
   readiness: { checks: ReadinessCheck[] };
   keep_awake: KeepAwakeState;
+  machine_status: MachineStatus;
   github_login: string;
   github_repos: GithubReposPage;
   repo_overview: RepoOverview;
@@ -338,7 +366,7 @@ export type EntityName = keyof EntityMap;
 
 export const ENTITY_NAMES = [
   "workspace", "plan_limit", "setting",
-  "worker_cli", "tool", "readiness", "keep_awake", "github_login", "github_repos",
+  "worker_cli", "tool", "readiness", "keep_awake", "machine_status", "github_login", "github_repos",
   "repo_overview", "repo_prs", "gh_pr", "repo_check", "fs_dir", "fs_file", "host_dir", "workspace_inspect",
   "repo_graph", "repo_commit",
 ] as const satisfies readonly EntityName[];

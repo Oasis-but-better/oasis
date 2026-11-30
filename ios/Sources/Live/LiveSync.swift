@@ -262,6 +262,7 @@ final class LiveSync {
         s.workspaces = snap["workspaces"]?.array ?? []
         if let settings = snap["settings"] { s.settings = settings }
         if let ka = snap["keep_awake"] { s.keepAwake = ka }
+        s.machineStatus = snap["machine_status"]
         if let login = snap["github_login"]?.string { s.githubLogin = login }
         else if snap["github_login"] == .null { s.githubLogin = nil }
 
@@ -307,6 +308,8 @@ final class LiveSync {
             if let value, value != .null { s.readiness = value }
         case "keep_awake":
             if let value, value != .null { s.keepAwake = value }
+        case "machine_status":
+            if let value, value != .null { s.machineStatus = value }
         case "github_login":
             s.githubLogin = value?.string
         default:
@@ -534,6 +537,8 @@ final class LiveSync {
         var tools: [String: [MacTool]] = [:]
         var readiness: [String: [ReadinessCheck]] = [:]
         var kaState: [String: KeepAwakeState] = [:]
+        var kaSetting: [String: KeepAwakeSetting] = [:]
+        var macStatus: [String: MacStatus] = [:]
         var startedAt: [String: Date] = [:]
         var tailnets: [String: String] = [:]
         var versions: [String: String] = [:]
@@ -554,6 +559,8 @@ final class LiveSync {
             tools[pm.id] = Mapper.tools(Array(s.tools.values))
             if let r = s.readiness { readiness[pm.id] = Mapper.readiness(r) }
             if let ka = s.keepAwake, let parsed = Mapper.keepAwake(ka) { kaState[pm.id] = parsed }
+            kaSetting[pm.id] = KeepAwakeSetting(wire: s.settings)
+            if let j = s.machineStatus { macStatus[pm.id] = MacStatus(wire: j) }
             if let d = s.machineStartedAt { startedAt[pm.id] = d }
             if let t = s.machineTailnet { tailnets[pm.id] = t }
             versions[pm.id] = s.machineVersion ?? pm.version
@@ -580,6 +587,8 @@ final class LiveSync {
         store.machineTools = tools
         store.machineReadiness = readiness
         store.machineKeepAwakeState = kaState
+        store.machineKeepAwake = kaSetting
+        store.machineStatus = macStatus
         store.machineStartedAt = startedAt
         store.machineTailnet = tailnets
         store.machineVersion = versions
@@ -594,7 +603,5 @@ final class LiveSync {
         if let name = s["user_name"]?.string, store.userName != name { store.userName = name }
         if let m = MergeMethod(wire: s["merge_method"]?.string), store.mergeMethod != m { store.mergeMethod = m }
         if let v = s["delete_branch"]?.bool, store.deleteBranch != v { store.deleteBranch = v }
-        if let raw = s["keep_awake"]?.string, let m = KeepAwakeMode(rawValue: raw), store.keepAwake != m { store.keepAwake = m }
-        if let v = s["keep_awake_on_battery"]?.bool, store.keepAwakeOnBattery != v { store.keepAwakeOnBattery = v }
     }
 }

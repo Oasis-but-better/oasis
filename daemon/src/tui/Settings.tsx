@@ -77,7 +77,8 @@ export function Settings({ client, onBack, initialPage = "menu" }: { client: Dae
             <Title>Keep awake</Title>
             <Pick
               items={[
-                ...AWAKE_MODES.map((m) => ({ id: m.id as string, label: `${m.label}${m.id === (s.keep_awake ?? "while_working") ? " (current)" : ""}` })),
+                ...AWAKE_MODES.map((m) => ({ id: m.id as string, label: `${m.label}${m.id === awakeMode(s.keep_awake) ? " (current)" : ""}` })),
+                ...AWAKE_HOURS.map((h) => ({ id: `timed:${h}`, label: `For ${h} hour${h === 1 ? "" : "s"}` })),
                 { id: "battery", label: `Also on battery: ${s.keep_awake_on_battery ? "on" : "off"} (toggle)` },
                 { id: "back", label: "Back" },
               ]}
@@ -85,6 +86,7 @@ export function Settings({ client, onBack, initialPage = "menu" }: { client: Dae
               onSelect={(i) => {
                 if (i.id === "back") return back();
                 if (i.id === "battery") return void set({ keep_awake_on_battery: !s.keep_awake_on_battery }, `on battery: ${s.keep_awake_on_battery ? "off" : "on"}`);
+                if (i.id.startsWith("timed:")) return void set({ keep_awake: "timed", keep_awake_minutes: Number(i.id.slice(6)) * 60 }, `keep awake: ${i.label}`);
                 void set({ keep_awake: i.id as KeepAwakeMode }, `keep awake: ${i.label.replace(" (current)", "")}`);
               }}
               onCancel={back}
@@ -132,16 +134,17 @@ export function Settings({ client, onBack, initialPage = "menu" }: { client: Dae
 
 const AWAKE_MODES: { id: KeepAwakeMode; label: string }[] = [
   { id: "off", label: "Off" },
-  { id: "while_working", label: "While working" },
   { id: "always", label: "Always" },
 ];
+const AWAKE_HOURS = [1, 4, 8] as const;
+const awakeMode = (m: KeepAwakeMode | undefined): KeepAwakeMode => (!m || m === "while_working" ? "always" : m);
 const MERGE_METHODS: { id: MergeMethod; label: string }[] = [
   { id: "squash", label: "Squash and merge" },
   { id: "merge", label: "Create a merge commit" },
   { id: "rebase", label: "Rebase and merge" },
 ];
 const awakeLabel = (m: KeepAwakeMode | undefined, battery: boolean | undefined, held: boolean | undefined): string =>
-  `${AWAKE_MODES.find((x) => x.id === (m ?? "while_working"))?.label ?? "While working"}${battery ? " + battery" : ""}${held ? " · held" : ""}`;
+  `${AWAKE_MODES.find((x) => x.id === awakeMode(m))?.label ?? "Timed"}${battery ? " + battery" : ""}${held ? " · held" : ""}`;
 const mergeLabel = (m: MergeMethod | undefined, del: boolean | undefined): string =>
   `${m ?? "squash"}${del === false ? "" : " · delete branch"}`;
 const readinessSummary = (cs: ReadinessCheck[]): string => {
