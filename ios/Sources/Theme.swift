@@ -39,6 +39,8 @@ enum T {
     static let danger = dyn(0xBC5246, 0xE89A8F)
     static let onDanger = dyn(0xFFFFFF, 0x161614)
     static let merged = dyn(0x6A4BC4, 0xB9A3FF)
+    /// Numbers in code and JSON: deeper amber than `warning`, so it reads at 4.5:1 on the light canvas (4.97:1; dark 9.75:1).
+    static let synNumber = dyn(0x9A5B00, 0xF0B35A)
 }
 
 // MARK: - System red override

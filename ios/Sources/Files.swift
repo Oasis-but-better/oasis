@@ -160,19 +160,17 @@ extension AppStore {
 // MARK: - Look
 
 enum FileLook {
+    /// A small, quiet set, all drawn grey: folder, link, lock for secrets, code, image, video, and a page for the rest.
     static func icon(_ e: FsItem) -> String {
-        if e.repo != nil { return "github" }
         if e.kind == .dir { return "folder" }
         if e.kind == .link { return "link" }
         let ext = (e.name as NSString).pathExtension.lowercased()
+        if ["env", "pem", "key", "p8", "p12"].contains(ext) || e.name.hasPrefix(".env") { return "lock" }
         if let t = UTType(filenameExtension: ext) {
             if t.conforms(to: .image) { return "media-image" }
             if t.conforms(to: .movie) { return "media-video" }
-            if t.conforms(to: .audio) { return "music-double-note" }
-            if t.conforms(to: .archive) { return "archive" }
         }
         if ["swift", "ts", "tsx", "js", "jsx", "py", "rb", "go", "rs", "java", "kt", "c", "h", "m", "cpp", "cs", "php", "sh", "zsh", "json", "yml", "yaml", "toml", "html", "css", "scss", "sql", "xml"].contains(ext) { return "code" }
-        if ["env", "pem", "key", "p8", "p12"].contains(ext) || e.name.hasPrefix(".env") { return "lock" }
         return "page"
     }
 
@@ -319,7 +317,7 @@ private struct FileRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Icon(FileLook.icon(entry), size: 20, color: entry.kind == .dir ? T.accent : T.ink2).frame(width: 22)
+            Icon(FileLook.icon(entry), size: 20).frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.name).font(.sans(16, relativeTo: .body)).foregroundStyle(T.ink).lineLimit(1).truncationMode(.middle)
                 Text(detail).font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2).lineLimit(1)
@@ -371,6 +369,8 @@ struct FilePreviewView: View {
     @State private var text: String?
     @State private var error: String?
     @State private var wrap = false
+    @State private var mode: PreviewMode = .preview
+    @State private var finding = false
 
     private var name: String { (path as NSString).lastPathComponent }
     private var parent: String { (path as NSString).deletingLastPathComponent }
@@ -380,7 +380,7 @@ struct FilePreviewView: View {
     var body: some View {
         Group {
             if let text {
-                TextFileView(text: text, wrap: wrap)
+                TextPreview(name: name, text: text, wrap: wrap, mode: showsSource ? .source : .preview, finding: $finding)
             } else if let url {
                 QuickLookView(url: url).ignoresSafeArea(edges: .bottom)
             } else if let error {
@@ -399,12 +399,20 @@ struct FilePreviewView: View {
             }
         }
         .background(T.canvas)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let text, hasPreview(text) {
+                Segmented(options: PreviewMode.allCases.map { ($0, $0.rawValue) }, selection: $mode)
+                    .frame(maxWidth: 220).padding(.top, 4).padding(.bottom, 6).frame(maxWidth: .infinity)
+            }
+        }
+        .onChange(of: mode) { finding = false }
         .task { await load() }
         .floatingHeader { BackButton() } center: {
             HeaderTitle(title: name, subtitle: entry?.size.map(FileLook.size) ?? (parent.isEmpty ? nil : parent))
         } trailing: {
             HStack(spacing: 8) {
-                if text != nil {
+                if let text, showsSource || !hasPreview(text) {
+                    CircleButton(icon: "search", label: finding ? "Close find" : "Find in file") { finding.toggle() }
                     CircleButton(icon: wrap ? "list" : "page", label: wrap ? "Don't wrap lines" : "Wrap lines") { wrap.toggle() }
                 }
                 if let url {
@@ -415,6 +423,10 @@ struct FilePreviewView: View {
         }
     }
 
+    private func hasPreview(_ text: String) -> Bool { FilePreview.hasPreview(name: name, text: text) }
+    /// Source is chosen, or the file has no preview.
+    private var showsSource: Bool { mode == .source || !(text.map(hasPreview) ?? false) }
+
     private func load() async {
         do {
             let u = try await store.fetchFile(workspace, path, size: entry?.size, modified: entry?.modified)
@@ -424,32 +436,6 @@ struct FilePreviewView: View {
             url = u
         } catch {
             self.error = error.localizedDescription
-        }
-    }
-}
-
-/// Code and plain text with line numbers. Selectable; scrolls sideways unless lines wrap.
-private struct TextFileView: View {
-    let text: String
-    let wrap: Bool
-
-    var body: some View {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        let width = CGFloat(String(lines.count).count) * 8 + 10
-        ScrollView(wrap ? .vertical : [.vertical, .horizontal]) {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text("\(i + 1)").font(.mono(11)).foregroundStyle(T.ink3).frame(width: width, alignment: .trailing)
-                        Text(line.isEmpty ? " " : String(line)).font(.mono(12.5)).foregroundStyle(T.ink)
-                            .fixedSize(horizontal: !wrap, vertical: true)
-                            .frame(maxWidth: wrap ? .infinity : nil, alignment: .leading)
-                    }
-                    .padding(.vertical, 1)
-                }
-            }
-            .textSelection(.enabled)
-            .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 32)
         }
     }
 }
