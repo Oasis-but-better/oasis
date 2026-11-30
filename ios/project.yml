@@ -19,6 +19,9 @@ targets:
           - CFBundleURLName: dev.oasis.app
             CFBundleURLSchemes:
               - oasis
+        NSLocalNetworkUsageDescription: Oasis looks for Macs running Oasis on this network.
+        NSBonjourServices:
+          - _oasis._tcp
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
           NSExceptionDomains:
