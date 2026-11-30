@@ -23,6 +23,21 @@ describe("frame guards", () => {
     expect(parseServerFrame({ type: "state", entity: "bogus", id: "1", value: 1 }).ok).toBe(false);
   });
 
+  it("bounds terminal frames and never echoes input", () => {
+    const ok = (f: object) => parseClientFrame(f).ok;
+    expect(ok({ type: "terminal.open", id: "1", workspace: "w", cols: 80, rows: 24 })).toBe(true);
+    for (const [cols, rows] of [[1, 24], [501, 24], [80, 0], [80, 301], [80.5, 24], ["80", 24], [NaN, 24]]) {
+      expect(ok({ type: "terminal.open", id: "1", workspace: "w", cols, rows })).toBe(false);
+      expect(ok({ type: "terminal.resize", terminal: "t", cols, rows })).toBe(false);
+    }
+    expect(ok({ type: "terminal.input", terminal: "t", data: Buffer.alloc(64 * 1024).toString("base64") })).toBe(true);
+    expect(ok({ type: "terminal.input", terminal: "t", data: Buffer.alloc(64 * 1024 + 3).toString("base64") })).toBe(false);
+    const bad = parseClientFrame({ type: "terminal.input", terminal: "t", data: "hunter2!" });
+    expect(bad).toEqual({ ok: false, error: "invalid terminal.input frame" });
+    expect(parseServerFrame({ type: "terminal.denied", id: "1", reason: "off", message: "m" }).ok).toBe(true);
+    expect(parseServerFrame({ type: "terminal.exit", terminal: "t", reason: "nope" }).ok).toBe(false);
+  });
+
   it("parses paired and bad_code", () => {
     const machine = { id: "mac-mini", model: "Mac mini", version: "0.1.0" };
     expect(parseServerFrame({ type: "paired", token: "t", machine }).ok).toBe(true);

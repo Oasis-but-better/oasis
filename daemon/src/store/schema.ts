@@ -73,4 +73,19 @@ CREATE TABLE env_approvals (
 ) WITHOUT ROWID;
 `,
   },
+  {
+    id: 3,
+    name: "terminal",
+    // Phone terminal access. Written by the CLI and the TUI on this Mac; the daemon only adds 'pending' rows.
+    sql: `
+CREATE TABLE terminal_state (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL);
+CREATE TABLE terminal_nodes (
+  node         TEXT PRIMARY KEY,
+  name         TEXT NOT NULL,
+  status       TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'revoked')),
+  requested_at TEXT NOT NULL,
+  decided_at   TEXT
+) WITHOUT ROWID;
+`,
+  },
 ];

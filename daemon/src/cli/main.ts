@@ -15,6 +15,7 @@ import { isSetUp, runOnboarding } from "./onboarding.ts";
 import { pairLink, pairList, pairRevoke } from "./pair.ts";
 import { resolvePaths } from "./paths.ts";
 import { realRunner } from "./runner.ts";
+import { runTerminal } from "./terminal.ts";
 import { updateDaemon } from "./update.ts";
 
 export const HELP = `oasis: the Oasis Mac & workspace manager
@@ -26,6 +27,8 @@ export const HELP = `oasis: the Oasis Mac & workspace manager
   oasis stop | restart | status
   oasis logs [--follow] [-n <lines>]   daemon log output
   oasis pair [--list] [--revoke <id>]   Tailscale QR link, paired devices
+  oasis terminal on|off|list            iPhone terminal on this Mac (off by default)
+  oasis terminal approve|revoke <device>
   oasis update [--ref <git-ref>] [--no-fetch]   build the new version into the idle slot, swap, restart
   oasis autostart on|off     launchd agent: start at login, restart after a crash
 `;
@@ -57,7 +60,7 @@ const flagStr = (a: Args, name: string) => {
 
 export async function runCli(argv: readonly string[], ctx: CliContext): Promise<number> {
   const args = parseArgs(argv);
-  const [cmd, sub] = args.positional;
+  const [cmd, sub, arg] = args.positional;
   const { io } = ctx;
   const report = (r: { ok: boolean; message: string }) => {
     io.say(r.message);
@@ -110,6 +113,8 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
       await pairLink(ctx);
       return 0;
     }
+    case "terminal":
+      return runTerminal(ctx, sub, arg);
     case "update": {
       const ref = flagStr(args, "--ref");
       const r = await updateDaemon(ctx, {

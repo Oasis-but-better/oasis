@@ -13,6 +13,7 @@ import type { Runner as GhRunner } from "../github/exec.ts";
 import { SETTINGS_ID, createRepoAndPrHandlers, execRunner, GitHub, RepoReader } from "../github/index.ts";
 import { createServer, createTailnet, type MachineInfo, type OasisServer, type Tailnet } from "../server/index.ts";
 import { Store } from "../store/index.ts";
+import { TerminalManager, nodePtySpawner, type PtySpawner } from "../terminal/index.ts";
 import { FileReader, WorkspaceManager, createWorkspaceHandlers } from "../workspace/index.ts";
 import { resolvePaths } from "../cli/paths.ts";
 import type { Runner } from "../cli/runner.ts";
@@ -45,6 +46,9 @@ export interface DaemonOptions {
   /** Where to look for the vendors' desktop apps and their CLIs; the real disk by default. */
   appFs?: AppFs;
   limitsEveryMs?: number;
+  /** The daemon log. */
+  log?: (line: string) => void;
+  ptySpawner?: PtySpawner;
 }
 
 export interface Daemon {
@@ -259,6 +263,14 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       workspace_root: workspaces.root,
     };
 
+    const terminal = new TerminalManager({
+      store,
+      clock,
+      spawn: opts.ptySpawner ?? nodePtySpawner(),
+      ...(opts.log ? { log: opts.log } : {}),
+    });
+    closers.unshift(() => terminal.shutdown());
+
     const server = createServer({
       store,
       bus,
@@ -281,6 +293,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       readiness: () => readiness,
       keepAwake: () => awake?.state,
       machineStatus: () => machineStatus,
+      terminal,
       ...(githubLogin ? { githubLogin: githubLogin.get } : {}),
     });
 
@@ -290,7 +303,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     }
 
     const { host, port } = await server.listen();
-    closers.unshift(() => server.close());
+    // The terminals end first, so their exit frames still reach the phone.
+    closers.splice(1, 0, () => server.close());
     if (opts.cliRunner) void refresher.run(["limits"]).catch(() => undefined);
     stops.push(startEvery(() => void refresher.run(["limits"]), opts.limitsEveryMs ?? LIMITS_EVERY_MS));
 

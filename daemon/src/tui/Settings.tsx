@@ -7,17 +7,18 @@ import { Fragment, useEffect, useState, type ReactElement } from "react";
 import { daemonRunning, portOf, readPid, restartDaemon, stopDaemon } from "../cli/daemonctl.ts";
 import { autostartEnabled, autostartOff, autostartOn } from "../cli/launchd.ts";
 import { pairRevoke } from "../cli/pair.ts";
+import { decideTerminal, setTerminal, terminalAccess } from "../cli/terminal.ts";
 import { liveSlot, readState } from "../cli/slots.ts";
 import { tailnetStep, type TailnetStepResult } from "../cli/tailnetStep.ts";
 import { updateDaemon } from "../cli/update.ts";
 import type { CommandArgs, KeepAwakeMode, MergeMethod, PlanLimit, ReadinessCheck, WorkerProvider } from "../contract/index.ts";
-import type { TokenRow } from "../store/index.ts";
+import type { TerminalNodeRow, TokenRow } from "../store/index.ts";
 import { activeDevices, listDeviceRows } from "./admin.ts";
 import type { DaemonClient } from "./client.ts";
 import { useServices } from "./services.ts";
 import { Hint, Note, Pick, TextField, Title } from "./ui.tsx";
 
-export type SettingsPage = "menu" | "readiness" | "clis" | "awake" | "github" | "profile" | "devices" | "autostart" | "daemon" | "update";
+export type SettingsPage = "menu" | "readiness" | "clis" | "awake" | "github" | "profile" | "devices" | "terminal" | "autostart" | "daemon" | "update";
 
 export function Settings({ client, onBack, initialPage = "menu" }: { client: DaemonClient; onBack: () => void; initialPage?: SettingsPage }) {
   const svc = useServices();
@@ -43,6 +44,7 @@ export function Settings({ client, onBack, initialPage = "menu" }: { client: Dae
           { id: "github" as const, label: "GitHub merge defaults", value: mergeLabel(s.merge_method, s.delete_branch) },
           { id: "profile" as const, label: "Profile & folders", value: s.user_name ?? svc.ctx.paths.workspaces },
           { id: "devices" as const, label: "Devices & pairing", value: `${devCount} active` },
+          { id: "terminal" as const, label: "iPhone terminal", value: terminalLabel(terminalAccess(svc.ctx)) },
           { id: "autostart" as const, label: "Autostart", value: autostartEnabled(svc.ctx) ? "on" : "off" },
           { id: "daemon" as const, label: "Daemon & logs", value: daemonRunning(svc.ctx) ? `pid ${readPid(svc.ctx)} · :${portOf(svc.ctx)}` : "stopped" },
           { id: "update" as const, label: "Update Oasis", value: svc.ctx.version },
@@ -53,7 +55,7 @@ export function Settings({ client, onBack, initialPage = "menu" }: { client: Dae
             <Title>Settings</Title>
             <Pick
               items={items}
-              height={11}
+              height={12}
               render={(i, sel) => <Text bold={sel}>{i.label.padEnd(24)}<Text dimColor>{i.value}</Text></Text>}
               onSelect={(i) => {
                 setMsg(undefined);
@@ -121,6 +123,8 @@ export function Settings({ client, onBack, initialPage = "menu" }: { client: Dae
         return <Profile client={client} onBack={back} onSaved={(t) => setMsg({ ok: true, text: t })} />;
       case "devices":
         return <Devices onBack={back} />;
+      case "terminal":
+        return <TerminalAccessPage onBack={back} />;
       case "autostart":
         return <Autostart onBack={back} />;
       case "daemon":
@@ -151,6 +155,10 @@ const readinessSummary = (cs: ReadinessCheck[]): string => {
   if (cs.length === 0) return "";
   const bad = cs.filter((c) => c.status !== "ok").length;
   return bad === 0 ? "all ok" : `${bad} to fix`;
+};
+const terminalLabel = (a: { enabled: boolean; nodes: TerminalNodeRow[] }): string => {
+  const waiting = a.nodes.filter((n) => n.status === "pending").length;
+  return `${a.enabled ? "on" : "off"}${waiting > 0 ? ` · ${waiting} waiting` : ""}`;
 };
 const MARK = { ok: "[ ok ]", warn: "[warn]", fail: "[fail]" } as const;
 
@@ -374,6 +382,60 @@ function Devices({ onBack }: { onBack: () => void }) {
       </Box>
       {msg ? <Note ok={msg.ok}>{msg.text}</Note> : null}
       <Hint>→/Enter on a device revokes it · / filter · ←/Esc back</Hint>
+    </Box>
+  );
+}
+
+function TerminalAccessPage({ onBack }: { onBack: () => void }) {
+  const { ctx } = useServices();
+  const [access, setAccess] = useState(() => terminalAccess(ctx));
+  const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
+  useEffect(() => {
+    const t = setInterval(() => setAccess(terminalAccess(ctx)), 2000);
+    return () => clearInterval(t);
+  }, [ctx]);
+
+  type Item = { kind: "toggle" } | { kind: "node"; node: TerminalNodeRow } | { kind: "back" };
+  const items: Item[] = [{ kind: "toggle" }, ...access.nodes.map((node) => ({ kind: "node" as const, node })), { kind: "back" }];
+
+  return (
+    <Box flexDirection="column">
+      <Title>iPhone terminal: {access.enabled ? "on" : "off"}</Title>
+      <Text dimColor>An approved iPhone can run any command on this Mac as you.</Text>
+      <Box marginTop={1}>
+        <Pick
+          items={items}
+          height={10}
+          render={(i, sel) => {
+            if (i.kind === "toggle") return <Text bold={sel}>{access.enabled ? "Turn off" : "Turn on"}</Text>;
+            if (i.kind === "back") return <Text bold={sel}>Back</Text>;
+            const n = i.node;
+            return (
+              <Text bold={sel} color={n.status === "pending" ? "yellow" : n.status === "approved" ? "green" : undefined} dimColor={n.status === "revoked"}>
+                {n.name.padEnd(20)} {n.status.padEnd(9)} {n.node}  {n.status === "approved" ? "→ revoke" : "→ approve"}
+              </Text>
+            );
+          }}
+          onSelect={(i) => {
+            if (i.kind === "back") return onBack();
+            const out = i.kind === "toggle"
+              ? setTerminal(ctx, !access.enabled)
+              : decideTerminal(ctx, i.node.node, i.node.status === "approved" ? "revoked" : "approved");
+            setMsg({ ok: out.ok, text: out.message });
+            setAccess(terminalAccess(ctx));
+          }}
+          onKey={(input, i) => {
+            if (input !== "x" || i?.kind !== "node") return false;
+            const out = decideTerminal(ctx, i.node.node, "revoked");
+            setMsg({ ok: out.ok, text: out.message });
+            setAccess(terminalAccess(ctx));
+            return true;
+          }}
+          onCancel={onBack}
+        />
+      </Box>
+      {msg ? <Note ok={msg.ok}>{msg.text}</Note> : null}
+      <Hint>→/Enter approve or revoke · x deny · ←/Esc back</Hint>
     </Box>
   );
 }

@@ -8,6 +8,7 @@ import type { CliContext } from "../cli/context.ts";
 import { coreActions, optionalCliActions } from "../cli/installers.ts";
 import { resolvePaths } from "../cli/paths.ts";
 import { fixedClock } from "../core/clock.ts";
+import { Store } from "../store/index.ts";
 import { emptyState, type DaemonClient } from "./client.ts";
 import { Settings } from "./Settings.tsx";
 import { ServicesContext, type Services } from "./services.ts";
@@ -150,6 +151,38 @@ describe("Settings TUI", () => {
     stdin.write(ENTER);
     await wait();
     expect(calls).toContainEqual({ cmd: "settings.update", args: { merge_method: "merge" } });
+  });
+});
+
+describe("iPhone terminal TUI", () => {
+  it("turns on, approves and revokes on this Mac", async () => {
+    const svc = services();
+    const { client, calls } = fakeClient();
+    const open = () => new Store({ dataDir: svc.ctx.paths.data });
+    let store = open();
+    store.requestTerminal("nPhone", "iphone");
+    store.close();
+    const { stdin, lastFrame, unmount } = render(wrap(svc, <Settings client={client} onBack={() => {}} initialPage="terminal" />));
+    await wait();
+    expect(lastFrame()).toContain("iPhone terminal: off");
+    expect(lastFrame()).toContain("pending");
+    stdin.write(ENTER);
+    await wait();
+    expect(lastFrame()).toContain("iPhone terminal: on");
+    stdin.write(DOWN);
+    await wait();
+    stdin.write(ENTER);
+    await wait();
+    store = open();
+    expect([store.terminalEnabled(), store.terminalNode("nPhone")!.status]).toEqual([true, "approved"]);
+    store.close();
+    stdin.write("x");
+    await wait();
+    store = open();
+    expect(store.terminalNode("nPhone")!.status).toBe("revoked");
+    store.close();
+    unmount();
+    expect(calls).toEqual([]);
   });
 });
 

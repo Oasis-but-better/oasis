@@ -1,9 +1,10 @@
 // Hand-written guards: check required fields and their primitive types, ignore extra fields.
 
 import { COMMAND_NAMES, DESKTOP_APP_PROVIDERS, REFRESH_KINDS } from "./commands.ts";
-import { WORKER_PROVIDERS } from "./common.ts";
+import { TERMINAL_LIMITS, WORKER_PROVIDERS } from "./common.ts";
 import { ENTITY_NAMES } from "./entities.ts";
 import type { Command } from "./commands.ts";
+import { TERMINAL_DENY_REASONS, TERMINAL_END_REASONS } from "./frames.ts";
 import type { ClientFrame, ServerFrame, TypedCommandFrame } from "./frames.ts";
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -22,6 +23,21 @@ const rec = (v: V): V => (x) => isObj(x) && Object.values(x).every(v);
 const recOf = (key: V, v: V): V => (x) => isObj(x) && Object.entries(x).every(([k, val]) => key(k) && v(val));
 const shape = (fields: Record<string, V>): V => (x) =>
   isObj(x) && Object.entries(fields).every(([k, v]) => v(x[k]));
+
+const int = (min: number, max: number): V => (x) => num(x) && Number.isInteger(x) && x >= min && x <= max;
+const idText: V = (x) => str(x) && x.length > 0 && x.length <= 128;
+const base64 = (maxBytes: number): V => (x) => str(x) && x.length <= Math.ceil(maxBytes / 3) * 4 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(x);
+const cols = int(TERMINAL_LIMITS.minCols, TERMINAL_LIMITS.maxCols);
+const rows = int(TERMINAL_LIMITS.minRows, TERMINAL_LIMITS.maxRows);
+
+const terminalFrames: Record<string, V> = {
+  "terminal.open": shape({ id: idText, workspace: idText, cols, rows }),
+  "terminal.attach": shape({ id: idText, terminal: idText, cols, rows }),
+  "terminal.input": shape({ terminal: idText, data: base64(TERMINAL_LIMITS.inputBytes) }),
+  "terminal.resize": shape({ terminal: idText, cols, rows }),
+  "terminal.detach": shape({ terminal: idText }),
+  "terminal.close": shape({ terminal: idText }),
+};
 
 const provider = oneOf(...WORKER_PROVIDERS);
 
@@ -115,6 +131,14 @@ export function parseClientFrame(input: unknown): Result<ClientFrame> {
         : fail("invalid pair frame");
     case "command":
       return parseCommandFrame(x);
+    case "terminal.open":
+    case "terminal.attach":
+    case "terminal.input":
+    case "terminal.resize":
+    case "terminal.detach":
+    case "terminal.close":
+      // The error never holds the frame: it can carry terminal input.
+      return terminalFrames[x.type]!(x) ? { ok: true, value: x as unknown as ClientFrame } : fail(`invalid ${x.type} frame`);
     default:
       return fail(`unknown client frame type: ${String(x.type)}`);
   }
@@ -152,6 +176,14 @@ export function parseServerFrame(input: unknown): Result<ServerFrame> {
       );
     case "error":
       return ok(shape({ code: str, message: opt(str) })(x), "error");
+    case "terminal.opened":
+      return ok(shape({ id: str, terminal: str, workspace: str, reattached: bool, replay: opt(str) })(x), "terminal.opened");
+    case "terminal.denied":
+      return ok(shape({ id: str, reason: oneOf(...TERMINAL_DENY_REASONS), message: str })(x), "terminal.denied");
+    case "terminal.output":
+      return ok(shape({ terminal: str, seq: num, data: str })(x), "terminal.output");
+    case "terminal.exit":
+      return ok(shape({ terminal: str, reason: oneOf(...TERMINAL_END_REASONS), code: opt(num) })(x), "terminal.exit");
     default:
       return fail(`unknown server frame type: ${String(x.type)}`);
   }
