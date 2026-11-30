@@ -90,10 +90,12 @@ export function createTailnet(o: TailnetOptions): Tailnet {
 
   /** `tailscale` on PATH, else the app bundle's binary. */
   async function ts(args: string[]) {
-    if (bin) return o.runner.run(bin, args, { timeoutMs: 10_000 });
-    let r = await o.runner.run("tailscale", args, { timeoutMs: 10_000 });
+    // Without a terminal (launchd), the app binary tries to start its GUI unless this is set. It then exits 0 with no JSON.
+    const opts = { timeoutMs: 10_000, env: { ...process.env, TAILSCALE_BE_CLI: "1" } };
+    if (bin) return o.runner.run(bin, args, opts);
+    let r = await o.runner.run("tailscale", args, opts);
     if (r.notFound) {
-      r = await o.runner.run(TAILSCALE_APP_BIN, args, { timeoutMs: 10_000 });
+      r = await o.runner.run(TAILSCALE_APP_BIN, args, opts);
       if (!r.notFound) bin = TAILSCALE_APP_BIN;
     } else bin = "tailscale";
     return r;

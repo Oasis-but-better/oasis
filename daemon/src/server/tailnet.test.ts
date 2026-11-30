@@ -66,6 +66,21 @@ describe("tailnet", () => {
     expect(calls.map((c) => c[0])).toEqual(["tailscale", TAILSCALE_APP_BIN, TAILSCALE_APP_BIN]);
   });
 
+  it("asks the Tailscale app binary to act as the CLI (launchd has no terminal)", async () => {
+    const envs: (string | undefined)[] = [];
+    const t = createTailnet({
+      runner: {
+        async run(cmd, _args, opts) {
+          if (cmd === "tailscale") return { code: 127, stdout: "", stderr: "", notFound: true };
+          envs.push(opts?.env?.TAILSCALE_BE_CLI);
+          return opts?.env?.TAILSCALE_BE_CLI === "1" ? ok(STATUS) : { code: 0, stdout: "The Tailscale GUI failed to start", stderr: "" };
+        },
+      },
+    });
+    expect((await t.selfInfo())?.ipv4).toBe("100.1.1.1");
+    expect(envs).toEqual(["1"]);
+  });
+
   it("peers: same user, macOS, online, and port open", async () => {
     const probed: string[] = [];
     const t = createTailnet({ runner: runner([]), probe: async (h) => (probed.push(h), h !== "100.1.1.6") });
