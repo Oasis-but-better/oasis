@@ -397,10 +397,24 @@ final class AppStore {
     var tailscaleConnected: Bool { macTailnet != nil }
     var lastSynced: Date { liveSynced[selectedMachineID] ?? .distantPast }
 
-    var planLimits: [PlanLimits] {
-        let selected = livePlanLimits[selectedMachineID] ?? []
-        if !selected.isEmpty { return selected }
-        return livePlanLimits.values.first(where: { !$0.isEmpty }) ?? []
+    /// The selected Mac's own limits. Never another Mac's.
+    var planLimits: [PlanLimits] { livePlanLimits[selectedMachineID] ?? [] }
+
+    /// Limits per provider account across every connected Mac, one entry per account with the Macs that report it.
+    /// Key: provider + account when the daemon knows the account, else provider + Mac (never merged across Macs).
+    /// The newest reading of a key wins.
+    var usageGroups: [PlanLimits] {
+        var best: [String: PlanLimits] = [:]
+        for m in machines {
+            for l in livePlanLimits[m.id] ?? [] {
+                guard let cur = best[l.id] else { best[l.id] = l; continue }
+                var next = l.updated > cur.updated ? l : cur
+                next.machines = cur.machines + l.machines
+                best[l.id] = next
+            }
+        }
+        let rank = { (p: Provider) in Provider.allCases.firstIndex(of: p) ?? 0 }
+        return best.values.sorted { (rank($0.provider), $0.id) < (rank($1.provider), $1.id) }
     }
 
     func planLabel(_ p: Provider, on m: String? = nil) -> String? {

@@ -91,8 +91,9 @@ enum Mapper {
         return KeepAwakeState(held: held, reason: j["reason"]?.string ?? "", onBattery: j["on_battery"]?.bool ?? false, until: j["until"]?.string.flatMap(Wire.date))
     }
 
-    /// Plan limits fold per provider. A provider with several groups (Antigravity) keeps each window's group.
-    static func planLimits(_ all: [JSON]) -> [PlanLimits] {
+    /// One Mac's plan limits fold per provider. A provider with several groups (Antigravity) keeps each window's group.
+    /// The account is the newest reading's `account` (the daemon labels Claude and Codex only when it knows it).
+    static func planLimits(_ all: [JSON], machine: String) -> [PlanLimits] {
         var out: [PlanLimits] = []
         for p in Provider.allCases {
             let rows = all
@@ -103,6 +104,7 @@ enum Mapper {
             var seen: Set<String> = []
             var updated = Date.distantPast
             let plan = rows.compactMap { $0["plan"]?.string }.first { !$0.isEmpty }
+            let account = rows.first?["account"]?.string.flatMap { $0.isEmpty ? nil : $0 }
             for r in rows {
                 let group = r["group"]?.string
                 if let read = r["read_at"]?.string.flatMap(Wire.date), read > updated { updated = read }
@@ -118,7 +120,7 @@ enum Mapper {
                     ))
                 }
             }
-            out.append(PlanLimits(provider: p, plan: plan, windows: windows, updated: updated == .distantPast ? .now : updated))
+            out.append(PlanLimits(provider: p, plan: plan, account: account, machines: [machine], windows: windows, updated: updated == .distantPast ? .now : updated))
         }
         return out
     }

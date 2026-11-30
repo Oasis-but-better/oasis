@@ -152,10 +152,15 @@ struct LimitWindow: Identifiable {
 
 /// The quotas one provider's plan reports, read by the daemon from the CLI on the Mac.
 struct PlanLimits: Identifiable {
-    var id: Provider { provider }
+    /// Provider + account; without a known account, provider + Mac, so it never merges across Macs.
+    var id: String { "\(provider.rawValue)|" + (account.map { $0.lowercased() } ?? "@\(machines.first ?? "")") }
     let provider: Provider
     /// The vendor plan as the limit reports it ("Max 20x", "AI Pro"); nil when the daemon sent none.
     var plan: String? = nil
+    /// The signed-in account (email) the daemon knows; nil for Antigravity and when unknown.
+    var account: String? = nil
+    /// The Macs (ids) that report this account's limits.
+    var machines: [String] = []
     let windows: [LimitWindow]
     /// When the daemon last read the numbers.
     let updated: Date
@@ -164,9 +169,17 @@ struct PlanLimits: Identifiable {
 extension AppStore {
     /// "Claude · Max 20x". The row's own plan, else the CLI's plan.
     func limitTitle(_ l: PlanLimits) -> String {
-        let plan = l.plan ?? workerClis[l.provider]?.plan
+        let plan = l.plan ?? l.machines.lazy.compactMap { self.workerClis(for: $0)[l.provider]?.plan }.first
         guard let plan, !plan.isEmpty else { return l.provider.limitVendor }
         return "\(l.provider.limitVendor) · \(plan)"
+    }
+}
+
+extension AppStore {
+    /// "me@example.com · Mac mini, MacBook Pro": the account, then the Macs that report it.
+    func limitSource(_ l: PlanLimits) -> String {
+        let macs = l.machines.map { machine(for: $0)?.label ?? $0 }.joined(separator: ", ")
+        return [l.account, macs.isEmpty ? nil : macs].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -236,9 +249,13 @@ struct PlanLimitsBlock: View {
                         .lineLimit(1).layoutPriority(1)
                 }
                 Spacer(minLength: 0)
-                if store.link == .live && Date.now.timeIntervalSince(limits.updated) > 3600 {
-                    Text("Updated \(LimitText.ago(limits.updated))").font(.sans(13)).foregroundStyle(T.ink3).multilineTextAlignment(.trailing)
+                if Date.now.timeIntervalSince(limits.updated) > 3600 {
+                    Text("Read \(LimitText.ago(limits.updated))").font(.sans(13)).foregroundStyle(T.ink3).multilineTextAlignment(.trailing)
                 }
+            }
+            let source = store.limitSource(limits)
+            if !source.isEmpty {
+                Text(source).font(.sans(13)).foregroundStyle(T.ink3).padding(.top, -8)
             }
             ForEach(Array(windows.enumerated()), id: \.element.id) { i, w in
                 if groupCount > 1, let g = w.group, i == 0 || windows[i - 1].group != g {
@@ -285,7 +302,7 @@ extension AppStore {
 
     /// A one-line warning for the busiest window at 80% or more, from the real readings. Nil below that.
     var limitNotice: String? {
-        let hot = planLimits.compactMap { l in busiestWindow(l).flatMap { $0.isStale() || $0.used < 0.8 ? nil : (l.provider, $0) } }
+        let hot = usageGroups.compactMap { l in busiestWindow(l).flatMap { $0.isStale() || $0.used < 0.8 ? nil : (l.provider, $0) } }
         guard let (p, w) = hot.max(by: { $0.1.used < $1.1.used }) else { return nil }
         return "\(p.shortName) \(w.label.lowercased()) \(Int((w.used * 100).rounded()))% · resets \(LimitText.resetsShort(w.resets))"
     }
@@ -328,10 +345,10 @@ struct PlanLimitsSummary: View {
     var body: some View {
         Button { isOpen.wrappedValue = true } label: {
             Card {
-                if store.planLimits.isEmpty {
+                if store.usageGroups.isEmpty {
                     Text("No signed-in plan reports its limits.").font(.sans(15)).foregroundStyle(T.ink2).padding(16)
                 }
-                ForEach(Array(store.planLimits.enumerated()), id: \.element.id) { i, l in
+                ForEach(Array(store.usageGroups.enumerated()), id: \.element.id) { i, l in
                     if i > 0 { Hairline() }
                     row(l)
                 }
@@ -366,6 +383,10 @@ struct PlanLimitsSummary: View {
                     .foregroundStyle(!stale && used >= 0.7 ? usageTint(used) : T.ink)
                 Chevron()
             }
+            let source = store.limitSource(l)
+            if !source.isEmpty {
+                Text(source).font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink3).lineLimit(1).padding(.leading, 32)
+            }
             Meter(value: used, color: stale ? T.ink3 : usageTint(used), height: 3).padding(.leading, 32)
         }
         .padding(.horizontal, 16).padding(.vertical, 13)
@@ -379,19 +400,15 @@ struct PlanLimitsCard: View {
     var body: some View {
         Card(padding: 16) {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(store.planLimits.enumerated()), id: \.element.id) { i, l in
+                ForEach(Array(store.usageGroups.enumerated()), id: \.element.id) { i, l in
                     if i > 0 { Hairline(inset: 0).padding(.vertical, 16) }
                     PlanLimitsBlock(limits: l)
                 }
-                if store.link != .live && !store.planLimits.isEmpty {
+                if store.link != .live && !store.usageGroups.isEmpty {
                     Text(store.syncedLabel)
                         .font(.sans(13)).foregroundStyle(T.ink3).padding(.top, 14)
                 }
-                if store.machines.count > 1 && !store.planLimits.isEmpty {
-                    Text("Limits belong to your accounts, so every machine signed in to them draws from the same windows.")
-                        .font(.sans(14)).foregroundStyle(T.ink2).padding(.top, 16)
-                }
-                if store.planLimits.isEmpty {
+                if store.usageGroups.isEmpty {
                     Text("No signed-in plan reports its limits.").font(.sans(15)).foregroundStyle(T.ink2)
                 }
             }

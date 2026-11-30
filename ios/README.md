@@ -40,7 +40,7 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 | `Sources/Greeting.swift` | Dynamic time/weekday greeting copy |
 | `Sources/ProfileSettings.swift` | Profile, CLI quotas summary, connected Macs, appearance, GitHub merge settings, per-Mac settings |
 | `Sources/MacReadiness.swift` | Power panel (battery, keep awake, display off), Mac status, Mac Setup readiness checks, Daemon address row |
-| `Sources/Link.swift` | Link state banner, quota meters (`PlanLimitsCard`, `UsageSheet`), `needsMac` modifier |
+| `Sources/Link.swift` | Link state banner, quota meters per provider account across Macs (`PlanLimitsCard`, `UsageSheet`; `AppStore.usageGroups`), `needsMac` modifier |
 | `Sources/Machines.swift` | Connected Macs list card, `MachinePane` switcher, revoke/forget actions |
 | `Sources/NewWorkspace.swift` | Multi-select GitHub repo picker (`github.repos`), New Repo builder, live Mac `HostFolderPicker` (`fs.browse`), and live creation progress |
 | `Sources/Workspace.swift` | Workspace root view (`RepoView` + `AttachGitHubSheet` for linking local folders to GitHub) |
