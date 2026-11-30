@@ -16,6 +16,8 @@ export interface CheckResult {
   required: boolean;
   /** The vendor's desktop app is installed but its CLI is not: there is nothing to sign in to from here. */
   appOnly?: boolean;
+  /** The CLI's full path when it is the one bundled in the desktop app (it is not on PATH). */
+  bin?: string;
 }
 
 export const MIN_NODE_MAJOR = 25;
@@ -133,7 +135,11 @@ export async function checkWorkerCli(runner: Runner, cli: WorkerCli, apps: { fs?
   const l = await runner.run(found.bin, cli.login, { timeoutMs: 20_000 });
   return l.code === 0 && (cli.loginOk?.(l.stdout) ?? true)
     ? { ...base, status: "ok", detail: "installed, logged in" }
-    : { ...base, status: "warn", detail: "installed, not logged in", hint: cli.loginHint };
+    : {
+        ...base, status: "warn", detail: "installed, not logged in",
+        // The bundled CLI is not on PATH: name it by its full path.
+        ...(found.bin === cli.id ? { hint: cli.loginHint } : { hint: cli.loginHint.replace(`Run: ${cli.id}`, () => `Run: "${found.bin}"`), bin: found.bin }),
+      };
 }
 
 export async function checkDocker(runner: Runner): Promise<CheckResult> {

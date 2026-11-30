@@ -132,6 +132,11 @@ describe("desktop apps", () => {
     expect(s[1]).toMatchObject({ provider: "codex", installed: true, version: "0.150.0", signed_in: true, app: { name: "ChatGPT", version: "26.908.40834" } });
   });
 
+  it("names the bundled CLI by its path in the sign-in hint", async () => {
+    const s = await probeWorkerClis(runner({ [`${BUNDLED_CODEX} --version`]: ok("codex-cli 0.150.0\n") }), now, HOME, {}, ["codex"], files(BUNDLED_CODEX));
+    expect(s[0]).toMatchObject({ installed: true, signed_in: false, hint: `Run "${BUNDLED_CODEX}" login on the Mac` });
+  });
+
   it("keeps the CLI on PATH when there is one: the bundled CLI is never run", async () => {
     const ran: string[] = [];
     const run: Runner = { run: async (cmd, args) => (ran.push(cmd), { code: 0, stdout: cmd === "claude" && args[0] === "auth" ? '{"loggedIn":true}' : "2.1.1\n", stderr: "" }) };

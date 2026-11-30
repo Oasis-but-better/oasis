@@ -240,7 +240,8 @@ export async function probeWorkerCli(run: Runner, p: Probe, now: Date, home = ho
   const at: ProbeEnv = { bin, home, ...(dir && name ? { dir, env: { ...process.env, [name]: dir } } : {}) };
   const s = await p.signIn(run, at);
   const m = await p.models(run, at).catch(() => ({}) as Awaited<ReturnType<Probe["models"]>>);
-  const hint = dir && name ? `${p.hint} with ${name}=${dir}` : p.hint;
+  const signInHint = bin === p.bin ? p.hint : p.hint.replace(p.bin, () => `"${bin}"`);
+  const hint = dir && name ? `${signInHint} with ${name}=${dir}` : signInHint;
   return { ...base, installed: true, ...(version ? { version } : {}), ...s, ...(s.signed_in ? {} : { hint }), ...(m.models?.length ? m : {}) };
 }
 

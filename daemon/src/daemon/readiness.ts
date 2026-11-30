@@ -71,7 +71,7 @@ export function setupChecks(i: {
         : { id: p, title: v.title, status: "warn", detail: "Not installed", hint: v.install }
       : c.signed_in
         ? { id: p, title: v.title, status: "ok", detail: [`Signed in${who ? ` as ${who}` : ""}`, c.plan].filter(Boolean).join(" · ") }
-        : { id: p, title: v.title, status: "fail", detail: "Installed, not signed in", hint: v.signIn });
+        : { id: p, title: v.title, status: "fail", detail: "Installed, not signed in", hint: c.hint ?? v.signIn });
   }
   return out;
 }

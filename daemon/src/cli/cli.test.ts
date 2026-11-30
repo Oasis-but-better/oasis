@@ -155,6 +155,19 @@ describe("onboarding checks", () => {
     expect(optionalCliActions([by.agy!, by.claude!], "/Users/me").map((a) => a.id)).toEqual(["install-claude", expect.stringMatching(/skills/)]);
   });
 
+  it("signs in with the bundled CLI's own path when PATH has none", async () => {
+    const bin = "/Applications/ChatGPT.app/Contents/Resources/codex";
+    const fs = { exists: (p: string) => p === bin, list: () => [] };
+    const runner = fakeRunner((cmd, args) => {
+      if (cmd === "codex") return absent;
+      if (cmd === bin) return args[0] === "--version" ? ok("codex-cli 0.150.0\n") : { code: 1, stdout: "", stderr: "Not logged in\n" };
+      return undefined;
+    });
+    const codex = (await runChecks(runner, "v25.0.0", { fs, home: "/Users/me" })).find((r) => r.id === "codex")!;
+    expect(codex).toMatchObject({ status: "warn", bin, hint: `Run: "${bin}" login` });
+    expect(optionalCliActions([codex], "/Users/me").find((a) => a.id === "login-codex")).toMatchObject({ cmd: bin, args: ["login"] });
+  });
+
   it("reads Antigravity sign-in from /usage", async () => {
     const usage = JSON.stringify({ status: "SUCCESS", response: "Gemini Models\tWeekly Limit Remaining\t100%\t2026-11-28T13:41:57Z\n" });
     const runner = fakeRunner((cmd, args) => (cmd === "agy" && args[0] === "-p" ? ok(usage) : undefined));
