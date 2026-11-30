@@ -35,6 +35,11 @@
 		<true/>
 		<key>NSExceptionDomains</key>
 		<dict>
+			<key>100.64.0.0/10</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
 			<key>ts.net</key>
 			<dict>
 				<key>NSExceptionAllowsInsecureHTTPLoads</key>
@@ -44,5 +49,11 @@
 			</dict>
 		</dict>
 	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_oasis._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Oasis looks for Macs running Oasis on this network.</string>
 </dict>
 </plist>
