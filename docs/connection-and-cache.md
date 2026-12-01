@@ -31,4 +31,7 @@ Stored per machine ID in Application Support (`DiskCache.swift`, 200 MB cap):
 ## CLI Plan Limits
 
 - **Claude Code:** Parsed from `claude -p /usage` (`workerClis["claude-code"]` + 5h/weekly windows in `plan_limits`).
-- **Antigravity:** Parsed from `agy -p /usage --output-format json` (quota windows converted to `used = 1 - remaining`).
+- **Antigravity:** Parsed from `agy -p /usage --output-format json` (quota windows converted to `used = 1 - remaining`). Antigravity reports no email, so its limits carry no `account`.
+- **Codex:** Read from the newest local session log under `~/.codex/sessions` (the latest `token_count` `rate_limits` record, no model call). `read_at` is that record's own `timestamp`, so a log from last week shows as last week. The daemon labels it with the signed-in email only when the record is not older than `auth.json`; otherwise it stays unlabelled.
+- **Account labels:** Claude Code and Codex limits carry `account` (the email from `worker_clis`) when known. When a CLI's signed-in account changes, readings labelled with the old account are dropped.
+- **In the app:** limits show per provider account across all connected Macs. Key: provider + `account` (+ `group`) when the account is known, else provider + Mac, so unlabelled limits never merge across Macs. The newest reading per key wins, and the Macs that report it are listed. A Mac's own page shows only its own limits.

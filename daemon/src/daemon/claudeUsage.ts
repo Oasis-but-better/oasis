@@ -116,22 +116,25 @@ interface CodexRateSlot {
   resets_at?: number;
 }
 
-/** Parses the latest `token_count` `rate_limits` record from a Codex session JSONL string. */
+/** Parses the latest `token_count` `rate_limits` record from a Codex session JSONL string.
+ * `read_at` is that record's own `timestamp` when the line has a valid one, else `now`, so old data shows as old. */
 export function parseCodexUsage(jsonl: string, now: Date): PlanLimit | undefined {
   let latest: { primary?: CodexRateSlot | null; secondary?: CodexRateSlot | null; plan_type?: string | null } | undefined;
+  let stamp: string | undefined;
   for (const line of jsonl.split("\n")) {
     if (!line.includes("rate_limits")) continue;
     try {
-      const ev = JSON.parse(line) as { type?: string; payload?: { type?: string; rate_limits?: typeof latest } };
+      const ev = JSON.parse(line) as { type?: string; timestamp?: string; payload?: { type?: string; rate_limits?: typeof latest } };
       if (ev.type === "event_msg" && ev.payload?.type === "token_count" && ev.payload.rate_limits) {
         latest = ev.payload.rate_limits;
+        stamp = typeof ev.timestamp === "string" && !Number.isNaN(Date.parse(ev.timestamp)) ? new Date(ev.timestamp).toISOString() : undefined;
       }
     } catch {
       /* ignore partial line */
     }
   }
   if (!latest) return undefined;
-  const readAt = now.toISOString();
+  const readAt = stamp ?? now.toISOString();
   const toWindow = (slot: CodexRateSlot | null | undefined, fallback: PlanLimitWindow["window"]): PlanLimitWindow | null => {
     if (!slot || typeof slot.used_percent !== "number") return null;
     const mins = slot.window_minutes;

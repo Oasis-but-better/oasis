@@ -22,6 +22,8 @@ The messages between the app and a daemon. One WebSocket per Mac, at `ws://<Magi
 | `paired` | `{ token, machine: { id, model, version } }` in reply to `pair` |
 | `error` | `{ code, message? }` |
 
+A `plan_limit` is `{ provider, group?, plan?, account?, windows: [{ window, used, resets_at }], read_at }`, keyed `<provider>:<group>`. `account` is the signed-in email from `worker_clis` and is set only for Claude Code and Codex, only when known. Antigravity never has one. A reading labelled with a previous account is deleted when the CLI's account changes. `read_at` is when the numbers were read; for Codex it is the session-log record's own `timestamp`, so old data shows as old.
+
 ## Commands from the app
 
 Every command is `{"type":"command","id":"<uuid>","cmd":"…","args":{…}}`. Repeated `id`s return the stored result (idempotent); failures return `ack` with `ok: false`.

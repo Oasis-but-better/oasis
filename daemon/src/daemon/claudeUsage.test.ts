@@ -76,4 +76,12 @@ describe("antigravity & codex usage", () => {
       windows: [{ window: "30d", used: 0.22 }],
     });
   });
+
+  it("uses the log record's own timestamp as read_at, else now", () => {
+    const rl = { primary: { used_percent: 22, window_minutes: 300, resets_at: 1797868653 } };
+    const line = (extra: object) => JSON.stringify({ ...extra, type: "event_msg", payload: { type: "token_count", rate_limits: rl } });
+    expect(parseCodexUsage(line({ timestamp: "2026-11-20T10:00:00.000Z" }), now)!.read_at).toBe("2026-11-20T10:00:00.000Z");
+    expect(parseCodexUsage(line({}), now)!.read_at).toBe(now.toISOString());
+    expect(parseCodexUsage(line({ timestamp: "garbage" }), now)!.read_at).toBe(now.toISOString());
+  });
 });

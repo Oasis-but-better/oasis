@@ -548,7 +548,7 @@ final class LiveSync {
             for j in s.workspaces {
                 if let ws = Mapper.workspace(j, machine: pm.id) { workspaces.append(ws) }
             }
-            limits[pm.id] = Mapper.planLimits(Array(s.planLimits.values))
+            limits[pm.id] = Mapper.planLimits(Array(s.planLimits.values), machine: pm.id)
             if let login = s.githubLogin, !login.isEmpty { logins[pm.id] = login }
             if let root = s.workspaceRoot, !root.isEmpty { roots[pm.id] = root }
             var map: [Provider: WorkerCli] = [:]

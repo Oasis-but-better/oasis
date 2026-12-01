@@ -1,6 +1,6 @@
 // Composition root for the Oasis daemon (workspace setup manager & agent hub).
 
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -72,9 +72,10 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     let githubLoginRef: { get(): string | undefined } | undefined;
     let afterCliProbe: () => void = () => {};
 
+    // Drops readings labelled with a previous account. Unlabelled readings stay: they show their own read_at.
     const forgetOtherAccounts = (provider: WorkerProvider, email: string) => {
       for (const l of store.list<PlanLimit>("limits")) {
-        if (l.provider !== provider || l.account === email) continue;
+        if (l.provider !== provider || !l.account || l.account === email) continue;
         store.remove("limits", limitKey(l));
         bus.emit("state", { entity: "plan_limit", id: limitKey(l), value: null });
       }
@@ -94,8 +95,15 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         agyReader.read().catch(() => []),
         codexReader.read().catch(() => []),
       ]);
+      // Account labels: Claude's reading is taken now under the current sign-in, so it is labelled with it.
+      // Codex's reading comes from a session log that may predate an account switch, so it is labelled only
+      // when its own timestamp is not older than the sign-in file (auth.json); otherwise it stays unlabelled.
+      // Antigravity status carries no email: never labelled.
+      const codexAuth = join(workerHome(settingsNow(), "codex", opts.userHome) ?? join(opts.userHome ?? homedir(), ".codex"), "auth.json");
+      const codexSince = (() => { try { return statSync(codexAuth).mtimeMs; } catch { return Number.POSITIVE_INFINITY; } })();
       for (const raw of batches.flat()) {
-        const email = workerClis.find((c) => c.provider === raw.provider && c.signed_in)?.email;
+        const labelled = raw.provider === "claude-code" || (raw.provider === "codex" && Date.parse(raw.read_at) >= codexSince);
+        const email = labelled ? workerClis.find((c) => c.provider === raw.provider && c.signed_in)?.email : undefined;
         if (email) forgetOtherAccounts(raw.provider, email);
         const l: PlanLimit = email ? { ...raw, account: email } : raw;
         const k = limitKey(l);

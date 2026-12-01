@@ -1,10 +1,11 @@
 // End-to-end daemon socket tests: pairing, hello, workspace CRUD, github.repos, fs.browse, settings, keep-awake.
 
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { commitFile, sh, tmp } from "../github/testkit.ts";
+import { fixedClock } from "../core/clock.ts";
 import { createPairCode } from "../server/index.ts";
 import { startDaemon, type Daemon } from "./daemon.ts";
 
@@ -170,5 +171,75 @@ describe("workspace & host browsing e2e", () => {
     await daemon.close();
     expect(spawned[1]!.killed).toBe(true);
     await boot();
+  });
+
+  describe("plan limit accounts", () => {
+    const CLAUDE_USAGE = "Current session: 10% used\nCurrent week (all models): 20% used\n";
+    const jwt = (email: string) => `x.${Buffer.from(JSON.stringify({ email })).toString("base64url")}.y`;
+    const runner = (claudeEmail: () => string) => ({
+      async run(cmd: string, args: readonly string[]) {
+        const none = { code: 127, stdout: "", stderr: "", notFound: true };
+        if (args[0] === "--version" && ["claude", "codex", "agy"].includes(cmd)) return { code: 0, stdout: "1.0.0", stderr: "" };
+        if (cmd === "claude" && args[0] === "auth") return { code: 0, stdout: JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: claudeEmail() }), stderr: "" };
+        if (cmd === "claude" && args[0] === "-p") return { code: 0, stdout: CLAUDE_USAGE, stderr: "" };
+        if (cmd === "codex" && args[0] === "login") return { code: 0, stdout: "Logged in using ChatGPT", stderr: "" };
+        // Antigravity is signed in and reports usage, but its status has no email.
+        if (cmd === "agy" && args[0] === "-p") {
+          const g = { name: "Pro", buckets: [{ window: "5h", remaining_fraction: 0.5, reset_time: "2026-12-01T00:00:00Z" }] };
+          return { code: 0, stdout: JSON.stringify({ status: "SUCCESS", command: { data: { groups: [g] } } }), stderr: "" };
+        }
+        return none;
+      },
+    });
+    const codexLog = (timestamp: string) => {
+      mkdirSync(join(base, ".codex", "sessions"), { recursive: true });
+      writeFileSync(join(base, ".codex", "auth.json"), JSON.stringify({ tokens: { id_token: jwt("codex@example.com") } }));
+      const rl = { primary: { used_percent: 40, window_minutes: 300, resets_at: 1797868653 }, plan_type: "plus" };
+      writeFileSync(join(base, ".codex", "sessions", "a.jsonl"), JSON.stringify({ timestamp, type: "event_msg", payload: { type: "token_count", rate_limits: rl } }) + "\n");
+    };
+    const limitsAfterRefresh = async (claudeEmail: () => string) => {
+      client.ws.terminate();
+      await daemon.close();
+      const clock = fixedClock(new Date());
+      await boot({ cliRunner: runner(claudeEmail), clock });
+      // The startup read may race the first CLI probe, so read limits again once probed; poll the store.
+      expect(await client.cmd("refresh", { what: ["worker_clis"] })).toMatchObject({ ok: true });
+      clock.advance(60_000); // past the refresh debounce of the startup read
+      await client.cmd("refresh", { what: ["limits"] });
+      await new Promise<void>((res, rej) => {
+        const t0 = Date.now();
+        const tick = () => (daemon.store.list<{ account?: string }>("limits").some((l) => l.account) ? res() : Date.now() - t0 > 10_000 ? rej(new Error("no labelled limits")) : void setTimeout(tick, 20));
+        tick();
+      });
+      return new Map(daemon.store.list<{ provider: string; group?: string; account?: string; read_at: string }>("limits").map((l) => [`${l.provider}:${l.group ?? ""}`, l]));
+    };
+
+    it("labels Claude and a fresh Codex reading, never Antigravity", async () => {
+      codexLog(new Date(Date.now() + 60_000).toISOString());
+      const m = await limitsAfterRefresh(() => "me@example.com");
+      expect(m.get("claude-code:")!.account).toBe("me@example.com");
+      expect(m.get("codex:")!.account).toBe("codex@example.com");
+      expect(m.get("antigravity:Pro")).toBeDefined();
+      expect(m.get("antigravity:Pro")!.account).toBeUndefined();
+    });
+
+    it("leaves a Codex reading older than the sign-in unlabelled and keeps its own read_at", async () => {
+      codexLog("2020-01-01T00:00:00.000Z");
+      const m = await limitsAfterRefresh(() => "me@example.com");
+      expect(m.get("codex:")!.account).toBeUndefined();
+      expect(m.get("codex:")!.read_at).toBe("2020-01-01T00:00:00.000Z");
+    });
+
+    it("drops readings labelled with a previous account when the CLI account changes", async () => {
+      codexLog(new Date(Date.now() + 60_000).toISOString());
+      let email = "old@example.com";
+      const m = await limitsAfterRefresh(() => email);
+      expect(m.get("claude-code:")!.account).toBe("old@example.com");
+      email = "new@example.com";
+      expect(await client.cmd("refresh", { what: ["worker_clis"] })).toMatchObject({ ok: true });
+      await client.until(() => client.states("plan_limit").some((f) => f.id === "claude-code:" && f.value === null), "stale claude limits cleared");
+      expect(daemon.store.get("limits", "claude-code:")).toBeUndefined();
+      expect(daemon.store.get("limits", "antigravity:Pro")).toBeDefined();
+    });
   });
 });
