@@ -79,6 +79,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     let tools: ToolStatus[] = [];
     let githubLoginRef: { get(): string | undefined } | undefined;
     let afterCliProbe: () => void = () => {};
+    let firstCliProbe: Promise<void> = Promise.resolve();
 
     // Drops readings labelled with a previous account. Unlabelled readings stay: they show their own read_at.
     const forgetOtherAccounts = (provider: WorkerProvider, email: string) => {
@@ -92,6 +93,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     const refreshLimits = async (): Promise<void> => {
       const run = opts.cliRunner;
       if (!run) return;
+      // Without the accounts, the reading at start would stay unlabelled until the next one.
+      await firstCliProbe;
       const claudeReader = claudeUsageReader(run, () => clock.now(), () => {
         const e = workerHomeEnv(settingsNow(), "claude-code", opts.userHome);
         return Object.keys(e).length ? { ...process.env, ...e } : undefined;
@@ -247,7 +250,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     }));
 
     if (opts.cliRunner) {
-      void checkClis().catch(() => undefined);
+      firstCliProbe = checkClis().catch(() => undefined);
       const timer = setInterval(() => void checkClis().catch(() => undefined), 15 * 60_000);
       stops.push(() => clearInterval(timer));
     }
