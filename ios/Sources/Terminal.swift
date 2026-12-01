@@ -499,7 +499,7 @@ struct TerminalScreen: View {
             if phase != .active { T.canvas.ignoresSafeArea() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(T.canvas)
+        .background { T.canvas.ignoresSafeArea() }
         .floatingHeader {
             BackButton()
         } center: {
@@ -610,7 +610,7 @@ private struct KeyBar: View {
             .padding(.vertical, 8)
         }
         .background(T.canvas)
-        .overlay(alignment: .top) { Hairline() }
+        .overlay(alignment: .top) { Hairline(inset: 0) }
     }
 
     private func key(_ text: String, label: String, on: Bool = false, action: @escaping () -> Void) -> some View {
