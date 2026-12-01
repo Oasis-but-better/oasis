@@ -99,9 +99,7 @@ struct OnboardingView: View {
         case .mac:
             Button("Continue") { go(.connect) }.buttonStyle(.oasis(.primary))
         case .connect:
-            Button {
-                Task { if await connectModel.submit(store, completeOnboarding: false) { go(.checks) } }
-            } label: {
+            Button(action: connect) {
                 if connectModel.busy { ProgressView().tint(T.onAccent) } else { Text("Connect") }
             }
             .buttonStyle(.oasis(.primary))
@@ -154,8 +152,8 @@ struct OnboardingView: View {
 
     private var connectView: some View {
         VStack(alignment: .leading, spacing: 22) {
-            title("Connect your Mac", "Scan the QR code from oasis, or pick or type its Tailscale name below.")
-            LivePairForm(model: connectModel)
+            title("Connect your Mac", "Scan the QR code from oasis pair, or pick or type its Tailscale name below.")
+            LivePairForm(model: connectModel, connect: connect)
         }
     }
 
@@ -263,6 +261,10 @@ struct OnboardingView: View {
     }
 
     // MARK: Actions
+
+    private func connect() {
+        Task { if await connectModel.submit(store, completeOnboarding: false) { go(.checks) } }
+    }
 
     private func go(_ s: Step) {
         forward = s.rawValue >= step.rawValue

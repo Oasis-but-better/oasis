@@ -29,8 +29,11 @@ final class LivePairModel {
 /// The Macs found nearby to pick from, the Mac-name field and the error line. The caller owns the Connect button.
 struct LivePairForm: View {
     @Bindable var model: LivePairModel
+    /// Connects to `model.host`; a scanned code calls it at once.
+    var connect: () -> Void
     @Environment(AppStore.self) private var store
     @State private var browser = MacBrowser()
+    @State private var scanning = false
 
     /// Found Macs this iPhone does not have yet.
     private var nearby: [NearbyMac] {
@@ -44,8 +47,17 @@ struct LivePairForm: View {
                 Text("Macs with Oasis nearby").font(.sans(13, .semibold)).foregroundStyle(T.ink3)
                 Card {
                     if nearby.isEmpty {
-                        Row(icon: nil, title: "Looking on this network…", detail: "A Mac on another network: type its name below") {
-                            ProgressView().controlSize(.small)
+                        switch browser.phase {
+                        case .searching:
+                            Row(icon: nil, title: "Looking on this network", detail: "A Mac on another network: scan its code or type its name") {
+                                ProgressView().controlSize(.small)
+                            }
+                        case .searched:
+                            Row(icon: nil, title: browser.macs.isEmpty ? "No Macs found on this network" : "No other Macs found",
+                                detail: "Scan the Mac's code or type its name below") { EmptyView() }
+                        case .denied:
+                            Row(icon: nil, title: "Local network access is off",
+                                detail: "Turn it on in Settings, Apps, Oasis, or scan the Mac's code") { EmptyView() }
                         }
                     }
                     ForEach(Array(nearby.enumerated()), id: \.element.id) { i, mac in
@@ -60,6 +72,15 @@ struct LivePairForm: View {
                     }
                 }
             }
+            Button { scanning = true } label: {
+                HStack(spacing: 8) {
+                    Icon("camera", size: 18)
+                    Text("Scan QR code")
+                }
+            }
+            .buttonStyle(.oasis(.secondary))
+            .environment(\.fullWidthButtons, true)
+            .disabled(model.busy)
             VStack(alignment: .leading, spacing: 8) {
                 Text(nearby.isEmpty ? "Mac name" : "Or type a name").font(.sans(13, .semibold)).foregroundStyle(T.ink3)
                 TextField("macbook-pro", text: $model.host)
@@ -75,13 +96,20 @@ struct LivePairForm: View {
             .onDisappear { browser.stop() }
             // One Mac found and nothing typed: pick it, so Connect is one tap.
             .onChange(of: nearby) { if model.host.isEmpty, nearby.count == 1, let m = nearby.first { model.host = m.dns } }
+            .sheet(isPresented: $scanning) {
+                QRScanSheet { host in
+                    scanning = false
+                    model.host = host
+                    connect()
+                }
+            }
             if let error = model.error {
                 HStack(alignment: .top, spacing: 8) {
                     Icon("warning-triangle", size: 16, color: T.danger)
                     Text(error).font(.sans(13)).foregroundStyle(T.danger)
                 }
             } else {
-                Text("The Mac's name as Tailscale shows it, such as MacBook Pro or macbook-pro. `oasis` shows it at setup. Tailscale must be on, with the same account, on both.")
+                Text("The Mac's name as Tailscale shows it, such as MacBook Pro or macbook-pro. `oasis pair` shows the QR code and the name. Tailscale must be on, with the same account, on both.")
                     .font(.sans(13)).foregroundStyle(T.ink3)
             }
         }
@@ -97,8 +125,8 @@ struct LivePairSheet: View {
     var body: some View {
         NavigationStack {
             Page {
-                LivePairForm(model: model)
-                Button { Task { if await model.submit(store) { dismiss() } } } label: {
+                LivePairForm(model: model, connect: connect)
+                Button(action: connect) {
                     if model.busy { ProgressView().tint(T.onAccent) } else { Text("Connect") }
                 }
                 .buttonStyle(.oasis(.primary))
@@ -110,4 +138,6 @@ struct LivePairSheet: View {
         .presentationDetents([.large])
         .presentationBackground(T.canvas)
     }
+
+    private func connect() { Task { if await model.submit(store) { dismiss() } } }
 }

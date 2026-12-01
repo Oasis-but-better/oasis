@@ -1,4 +1,4 @@
-// Pairing codes and device tokens. Both live in the Store so the `oasis pair` CLI process
+// Pairing codes and device tokens. Both live in the Store so the terminal UI process
 // (which writes a code) and the daemon process (which checks it) share them.
 // Tokens: 256 random bits, so sha256 with a fixed domain salt is enough; only the hash is stored.
 

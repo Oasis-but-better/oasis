@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fixedClock } from "../core/clock.ts";
-import { consumePairCode } from "../server/pairing.ts";
 import { Store } from "../store/index.ts";
 import { agyUsageOk, blockingFailures, checkNode, runChecks } from "./checks.ts";
 import type { CliContext, Io } from "./context.ts";
@@ -15,7 +14,7 @@ import { machineHost } from "./daemonctl.ts";
 import { runLogs } from "./logs.ts";
 import { runCli } from "./main.ts";
 import { isSetUp, runOnboarding } from "./onboarding.ts";
-import { pairCode, pairList, pairRevoke } from "./pair.ts";
+import { pairLink, pairList, pairRevoke } from "./pair.ts";
 import { LAUNCHD_LABEL, resolvePaths } from "./paths.ts";
 import { renderQrLines } from "./qr.ts";
 import type { RunOptions, RunResult, Runner } from "./runner.ts";
@@ -254,18 +253,15 @@ describe("launchd plist", () => {
 // ---- pair ----
 
 describe("pair", () => {
-  it("writes a code and prints Tailscale deep link when running, lists and revokes devices", async () => {
+  it("prints the Tailscale deep link and no code, lists and revokes devices", async () => {
     const io = scriptedIo();
     const ctx = makeCtx(fakeRunner(healthyMac), io);
-    const { code, connectUrl } = await pairCode(ctx);
-    expect(code).toMatch(/^\d{6}$/);
+    const { connectUrl } = await pairLink(ctx);
     expect(connectUrl).toBe("oasis://connect?host=mac-mini.tail1.ts.net");
-    expect(io.out.join("\n")).toContain(code);
+    expect(io.out.join("\n")).not.toMatch(/pairing code|\b\d{6}\b/i);
     expect(io.out.join("\n")).toContain("oasis://connect?host=mac-mini.tail1.ts.net");
 
     const store = new Store({ dataDir: ctx.paths.data, clock: ctx.clock });
-    expect(consumePairCode(store, code, ctx.clock)).toBe(true);
-    expect(consumePairCode(store, code, ctx.clock)).toBe(false);
     store.addToken("abcdef0123456789abcdef", "Hiten's iPhone");
     store.close();
 
@@ -277,16 +273,6 @@ describe("pair", () => {
     io.out.length = 0;
     pairList(ctx);
     expect(io.out.join("\n")).toContain("revoked");
-  });
-
-  it("an expired code is refused", async () => {
-    const ctx = makeCtx(fakeRunner(() => ok()));
-    const { code } = await pairCode(ctx);
-    const clock = fixedClock();
-    clock.advance(6 * 60_000);
-    const store = new Store({ dataDir: ctx.paths.data });
-    expect(consumePairCode(store, code, clock)).toBe(false);
-    store.close();
   });
 });
 

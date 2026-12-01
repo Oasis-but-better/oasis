@@ -53,6 +53,8 @@
 	<array>
 		<string>_oasis._tcp</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Oasis scans the QR code your Mac shows.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Oasis looks for Macs running Oasis on this network.</string>
 </dict>

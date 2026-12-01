@@ -1,3 +1,4 @@
+import dnssd
 import Foundation
 import Network
 import Observation
@@ -18,7 +19,11 @@ struct NearbyMac: Identifiable, Equatable {
 @MainActor
 @Observable
 final class MacBrowser {
+    enum Phase { case searching, searched, denied }
+
     private(set) var macs: [NearbyMac] = []
+    private(set) var phase: Phase = .searching
+    private var settle: Task<Void, Never>?
     private var browser: NWBrowser?
 
     func start() {
@@ -28,11 +33,30 @@ final class MacBrowser {
             let found = results.compactMap(Self.mac(from:)).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             Task { @MainActor in self?.macs = found }
         }
+        b.stateUpdateHandler = { [weak self] state in
+            let denied: Bool = switch state {
+            case .waiting(.dns(let code)), .failed(.dns(let code)): code == DNSServiceErrorType(kDNSServiceErr_PolicyDenied)
+            default: false
+            }
+            let ready = state == .ready
+            Task { @MainActor in
+                guard let self else { return }
+                if denied { self.phase = .denied } else if ready, self.phase == .denied { self.phase = .searched }
+            }
+        }
         b.start(queue: .main)
+        phase = .searching
+        // Macs on the network answer within a second or two; later ones still appear.
+        settle = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, let self, self.phase == .searching else { return }
+            self.phase = .searched
+        }
         browser = b
     }
 
     func stop() {
+        settle?.cancel()
         browser?.cancel()
         browser = nil
     }
