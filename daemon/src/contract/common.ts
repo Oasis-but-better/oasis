@@ -11,4 +11,5 @@ export const isActiveProvider = (p: string): p is WorkerProvider => (ACTIVE_PROV
 
 export type MergeMethod = "squash" | "merge" | "rebase";
 
-export type KeepAwakeMode = "off" | "while_working" | "always";
+/** `while_working` is from before Oasis stopped running agents: nothing counted as work, so it never held. It now reads as `always`. */
+export type KeepAwakeMode = "off" | "while_working" | "always" | "timed";

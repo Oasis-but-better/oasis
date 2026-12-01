@@ -1,5 +1,5 @@
 // Keeps the Mac from idle-sleeping while the daemon needs it: `caffeinate -i -w <daemon pid>` (the display may still sleep).
-// `always` holds it all the time, `while_working` while a worker or a lead turn runs plus a grace period, `off` never.
+// `always` holds it all the time, `timed` until its end, `off` never. It prevents idle sleep only: a closed lid still sleeps.
 // On battery the assertion is dropped unless `keep_awake_on_battery` is set. Spawner, runner and clock are injected for tests.
 
 import { spawn } from "node:child_process";
@@ -15,7 +15,6 @@ export interface AwakeHandle {
 }
 export type AwakeSpawner = (args: string[]) => AwakeHandle;
 
-export const GRACE_MS = 2 * 60_000;
 export const BATTERY_POLL_MS = 60_000;
 export const TICK_MS = 15_000;
 
@@ -45,15 +44,14 @@ export interface KeepAwakeDeps {
   pid: number;
   mode: () => KeepAwakeMode;
   onBattery: () => boolean;
-  /** A worker runs or a lead turn is open. */
-  working: () => boolean;
+  /** End of a `timed` hold (ISO). */
+  until: () => string | undefined;
   /** Called when `held`, `reason` or the battery flag changes. */
   onChange?: (s: KeepAwakeState) => void;
 }
 
 export class KeepAwake {
   private handle: AwakeHandle | undefined;
-  private lastWork = Number.NEGATIVE_INFINITY;
   private battery = false;
   private batteryAt = Number.NEGATIVE_INFINITY;
   private last: KeepAwakeState = { held: false, reason: "Off", on_battery: false };
@@ -75,23 +73,20 @@ export class KeepAwake {
   }
 
   /** What the assertion should be right now. Pure over the inputs and the clock. */
-  private decide(): { hold: boolean; reason: string } {
+  private decide(): { hold: boolean; reason: string; until?: string } {
     const mode = this.d.mode();
     if (mode === "off") return { hold: false, reason: "Off" };
     if (this.battery && !this.d.onBattery()) return { hold: false, reason: "On battery" };
-    if (mode === "always") return { hold: true, reason: "Always on" };
-    const now = this.d.clock.now().getTime();
-    if (this.d.working()) {
-      this.lastWork = now;
-      return { hold: true, reason: "Working" };
-    }
-    if (now - this.lastWork < GRACE_MS) return { hold: true, reason: "Just finished" };
-    return { hold: false, reason: "Idle" };
+    if (mode !== "timed") return { hold: true, reason: "Always on" };
+    const until = this.d.until();
+    return until && Date.parse(until) > this.d.clock.now().getTime()
+      ? { hold: true, reason: "Timed", until }
+      : { hold: false, reason: "Timer ended" };
   }
 
   /** Applies the decision: spawns or kills caffeinate, and reports a change. Call after a setting, work or battery change. */
   evaluate(): KeepAwakeState {
-    const { hold, reason } = this.decide();
+    const { hold, reason, until } = this.decide();
     if (hold && !this.handle) {
       const h = this.d.spawner(["-i", "-w", String(this.d.pid)]);
       this.handle = h;
@@ -106,12 +101,12 @@ export class KeepAwake {
       this.handle = undefined;
       h.kill();
     }
-    return this.publish(reason);
+    return this.publish(reason, until);
   }
 
-  private publish(reason: string): KeepAwakeState {
-    const next: KeepAwakeState = { held: this.handle !== undefined, reason, on_battery: this.battery };
-    const changed = next.held !== this.last.held || next.reason !== this.last.reason || next.on_battery !== this.last.on_battery;
+  private publish(reason: string, until?: string): KeepAwakeState {
+    const next: KeepAwakeState = { held: this.handle !== undefined, reason, on_battery: this.battery, ...(until ? { until } : {}) };
+    const changed = next.held !== this.last.held || next.reason !== this.last.reason || next.on_battery !== this.last.on_battery || next.until !== this.last.until;
     this.last = next;
     if (changed) this.d.onChange?.(next);
     return next;

@@ -49,7 +49,8 @@ const commandArgs: Record<Command["cmd"], V> = {
   "settings.update": shape({
     user_name: opt(str),
     merge_method: opt(oneOf("merge", "squash", "rebase")),
-    keep_awake: opt(oneOf("off", "while_working", "always")),
+    keep_awake: opt(oneOf("off", "while_working", "always", "timed")),
+    keep_awake_minutes: opt((x) => Number.isInteger(x) && (x as number) >= 1 && (x as number) <= 1440),
     keep_awake_on_battery: opt(bool),
     delete_branch: opt(bool),
     worker_homes: opt(recOf(provider, (v) => v === null || str(v))),
@@ -70,6 +71,7 @@ const commandArgs: Record<Command["cmd"], V> = {
   "repo.graph": shape({ workspace: str, repo: str, cursor: opt(str), fresh: opt(bool) }),
   "repo.commit": shape({ workspace: str, repo: str, sha: str }),
   "device.revoke": shape({ device: str }),
+  "machine.display_off": isObj,
   "refresh": shape({ what: opt(arr(oneOf(...REFRESH_KINDS))) }),
 };
 

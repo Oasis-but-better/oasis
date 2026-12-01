@@ -2,7 +2,7 @@
 
 import type { Command } from "./commands.ts";
 import type {
-  EntityName, KeepAwakeState, Machine, PlanLimit, ReadinessCheck, Settings, ToolStatus, WorkerCliStatus, Workspace,
+  EntityName, KeepAwakeState, Machine, MachineStatus, PlanLimit, ReadinessCheck, Settings, ToolStatus, WorkerCliStatus, Workspace,
 } from "./entities.ts";
 
 // ---- From the app ----
@@ -39,6 +39,7 @@ export interface SnapshotFrame {
   tools?: ToolStatus[];
   readiness?: ReadinessCheck[];
   keep_awake?: KeepAwakeState;
+  machine_status?: MachineStatus;
   github_login?: string;
   peers: TailnetPeerInfo[];
 }

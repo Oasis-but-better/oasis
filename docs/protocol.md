@@ -16,8 +16,8 @@ The messages between the app and a daemon. One WebSocket per Mac, at `ws://<Magi
 
 | Frame | Holds |
 |---|---|
-| `snapshot` | `machine` (`id`, `name`, `host?`, `model?`, `version`, `started_at?`, `tailnet?`, `workspace_root?`), `workspaces`, `plan_limits`, `settings`, `worker_clis?`, `tools?`, `readiness?`, `keep_awake?`, `github_login?`, `peers: [{ name, host, dns }]` |
-| `state` | `{ entity, id, value }` upsert or `value: null` delete for `workspace`, `plan_limit`, `worker_cli`, `tool`, `setting` (id `"global"`), `readiness` (id `"global"`), `keep_awake` (id `"global"`), `github_login` (id `"global"`), `repo_check` (id `<workspace>\|<repo>`), plus read replies (`repo_overview`, `repo_prs`, `gh_pr`, `github_repos`, `fs_dir`, `host_dir`, `fs_file`, `repo_graph`, `repo_commit`, `workspace_inspect`) |
+| `snapshot` | `machine` (`id`, `name`, `host?`, `model?`, `version`, `started_at?`, `tailnet?`, `workspace_root?`), `workspaces`, `plan_limits`, `settings`, `worker_clis?`, `tools?`, `readiness?`, `keep_awake?`, `machine_status?`, `github_login?`, `peers: [{ name, host, dns }]` |
+| `state` | `{ entity, id, value }` upsert or `value: null` delete for `workspace`, `plan_limit`, `worker_cli`, `tool`, `setting` (id `"global"`), `readiness` (id `"global"`), `keep_awake` (id `"global"`), `machine_status` (id `"global"`, every minute: power source, battery, CPU load, memory, disk, uptime), `github_login` (id `"global"`), `repo_check` (id `<workspace>\|<repo>`), plus read replies (`repo_overview`, `repo_prs`, `gh_pr`, `github_repos`, `fs_dir`, `host_dir`, `fs_file`, `repo_graph`, `repo_commit`, `workspace_inspect`) |
 | `ack` | `{ id, ok, error?, result? }` acknowledging a command. Command-specific results include `workspace.create` -> `{ workspace }` and `workspace.delete` -> `{ deleted, blocked? }` |
 | `paired` | `{ token, machine: { id, model, version } }` in reply to `pair` |
 | `error` | `{ code, message? }` |
@@ -52,9 +52,10 @@ Every command is `{"type":"command","id":"<uuid>","cmd":"…","args":{…}}`. Re
 | `fs.read` | No (read) | `{ workspace, path, offset? }` -> chunked base64 `state` entity `fs_file` (`1 MiB` per chunk) |
 | `repo.graph` | No (read) | `{ workspace, repo, cursor?, fresh? }` -> `state` entity `repo_graph`, id `<workspace>\|<repo>\|<cursor or 0>` |
 | `repo.commit` | No (read) | `{ workspace, repo, sha }` -> `state` entity `repo_commit`, id `<workspace>\|<repo>\|<sha>` |
-| `settings.update` | Yes | `{ user_name?, merge_method?, keep_awake?, keep_awake_on_battery?, delete_branch?, worker_homes? }` |
+| `settings.update` | Yes | `{ user_name?, merge_method?, keep_awake? ("off" \| "always" \| "timed"; old "while_working" reads as "always"), keep_awake_minutes? (with "timed", 1 to 1440), keep_awake_on_battery?, delete_branch?, worker_homes? }` |
+| `machine.display_off` | No | `{}` -> turns the display off; the Mac stays awake |
 | `device.revoke` | Yes | `{ device }` |
-| `refresh` | No | `{ what?: ("limits" \| "worker_clis" \| "tools" \| "repos" \| "readiness")[] }` |
+| `refresh` | No | `{ what?: ("limits" \| "worker_clis" \| "tools" \| "repos" \| "readiness" \| "machine")[] }` |
 
 ## Joining & Tailnet Trust
 

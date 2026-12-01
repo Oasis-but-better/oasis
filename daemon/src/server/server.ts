@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
 import type { RawData } from "ws";
 import type {
-  AckFrame, ClientFrame, CommandName, HelloFrame, KeepAwakeState, ReadinessCheck, ServerFrame, StateFrame, ToolStatus, TypedCommandFrame, WorkerCliStatus,
+  AckFrame, ClientFrame, CommandName, HelloFrame, KeepAwakeState, MachineStatus, ReadinessCheck, ServerFrame, StateFrame, ToolStatus, TypedCommandFrame, WorkerCliStatus,
 } from "../contract/index.ts";
 import { parseClientFrame } from "../contract/index.ts";
 import { systemClock } from "../core/clock.ts";
@@ -70,6 +70,7 @@ export interface ServerOptions {
   tools?: () => ToolStatus[];
   readiness?: () => ReadinessCheck[];
   keepAwake?: () => KeepAwakeState | undefined;
+  machineStatus?: () => MachineStatus | undefined;
   githubLogin?: () => string | undefined;
   tailnet?: Tailnet;
   tailnetPort?: number;
@@ -131,7 +132,7 @@ export function createServer(opts: ServerOptions): OasisServer {
     const machine = self?.shortName
       ? { ...base, host: self.shortName, ...(self.hostName ? { name: self.hostName } : {}), ...(tailnetDomain ? { tailnet: tailnetDomain } : {}) }
       : base;
-    return buildSnapshot(store, machine, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.readiness, opts.keepAwake);
+    return buildSnapshot(store, machine, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.readiness, opts.keepAwake, opts.machineStatus);
   };
 
   function onHello(c: Conn, f: HelloFrame) {

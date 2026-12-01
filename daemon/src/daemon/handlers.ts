@@ -1,6 +1,7 @@
 // Settings handler and the reader for read commands.
 
 import type { CommandArgs, CommandName, Settings, WorkerProvider, Workspace, WorkspaceInspect } from "../contract/index.ts";
+import type { Runner } from "../cli/runner.ts";
 import type { Clock, CommandContext, CommandHandler } from "../core/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { GitHub } from "../github/gh.ts";
@@ -43,7 +44,14 @@ export function createSettingsHandlers(): AnyHandler[] {
         else delete next.user_name;
       }
       if (args.merge_method !== undefined) next.merge_method = args.merge_method;
-      if (args.keep_awake !== undefined) next.keep_awake = args.keep_awake;
+      if (args.keep_awake !== undefined) {
+        next.keep_awake = args.keep_awake;
+        delete next.keep_awake_until;
+        if (args.keep_awake === "timed") {
+          if (!args.keep_awake_minutes) throw new Error("timed keep awake needs keep_awake_minutes");
+          next.keep_awake_until = new Date(ctx.clock.now().getTime() + args.keep_awake_minutes * 60_000).toISOString();
+        }
+      }
       if (args.keep_awake_on_battery !== undefined) next.keep_awake_on_battery = args.keep_awake_on_battery;
       if (args.delete_branch !== undefined) next.delete_branch = args.delete_branch;
       if (args.worker_homes !== undefined) {
@@ -64,6 +72,20 @@ export function createSettingsHandlers(): AnyHandler[] {
     },
   };
   return [settingsUpdate] as unknown as AnyHandler[];
+}
+
+/** Turns the display off now. `pmset displaysleepnow` needs no admin rights; the Mac stays awake. */
+export function createMachineHandlers(runner: Runner): AnyHandler[] {
+  const displayOff: CommandHandler<"machine.display_off", undefined> = {
+    cmd: "machine.display_off",
+    async prepare() {
+      const r = await runner.run("pmset", ["displaysleepnow"], { timeoutMs: 5_000 });
+      if (r.code !== 0) throw new Error("the display did not turn off");
+      return undefined;
+    },
+    apply: () => ({ ok: true }),
+  };
+  return [displayOff] as unknown as AnyHandler[];
 }
 
 export function createReader(deps: {

@@ -220,7 +220,8 @@ struct MacSettings: View {
             }
         }
 
-        KeepAwakeSection()
+        PowerSection()
+        MacStatusSection()
         ReadinessSection()
 
         SectionLabel(text: "Agent CLIs")

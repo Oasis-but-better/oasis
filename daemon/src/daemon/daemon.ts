@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
-  KeepAwakeState, PlanLimit, ReadinessCheck, Settings, ToolStatus, WorkerCliStatus, WorkerProvider,
+  KeepAwakeState, MachineStatus, PlanLimit, ReadinessCheck, Settings, ToolStatus, WorkerCliStatus, WorkerProvider,
 } from "../contract/index.ts";
 import { ACTIVE_PROVIDERS } from "../contract/index.ts";
 import { createBus, systemClock, type BusTopics, type Clock } from "../core/index.ts";
@@ -19,9 +19,10 @@ import type { Runner } from "../cli/runner.ts";
 import { agyUsageReader, claudeUsageReader, codexUsageReader } from "./claudeUsage.ts";
 import { createGithubLogin } from "./githubLogin.ts";
 import { KeepAwake, realSpawner, type AwakeSpawner } from "./keepAwake.ts";
+import { readMachineStatus, STATUS_EVERY_MS } from "./machineStatus.ts";
 import { runReadiness, setupChecks } from "./readiness.ts";
 import { LIMITS_EVERY_MS, Refresher, createRefreshHandler, startEvery } from "./refresh.ts";
-import { createReader, createSettingsHandlers, wrapCreateReplies } from "./handlers.ts";
+import { createMachineHandlers, createReader, createSettingsHandlers, wrapCreateReplies } from "./handlers.ts";
 import { probeTools } from "./toolStatus.ts";
 import { probeWorkerClis } from "./workerStatus.ts";
 import { workerHome, workerHomeEnv } from "./workerHomes.ts";
@@ -142,6 +143,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     const repos = new RepoReader({ store, gh, clock });
 
     let awake: KeepAwake | undefined;
+    let machineStatus: MachineStatus | undefined;
     let readiness: ReadinessCheck[] = [];
     let readinessBusy = false;
     let readinessAgain = false;
@@ -172,6 +174,12 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       }
     };
 
+    const readStatus = async (): Promise<void> => {
+      if (!opts.cliRunner) return;
+      machineStatus = await readMachineStatus(opts.cliRunner, clock.now(), userHome);
+      bus.emit("state", { entity: "machine_status", id: "global", value: machineStatus });
+    };
+
     const refresher = new Refresher({
       limits: refreshLimits,
       worker_clis: checkClis,
@@ -182,12 +190,14 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         await checkReadiness();
       },
       repos: async () => repos.clear(),
+      machine: readStatus,
     }, clock);
 
     const all = wrapCreateReplies([
       ...createWorkspaceHandlers({ manager: workspaces }),
       ...createRepoAndPrHandlers({ gh, repos, clock }),
       ...createSettingsHandlers(),
+      ...(opts.cliRunner ? createMachineHandlers(opts.cliRunner) : []),
       createRefreshHandler(refresher),
     ]);
 
@@ -197,9 +207,9 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         runner: opts.cliRunner ?? { run: async () => ({ code: 1, stdout: "", stderr: "" }) },
         clock,
         pid: process.pid,
-        mode: () => settingsNow()?.keep_awake ?? "while_working",
+        mode: () => settingsNow()?.keep_awake ?? "always",
         onBattery: () => settingsNow()?.keep_awake_on_battery === true,
-        working: () => false,
+        until: () => settingsNow()?.keep_awake_until,
         onChange: (v: KeepAwakeState) => {
           bus.emit("state", { entity: "keep_awake", id: "global", value: v });
           void checkReadiness().catch(() => undefined);
@@ -256,8 +266,14 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       tools: () => tools,
       readiness: () => readiness,
       keepAwake: () => awake?.state,
+      machineStatus: () => machineStatus,
       ...(githubLogin ? { githubLogin: githubLogin.get } : {}),
     });
+
+    if (opts.cliRunner) {
+      void readStatus().catch(() => undefined);
+      stops.push(startEvery(() => void readStatus().catch(() => undefined), STATUS_EVERY_MS));
+    }
 
     const { host, port } = await server.listen();
     closers.unshift(() => server.close());

@@ -88,7 +88,7 @@ enum Mapper {
 
     static func keepAwake(_ j: JSON) -> KeepAwakeState? {
         guard let held = j["held"]?.bool else { return nil }
-        return KeepAwakeState(held: held, reason: j["reason"]?.string ?? "", onBattery: j["on_battery"]?.bool ?? false)
+        return KeepAwakeState(held: held, reason: j["reason"]?.string ?? "", onBattery: j["on_battery"]?.bool ?? false, until: j["until"]?.string.flatMap(Wire.date))
     }
 
     /// Plan limits fold per provider. A provider with several groups (Antigravity) keeps each window's group.
