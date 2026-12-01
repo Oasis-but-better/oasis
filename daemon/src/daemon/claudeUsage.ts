@@ -53,13 +53,13 @@ export function parseClaudeUsage(text: string, now: Date): PlanLimitWindow[] {
   return out;
 }
 
-/** A limit reader for Claude Code that runs `claude -p /usage` in a temp folder. */
-export function claudeUsageReader(run: Runner, now: () => Date, env?: () => NodeJS.ProcessEnv | undefined): { provider: "claude-code"; read(): Promise<PlanLimit[]> } {
+/** A limit reader for Claude Code that runs `claude -p /usage` in a temp folder. `bin`: the program to run (default `claude`). */
+export function claudeUsageReader(run: Runner, now: () => Date, env?: () => NodeJS.ProcessEnv | undefined, bin?: () => Promise<string>): { provider: "claude-code"; read(): Promise<PlanLimit[]> } {
   return {
     provider: "claude-code",
     async read() {
       const e = env?.();
-      const r = await run.run("claude", ["-p", "/usage"], { cwd: tmpdir(), timeoutMs: 40_000, ...(e ? { env: e } : {}) });
+      const r = await run.run((await bin?.()) ?? "claude", ["-p", "/usage"], { cwd: tmpdir(), timeoutMs: 40_000, ...(e ? { env: e } : {}) });
       if (r.code !== 0) return [];
       const windows = parseClaudeUsage(r.stdout, now());
       return windows.length ? [{ provider: "claude-code", windows, read_at: now().toISOString() }] : [];

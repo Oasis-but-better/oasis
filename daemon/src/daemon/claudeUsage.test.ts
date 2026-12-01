@@ -30,6 +30,16 @@ describe("claude /usage", () => {
   });
 });
 
+describe("claude usage binary", () => {
+  it("runs the program it is given (the bundled CLI), and `claude` by default", async () => {
+    const ran: string[] = [];
+    const run = { run: async (cmd: string) => (ran.push(cmd), { code: 0, stdout: TEXT, stderr: "" }) };
+    await claudeUsageReader(run, () => now, undefined, async () => "/bundled/claude").read();
+    await claudeUsageReader(run, () => now).read();
+    expect(ran).toEqual(["/bundled/claude", "claude"]);
+  });
+});
+
 describe("antigravity & codex usage", () => {
   it("parses grouped antigravity /usage JSON into PlanLimit rows", async () => {
     const json = JSON.stringify({

@@ -1,6 +1,6 @@
 // First-run setup in TUI:
 //   1. Startup & core features (node, git; installable/fixable gh & Tailscale; optional Xcode)
-//   2. Optional Agent CLIs & agent-kit skills (skippable, or install/sign in right here)
+//   2. Optional agent desktop apps (and their CLIs) & agent-kit skills (skippable, or install/sign in right here)
 //   3. Workspace Home (~/.oasis & ~/Workspaces or ~/Oasis)
 //   4. Tailscale QR & LaunchAgent autostart
 
@@ -21,7 +21,7 @@ import { Hint, Note, Pick } from "./ui.tsx";
 
 const STEPS = [
   "Startup & core features",
-  "Agent CLIs & skills (optional)",
+  "Agent apps & skills (optional)",
   "Workspace Home",
   "Tailscale & autostart",
 ];
@@ -136,7 +136,7 @@ function OptionalClisStep({
   const [busy, setBusy] = useState<string>();
   const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
 
-  if (!results) return <Text dimColor>checking optional Agent CLIs…</Text>;
+  if (!results) return <Text dimColor>checking optional agent apps…</Text>;
   const clis = results.filter((r) => CLI_IDS.has(r.id));
   const skillsOk = missingSkills().length === 0;
   const actions = optionalCliActions(clis, svc.ctx.paths.userHome);
@@ -151,7 +151,8 @@ function OptionalClisStep({
 
   return (
     <Box flexDirection="column">
-      <Text dimColor>Optional: install or sign in to AI CLIs and agent-kit skills, or skip for now.</Text>
+      <Text dimColor>Optional: the Claude app, the ChatGPT app (for Codex) and the Antigravity app, then their CLIs, and agent-kit skills. Skip for now if you like.</Text>
+      <Text dimColor>Antigravity still needs its agy CLI for sign-in and usage.</Text>
       <Box marginTop={1} flexDirection="column">
         {clis.flatMap((r, i) => formatCheck(r).map((l, j) => (
           <Text key={`${i}-${j}`} color={r.status === "ok" ? "green" : "yellow"}>{l}</Text>

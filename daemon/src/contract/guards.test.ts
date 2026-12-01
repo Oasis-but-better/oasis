@@ -53,4 +53,12 @@ describe("workspace and github commands", () => {
     expect(frame("pr.merge", { workspace: "w", repo: "me/app", number: 42, method: "squash", delete_branch: true }).ok).toBe(true);
     expect(frame("pr.close", { workspace: "w", repo: "me/app", number: 42 }).ok).toBe(true);
   });
+
+  it("validates workspace.open_app: a workspace and a provider that has a desktop app", () => {
+    expect(COMMAND_NAMES).toContain("workspace.open_app");
+    for (const provider of ["claude-code", "codex", "antigravity"]) expect(frame("workspace.open_app", { workspace: "w", provider }).ok).toBe(true);
+    expect(frame("workspace.open_app", { workspace: "w", provider: "kimi" }).ok).toBe(false);
+    expect(frame("workspace.open_app", { workspace: "w" }).ok).toBe(false);
+    expect(frame("workspace.open_app", { provider: "codex" }).ok).toBe(false);
+  });
 });

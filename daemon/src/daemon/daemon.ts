@@ -17,7 +17,9 @@ import { FileReader, WorkspaceManager, createWorkspaceHandlers } from "../worksp
 import { resolvePaths } from "../cli/paths.ts";
 import type { Runner } from "../cli/runner.ts";
 import { agyUsageReader, claudeUsageReader, codexUsageReader } from "./claudeUsage.ts";
+import { resolveCli, type AppFs } from "./desktopApps.ts";
 import { createGithubLogin } from "./githubLogin.ts";
+import { createOpenAppHandler } from "./openApp.ts";
 import { KeepAwake, realSpawner, type AwakeSpawner } from "./keepAwake.ts";
 import { readMachineStatus, STATUS_EVERY_MS } from "./machineStatus.ts";
 import { runReadiness, setupChecks } from "./readiness.ts";
@@ -40,6 +42,8 @@ export interface DaemonOptions {
   plistPath?: string;
   userHome?: string;
   skillsReady?: () => boolean;
+  /** Where to look for the vendors' desktop apps and their CLIs; the real disk by default. */
+  appFs?: AppFs;
   limitsEveryMs?: number;
 }
 
@@ -82,12 +86,13 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     };
 
     const refreshLimits = async (): Promise<void> => {
-      if (!opts.cliRunner) return;
-      const claudeReader = claudeUsageReader(opts.cliRunner, () => clock.now(), () => {
+      const run = opts.cliRunner;
+      if (!run) return;
+      const claudeReader = claudeUsageReader(run, () => clock.now(), () => {
         const e = workerHomeEnv(settingsNow(), "claude-code", opts.userHome);
         return Object.keys(e).length ? { ...process.env, ...e } : undefined;
-      });
-      const agyReader = agyUsageReader(opts.cliRunner, () => clock.now());
+      }, async () => (await resolveCli(run, "claude-code", "claude", opts.appFs, userHome)).bin);
+      const agyReader = agyUsageReader(run, () => clock.now());
       const codexReader = codexUsageReader(() => clock.now(), () => workerHome(settingsNow(), "codex", opts.userHome) ?? join(opts.userHome ?? homedir(), ".codex"));
 
       const batches = await Promise.all([
@@ -121,7 +126,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         const d = workerHome(settingsNow(), p, opts.userHome);
         if (d) dirs[p] = d;
       }
-      const next = await probeWorkerClis(opts.cliRunner, clock.now(), opts.userHome, dirs, ACTIVE_PROVIDERS);
+      const next = await probeWorkerClis(opts.cliRunner, clock.now(), opts.userHome, dirs, ACTIVE_PROVIDERS, opts.appFs);
       for (const s of next) {
         const old = workerClis.find((o) => o.provider === s.provider);
         const key = (x: WorkerCliStatus) => JSON.stringify({ ...x, checked_at: "" });
@@ -206,6 +211,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       ...createRepoAndPrHandlers({ gh, repos, clock }),
       ...createSettingsHandlers(),
       ...(opts.cliRunner ? createMachineHandlers(opts.cliRunner) : []),
+      ...(opts.cliRunner ? [createOpenAppHandler({ run: opts.cliRunner, ...(opts.appFs ? { fs: opts.appFs } : {}), home: userHome })] : []),
       createRefreshHandler(refresher),
     ]);
 

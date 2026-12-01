@@ -116,6 +116,9 @@ struct WorkerCli: Equatable {
     var currentModel: String?
     var email: String?
     var configDir: String?
+    /// The vendor's desktop app on the Mac, when installed (its bundle name and version). `installed` is about the CLI.
+    var appName: String?
+    var appVersion: String?
 }
 
 enum MergeMethod: String, CaseIterable {
@@ -378,7 +381,7 @@ final class AppStore {
     func listedProviders(for m: String) -> [Provider] {
         let clis = workerClis(for: m)
         if clis.isEmpty { return Provider.allCases }
-        let active = Provider.allCases.filter { clis[$0]?.installed == true || clis[$0]?.signedIn == true }
+        let active = Provider.allCases.filter { clis[$0]?.installed == true || clis[$0]?.signedIn == true || clis[$0]?.appName != nil }
         return active.isEmpty ? Provider.allCases : active
     }
 
@@ -594,6 +597,14 @@ final class AppStore {
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
         _ = try await live.commandAsync("repo.remove", .obj(["workspace": .string(id), "repo": .string(repo)]),
                                         machine: machine(of: id), timeoutSeconds: 30)
+    }
+
+    /// Opens the provider's desktop app on the Mac for the workspace's folder. Returns false when the app opened without the folder.
+    func openApp(_ ws: String, _ provider: Provider) async throws -> Bool {
+        guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
+        let r = try await live.commandAsync("workspace.open_app", .obj(["workspace": .string(ws), "provider": .string(provider.wire)]),
+                                            machine: machine(of: ws), timeoutSeconds: 20)
+        return r?["with_folder"]?.bool ?? true
     }
 
     // MARK: Git & PR commands

@@ -243,3 +243,22 @@ describe("workspace & host browsing e2e", () => {
     });
   });
 });
+
+describe("workspace.open_app e2e", () => {
+  it("opens the app for the workspace's own folder, and is refused over the socket when the app is missing", async () => {
+    client.ws.terminate();
+    await daemon.close();
+    const opened: string[][] = [];
+    const apps = new Set(["/Applications/Claude.app"]);
+    await boot({
+      cliRunner: { run: async (cmd, args) => (cmd === "/usr/bin/open" ? (opened.push([...args]), { code: 0, stdout: "", stderr: "" }) : { code: 127, stdout: "", stderr: "", notFound: true }) },
+      appFs: { exists: (p) => apps.has(p) || p === repo, list: () => [] },
+    });
+    await client.cmd("workspace.create", { name: "Pebble", source: { kind: "folder", path: repo } });
+    expect(await client.cmd("workspace.open_app", { workspace: "pebble", provider: "claude-code" })).toMatchObject({ ok: true, result: { opened: true, app: "Claude", with_folder: true } });
+    expect(opened).toEqual([["-a", "/Applications/Claude.app", `claude://code/new?folder=${encodeURIComponent(repo)}`]]);
+    expect(await client.cmd("workspace.open_app", { workspace: "pebble", provider: "codex" })).toMatchObject({ ok: false, error: expect.stringContaining("not installed") });
+    expect(await client.cmd("workspace.open_app", { workspace: "pebble", provider: "kimi" })).toMatchObject({ ok: false });
+  });
+});
+

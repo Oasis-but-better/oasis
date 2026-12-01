@@ -1,6 +1,6 @@
 // Hand-written guards: check required fields and their primitive types, ignore extra fields.
 
-import { COMMAND_NAMES, REFRESH_KINDS } from "./commands.ts";
+import { COMMAND_NAMES, DESKTOP_APP_PROVIDERS, REFRESH_KINDS } from "./commands.ts";
 import { WORKER_PROVIDERS } from "./common.ts";
 import { ENTITY_NAMES } from "./entities.ts";
 import type { Command } from "./commands.ts";
@@ -43,6 +43,7 @@ const commandArgs: Record<Command["cmd"], V> = {
   "workspace.restore": shape({ workspace: str }),
   "workspace.delete": shape({ workspace: str, force: opt(bool) }),
   "workspace.inspect": shape({ workspace: str }),
+  "workspace.open_app": shape({ workspace: str, provider: oneOf(...DESKTOP_APP_PROVIDERS) }),
   "repo.add": shape({ workspace: str, repo: str, create: opt(bool), private: opt(bool) }),
   "repo.attach_github": shape({ workspace: str, path: opt(str), repo: str, private: opt(bool), create: opt(bool) }),
   "repo.remove": shape({ workspace: str, repo: str }),

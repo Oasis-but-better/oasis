@@ -45,22 +45,22 @@ export function optionalCliActions(results: readonly CheckResult[], userHome: st
   const claude = byId(results, "claude");
   if (claude?.status === "missing") {
     out.push({ id: "install-claude", label: "Install Claude Code (npm i -g @anthropic-ai/claude-code)", cmd: "npm", args: ["install", "-g", "@anthropic-ai/claude-code"], interactive: false });
-  } else if (claude?.status === "warn") {
-    out.push({ id: "login-claude", label: "Sign in to Claude Code (claude auth login)", cmd: "claude", args: ["auth", "login"], interactive: true });
+  } else if (claude?.status === "warn" && !claude.appOnly) {
+    out.push({ id: "login-claude", label: "Sign in to Claude Code (claude auth login)", cmd: claude.bin ?? "claude", args: ["auth", "login"], interactive: true });
   }
 
   const agy = byId(results, "agy");
   if (agy?.status === "missing") {
-    out.push({ id: "open-agy-web", label: "Open antigravity.google to download Antigravity", cmd: "open", args: ["https://antigravity.google"], interactive: false });
-  } else if (agy?.status === "warn") {
+    out.push({ id: "open-agy-web", label: "Open antigravity.google to download the Antigravity app", cmd: "open", args: ["https://antigravity.google"], interactive: false });
+  } else if (agy?.status === "warn" && !agy.appOnly) {
     out.push({ id: "login-agy", label: "Sign in to Antigravity (agy)", cmd: "agy", args: [], interactive: true });
   }
 
   const codex = byId(results, "codex");
   if (codex?.status === "missing") {
     out.push({ id: "install-codex", label: "Install Codex (npm i -g @openai/codex)", cmd: "npm", args: ["install", "-g", "@openai/codex"], interactive: false });
-  } else if (codex?.status === "warn") {
-    out.push({ id: "login-codex", label: "Sign in to Codex (codex login)", cmd: "codex", args: ["login"], interactive: true });
+  } else if (codex?.status === "warn" && !codex.appOnly) {
+    out.push({ id: "login-codex", label: "Sign in to Codex (codex login)", cmd: codex.bin ?? "codex", args: ["login"], interactive: true });
   }
 
   const kitDir = join(userHome, "agent-kit");

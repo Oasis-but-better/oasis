@@ -17,10 +17,25 @@ export interface ReadinessDeps {
   setup?: () => ReadinessCheck[];
 }
 
-const VENDOR_SETUP: Partial<Record<WorkerProvider, { title: string; install: string; signIn: string }>> = {
-  "claude-code": { title: "Claude Code", install: "Run: npm i -g @anthropic-ai/claude-code", signIn: "Run: claude auth login" },
-  antigravity: { title: "Antigravity", install: "Install Antigravity from antigravity.google", signIn: "Run agy on the Mac and sign in" },
-  codex: { title: "Codex", install: "Run: npm i -g @openai/codex", signIn: "Run: codex login" },
+const VENDOR_SETUP: Partial<Record<WorkerProvider, { title: string; app: string; install: string; appOnly: string; signIn: string }>> = {
+  "claude-code": {
+    title: "Claude Code", app: "Claude app",
+    install: "Install the Claude app from claude.ai/download, or the CLI: npm i -g @anthropic-ai/claude-code",
+    appOnly: "Install the claude CLI: npm i -g @anthropic-ai/claude-code",
+    signIn: "Run: claude auth login",
+  },
+  antigravity: {
+    title: "Antigravity", app: "Antigravity app",
+    install: "Install the Antigravity app from antigravity.google, and the agy CLI",
+    appOnly: "Install the agy CLI. Oasis needs it for sign-in and usage",
+    signIn: "Run agy on the Mac and sign in",
+  },
+  codex: {
+    title: "Codex", app: "ChatGPT app",
+    install: "Install the ChatGPT app (it includes Codex), or the CLI: npm i -g @openai/codex",
+    appOnly: "Install the codex CLI: npm i -g @openai/codex",
+    signIn: "Run: codex login",
+  },
 };
 
 export function setupChecks(i: {
@@ -51,10 +66,12 @@ export function setupChecks(i: {
     if (!v || !c) continue;
     const who = c.email ?? c.account;
     out.push(!c.installed
-      ? { id: p, title: v.title, status: "warn", detail: "Not installed", hint: v.install }
+      ? c.app
+        ? { id: p, title: v.title, status: "warn", detail: `${v.app} installed, no CLI`, hint: v.appOnly }
+        : { id: p, title: v.title, status: "warn", detail: "Not installed", hint: v.install }
       : c.signed_in
         ? { id: p, title: v.title, status: "ok", detail: [`Signed in${who ? ` as ${who}` : ""}`, c.plan].filter(Boolean).join(" · ") }
-        : { id: p, title: v.title, status: "fail", detail: "Installed, not signed in", hint: v.signIn });
+        : { id: p, title: v.title, status: "fail", detail: "Installed, not signed in", hint: c.hint ?? v.signIn });
   }
   return out;
 }
