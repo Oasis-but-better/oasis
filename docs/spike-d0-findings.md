@@ -33,4 +33,4 @@ Run on 2026-12-03 on the owner's Mac, in a throwaway git repo, with tiny prompts
 
 **Fixtures:** `daemon/src/agents/fixtures/*.ndjson`: plain answer, resume, bad resume, MCP reply, ask then stop, resume after ask, denial (Claude synthetic, agy real), MCP tool error. Scrubbed: home path, hook output, tool lists, ids of requests, emails and tokens.
 
-**Side effect on this Mac:** the 40+ spike runs left agy conversations in `~/.gemini/antigravity-cli`. Real runs registered the MCP server `oasis-dev` in agy's global config (see `agy mcp list`).
+**Side effect on this Mac:** the 40+ spike runs left agy conversations in `~/.gemini/antigravity-cli`. Real runs registered the MCP server `oasis-dev` in agy's global config; it was removed afterwards (`agy mcp remove oasis-dev`).
