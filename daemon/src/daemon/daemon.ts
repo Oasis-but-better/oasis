@@ -14,7 +14,7 @@ import { SETTINGS_ID, createRepoAndPrHandlers, execRunner, GitHub, RepoReader } 
 import { createServer, createTailnet, type MachineInfo, type OasisServer, type Tailnet } from "../server/index.ts";
 import { Store } from "../store/index.ts";
 import { TerminalManager, nodePtySpawner, type PtySpawner } from "../terminal/index.ts";
-import { FileReader, WorkspaceManager, createWorkspaceHandlers } from "../workspace/index.ts";
+import { FileReader, WorkspaceManager, createWorkspaceHandlers, healMovedWorkspaces } from "../workspace/index.ts";
 import { resolvePaths } from "../cli/paths.ts";
 import type { Runner } from "../cli/runner.ts";
 import { agyUsageReader, claudeUsageReader, codexUsageReader } from "./claudeUsage.ts";
@@ -73,6 +73,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   try {
     const gh = new GitHub(opts.gh ?? execRunner("gh"));
     const workspaces = new WorkspaceManager(gh, opts.workspacesRoot, userHome);
+    healMovedWorkspaces(store, bus, workspaces.root);
     const settingsNow = () => store.get<Partial<Settings>>("settings", SETTINGS_ID);
 
     let workerClis: WorkerCliStatus[] = [];
