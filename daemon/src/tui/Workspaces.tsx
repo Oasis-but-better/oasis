@@ -5,6 +5,10 @@ import { Fragment, useEffect, useState, type ReactElement } from "react";
 import type { RepoCheckResult, Workspace, WorkspaceSource } from "../contract/index.ts";
 import type { DaemonClient } from "./client.ts";
 import { Hint, Note, Pick, TextField, Title } from "./ui.tsx";
+import { BranchView, RepoDetailView } from "./workspace/RepoDetail.tsx";
+import { WorkspaceLane } from "./workspace/Lane.tsx";
+
+export { WorkspaceLane };
 
 type Flow =
   | { f: "list" }
@@ -13,6 +17,7 @@ type Flow =
   | { f: "new-vis"; repo: string }
   | { f: "new-name"; source: WorkspaceSource }
   | { f: "detail"; id: string }
+  | { f: "lane"; id: string }
   | { f: "rename"; id: string }
   | { f: "add-repo"; id: string }
   | { f: "attach-github"; id: string }
@@ -159,6 +164,7 @@ export function Workspaces({ client, onBack }: { client: DaemonClient; onBack: (
         if (!w) return <Gone onBack={() => setFlow({ f: "list" })} />;
         const hasChecks = w.repos.some((r) => Boolean(r.check));
         const actions = [
+          "Open workspace (repos, git, files)",
           ...(w.repos.length > 0 ? ["Repos & git"] : []),
           "Rename workspace",
           "Add a repo",
@@ -183,7 +189,8 @@ export function Workspaces({ client, onBack }: { client: DaemonClient; onBack: (
                 onSelect={(a) => {
                   setMsg(undefined);
                   setCheckTail(undefined);
-                  if (a === "Repos & git") {
+                  if (a.startsWith("Open workspace")) setFlow({ f: "lane", id: w.id });
+                  else if (a === "Repos & git") {
                     if (w.repos.length === 1 && w.repos[0]) setFlow({ f: "repo-detail", id: w.id, repo: w.repos[0].id });
                     else setFlow({ f: "repo-pick", id: w.id });
                   }
@@ -205,6 +212,11 @@ export function Workspaces({ client, onBack }: { client: DaemonClient; onBack: (
             <Hint>→/Enter open · ←/Esc back</Hint>
           </Box>
         );
+      }
+      case "lane": {
+        const w = find(flow.id);
+        if (!w) return <Gone onBack={() => setFlow({ f: "list" })} />;
+        return <WorkspaceLane client={client} workspace={w} onBack={() => setFlow({ f: "detail", id: flow.id })} />;
       }
       case "repo-pick": {
         const w = find(flow.id);
@@ -232,28 +244,16 @@ export function Workspaces({ client, onBack }: { client: DaemonClient; onBack: (
             onBack={() => setFlow({ f: "detail", id: flow.id })}
           />
         );
-      case "repo-branch": {
-        const ov = client.state.repoOverviews[`${flow.id}|${flow.repo}`];
-        const branches = ov?.branches ?? [];
+      case "repo-branch":
         return (
-          <Box flexDirection="column">
-            <Title>Switch branch · {flow.repo}</Title>
-            <Pick
-              items={branches}
-              match={(b) => b.name}
-              render={(b, sel) => (
-                <Text bold={sel}>
-                  {b.current ? "* " : "  "}{b.name} <Text dimColor>{b.ahead || b.behind ? `↑${b.ahead} ↓${b.behind}` : ""}</Text>
-                </Text>
-              )}
-              onSelect={(b) => void run(client.command("repo.checkout", { workspace: flow.id, repo: flow.repo, branch: b.name }), `checked out ${b.name}`, { f: "repo-detail", id: flow.id, repo: flow.repo })}
-              onCancel={() => setFlow({ f: "repo-detail", id: flow.id, repo: flow.repo })}
-            />
-            {status}
-            <Hint>→/Enter checkout · / filter · ←/Esc back</Hint>
-          </Box>
+          <BranchView
+            client={client}
+            workspaceId={flow.id}
+            repoId={flow.repo}
+            onDone={() => setFlow({ f: "repo-detail", id: flow.id, repo: flow.repo })}
+            onCancel={() => setFlow({ f: "repo-detail", id: flow.id, repo: flow.repo })}
+          />
         );
-      }
       case "rename": {
         const w = find(flow.id);
         return (
@@ -423,91 +423,6 @@ function DeleteWorkspaceView({
         />
       </Box>
       {status}
-    </Box>
-  );
-}
-
-function RepoDetailView({
-  client, workspaceId, repoId, onSwitchBranch, onBack,
-}: {
-  client: DaemonClient;
-  workspaceId: string;
-  repoId: string;
-  onSwitchBranch: () => void;
-  onBack: () => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
-  const [tail, setTail] = useState<string[]>();
-  const ov = client.state.repoOverviews[`${workspaceId}|${repoId}`];
-
-  useEffect(() => {
-    void client.command("repo.overview", { workspace: workspaceId, repo: repoId });
-  }, [client, workspaceId, repoId]);
-
-  const dirty = ov ? ov.status.staged + ov.status.unstaged + ov.status.untracked + ov.status.conflicted : 0;
-  const actions = ["Fetch", "Pull", ...(ov?.branches.length ? ["Switch branch"] : []), "Run check", "Refresh", "Back"];
-
-  return (
-    <Box flexDirection="column">
-      <Title>{repoId}</Title>
-      {ov ? (
-        <Box flexDirection="column">
-          <Text>
-            Branch: <Text bold>{ov.status.branch}</Text>
-            <Text dimColor>
-              {ov.status.ahead || ov.status.behind ? ` · ↑${ov.status.ahead} ↓${ov.status.behind}` : ""}
-              {dirty > 0 ? ` · ${dirty} uncommitted` : " · clean"}
-              {ov.counts ? ` · ${ov.counts.open} open PRs` : ""}
-            </Text>
-          </Text>
-        </Box>
-      ) : (
-        <Text dimColor>reading git status…</Text>
-      )}
-      <Box marginTop={1}>
-        <Pick
-          items={actions}
-          height={7}
-          render={(a) => <Text>{a}</Text>}
-          onSelect={async (a) => {
-            if (a === "Back") return onBack();
-            if (a === "Switch branch") return onSwitchBranch();
-            setMsg(undefined);
-            setTail(undefined);
-            setBusy(true);
-            if (a === "Refresh") {
-              const r = await client.command("repo.overview", { workspace: workspaceId, repo: repoId, fresh: true });
-              setBusy(false);
-              setMsg({ ok: r.ok, text: r.ok ? "refreshed" : r.error ?? "failed" });
-            } else if (a === "Fetch") {
-              const r = await client.command("repo.fetch", { workspace: workspaceId, repo: repoId });
-              setBusy(false);
-              setMsg({ ok: r.ok, text: r.ok ? "fetched" : r.error ?? "fetch failed" });
-            } else if (a === "Pull") {
-              const r = await client.command("repo.pull", { workspace: workspaceId, repo: repoId });
-              setBusy(false);
-              setMsg({ ok: r.ok, text: r.ok ? "pulled" : r.error ?? "pull failed" });
-            } else if (a === "Run check") {
-              const r = await client.command("repo.run_check", { workspace: workspaceId, repo: repoId });
-              setBusy(false);
-              const res = r.result as RepoCheckResult | undefined;
-              if (r.ok && res) {
-                setMsg({ ok: res.ok, text: `${res.ok ? "passed" : `failed (exit ${res.exit_code})`} in ${res.duration_ms}ms` });
-                const lines = res.output.trim().split("\n").slice(-5);
-                if (lines.length && lines[0] !== "") setTail(lines);
-              } else {
-                setMsg({ ok: false, text: r.error ?? "check failed" });
-              }
-            }
-          }}
-          onCancel={onBack}
-        />
-      </Box>
-      {busy ? <Text dimColor>working…</Text> : null}
-      {msg ? <Note ok={msg.ok}>{msg.text}</Note> : null}
-      {tail?.map((l, i) => <Text key={i} dimColor>{l}</Text>)}
-      <Hint>→/Enter run · ←/Esc back</Hint>
     </Box>
   );
 }
