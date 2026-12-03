@@ -97,6 +97,7 @@ describe("WorkspaceLane", () => {
     const { stdin, lastFrame } = mount(client);
     await wait();
     expect(lastFrame()).toContain("acme/pebble");
+    expect(lastFrame()).not.toContain("reading");
     expect(lastFrame()).toContain("main · 3 changed · ↑2 ↓1 · 1 open PRs");
     expect(lastFrame()).toContain("#7 Fix the thing");
     evidence("repos", lastFrame());
@@ -126,9 +127,12 @@ describe("WorkspaceLane", () => {
     await wait(100);
     const f = lastFrame()!;
     expect(calls.some((c) => c.cmd === "repo.graph")).toBe(true);
-    expect(f).toContain("aaaaaaa Merge feature Ada");
+    expect(f).toContain("aaaaaaa  2d Ada Merge feature");
+    expect(f).toContain("*   aaaaaaa");
+    expect(f).not.toContain("all by");
+    expect(f).toContain("| * ccccccc");
     expect(f).toContain("(HEAD -> main, origin/main)");
-    expect(f).toContain("| * ccccccc Add widget");
+    expect(f).toContain("| * ccccccc  3d Bo Add widget");
     expect(f).toContain("(feature)");
     evidence("git", f);
   });

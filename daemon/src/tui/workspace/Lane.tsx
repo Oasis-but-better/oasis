@@ -119,7 +119,7 @@ function ReposTab({ client, workspace, lock }: TabProps) {
                 {` · ↑${ov.status.ahead} ↓${ov.status.behind}`}
                 {ov.counts ? ` · ${ov.counts.open} open PRs` : ""}
               </Text>
-            ) : <Text dimColor> · reading…</Text>}
+            ) : <Text dimColor> · reading (git, GitHub)…</Text>}
           </Box>
         );
       })}

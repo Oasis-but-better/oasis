@@ -40,14 +40,21 @@ export function GitTab({ client, workspace }: TabProps) {
 
   if (!repo) return <Text dimColor>No repos in this workspace.</Text>;
   const graph = asciiGraph(commits);
-  const gw = Math.max(1, ...graph.map((g) => g.length));
   const top = Math.max(0, Math.min(at - Math.floor(HEIGHT / 2), commits.length - HEIGHT));
+  const rows = commits.slice(top, top + HEIGHT);
+  // Size the graph column to the widest prefix on screen, not the whole log.
+  const gw = Math.max(1, ...graph.slice(top, top + HEIGHT).map((g) => g.length));
+  // One author across the log is named once in the header, so the subject keeps its width.
+  const soleAuthor = commits.length > 0 && commits.every((c) => c.author === commits[0]!.author) ? commits[0]!.author : undefined;
+  // The repo owner's commits need no name either.
+  const owner = repo.id.split("/")[0];
+  const hideAuthor = (a: string) => a === soleAuthor || a === owner;
   return (
     <Box flexDirection="column">
-      <Text>{repo.id} <Text dimColor>{repos.length > 1 ? `(${repoAt + 1}/${repos.length}) ` : ""}{commits.length} commits</Text></Text>
+      <Text>{repo.id} <Text dimColor>{repos.length > 1 ? `(${repoAt + 1}/${repos.length}) ` : ""}{commits.length} commits{soleAuthor ? ` · all by ${soleAuthor}` : ""}</Text></Text>
       {err ? <Text color="red">{err}</Text> : null}
       {commits.length === 0 && !err ? <Text dimColor>reading git log…</Text> : null}
-      {commits.slice(top, top + HEIGHT).map((c, i) => {
+      {rows.map((c, i) => {
         const idx = top + i;
         const labels = refLabel(c.refs);
         return (
@@ -55,8 +62,8 @@ export function GitTab({ client, workspace }: TabProps) {
             <Text color={idx === at ? "cyan" : undefined}>{idx === at ? "> " : "  "}</Text>
             <Text color="yellow">{(graph[idx] ?? "*").padEnd(gw)} </Text>
             <Text dimColor>{c.sha.slice(0, 7)} </Text>
+            <Text dimColor>{relTime(c.date).padStart(3)} {hideAuthor(c.author) ? "" : `${c.author} `}</Text>
             <Text bold={idx === at}>{c.subject}</Text>
-            <Text dimColor> {c.author} {relTime(c.date)}</Text>
             {labels ? <Text color="green"> {labels}</Text> : null}
           </Text>
         );
