@@ -88,7 +88,7 @@ struct Composer: View {
     private func pick(_ p: Provider) {
         agent = p
         if let at = text.lastIndex(of: "@") { text.removeSubrange(at...) }
-        text = text.trimmingCharacters(in: .whitespaces)
+        text = text.trimmingCharacters(in: CharacterSet(charactersIn: "@ "))
         focused = true
     }
 

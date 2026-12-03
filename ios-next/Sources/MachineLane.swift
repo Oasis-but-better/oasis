@@ -77,7 +77,7 @@ struct MachineLane: View {
                     }
                     .buttonStyle(.plain)
                     Hairline()
-                    Row(icon: "bell", title: "Push notifications", detail: "Off until the Apple developer account") {
+                    Row(icon: "bell", title: "Push notifications", detail: "Off for now") {
                         Toggle("", isOn: .constant(false)).labelsHidden().disabled(true).tint(T.toggle)
                     }
                     Hairline()

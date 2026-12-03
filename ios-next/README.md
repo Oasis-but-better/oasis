@@ -1,6 +1,6 @@
 # Oasis Next iOS app
 
-A clone of `ios/` that grows into the three-lane app (Machine, Workspace, Inbox). It installs beside the current app: bundle `dev.oasis.next`, display name "Oasis Next", URL scheme `oasisnext`. When it is accepted it replaces `ios/`.
+The three-lane app (Machine, Workspace, Inbox), grown from a clone of `ios/`. It installs beside the current app: bundle `dev.oasis.next`, display name "Oasis Next", URL scheme `oasisnext`. When it is accepted it replaces `ios/`.
 
 ## Run
 
@@ -17,13 +17,17 @@ cd ios-next && xcodegen generate
 xcodebuild -project OasisNext.xcodeproj -scheme OasisNext -destination 'generic/platform=iOS Simulator' -derivedDataPath build build -quiet
 ```
 
+Tests: `xcodebuild test -project OasisNext.xcodeproj -scheme OasisNext -destination 'platform=iOS Simulator,name=<iPhone>' -quiet` runs `OasisNextTests`. `scripts/verify.sh --full` does the same.
+
+DEBUG fixtures: launch with `-inboxFixtures 1` and the app runs on typed threads from the prototype, with no daemon (`Sources/InboxFixtures.swift`, PNGs in `DebugResources/Fixtures`, copied into Debug builds only). Start screens: `-start lane:machine|workspace|inbox`, `tab:git`, `inbox:<workspace>`, `thread:<id>`.
+
 Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 
 ## Design
 
 - **Fonts:** Plus Jakarta Sans, DM Mono, and Bitter (display serif for greetings and empty states).
 - **Palette:** Warm paper light mode (`#F9F5E8` canvas, `#1565C0` marine accent) and neutral-cool charcoal dark mode (`#161614` canvas, `#FFF09E` butter accent). Pastel red destructive actions (`#BC5246` / `#E89A8F`).
-- **Navigation:** Floating Liquid Glass header circles + slide-out sidebar (no tab bar). Supports Dynamic Type `.xSmall ... .accessibility2`.
+- **Navigation:** Floating Liquid Glass header circles and a segmented control for the three lanes (no tab bar, no sidebar). Supports Dynamic Type `.xSmall ... .accessibility2`.
 - **Deep Link:** Registers the `oasis://` URL scheme (`oasis://connect?host=<MagicDNS>`) so scanning (in the app's Connect screen, or with the Camera) the QR code printed by `oasis setup` or `oasis pair` launches Oasis and pairs directly over Tailscale.
 
 ## Files
@@ -34,7 +38,19 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 | `Sources/Theme.swift` | Light and cool dark color tokens, fonts, Iconoir `Icon` |
 | `Sources/Components.swift` | Floating glass header, cards, rows, buttons, sheets, segmented controls |
 | `Sources/Model.swift` | Observable `AppStore`, per-machine state maps, workspace/repo models, deep link handler |
-| `Sources/App.swift` | App entry, slide-out sidebar, navigation stack, toast banner |
+| `Sources/App.swift` | App entry, `Nav` (lane, workspace, pushed routes), navigation stack, toast banner |
+| `Sources/Lanes.swift` | Lane switcher, header with workspace pill, workspace switcher sheet |
+| `Sources/MachineLane.swift` | Machine lane: Mac, workspaces with unread counts, agents, GitHub, push row |
+| `Sources/WorkspaceLane.swift` | Workspace lane sub-tabs: Repos, Git, Files, Terminal, Agents |
+| `Sources/Agents.swift` | Taggable agents (avatar, role, per-workspace flags) and the Agents section |
+| `Sources/Inbox.swift` | Thread and message models, `InboxHub`, `inbox.*` commands, the Inbox list |
+| `Sources/InboxThread.swift` | Thread view, session details, forward picker |
+| `Sources/Composer.swift` | New-job bar with the `@` agent picker; reply bar |
+| `Sources/MarkdownView.swift` | Markdown blocks as views, image resolver, PR link chip |
+| `Sources/ImageViewer.swift` | Full-screen image viewer with zoom, paging and swipe-down close |
+| `Sources/InboxFixtures.swift` | DEBUG-only fixtures for `-inboxFixtures 1` |
+| `Sources/Live/Blobs.swift` | `blob.read` in chunks, disk cache by sha256 |
+| `Tests/` | `OasisNextTests`: Markdown parser and inbox projection |
 | `Sources/Onboarding.swift` | Multi-step Mac setup & Tailscale connect flow |
 | `Sources/Home.swift` | Greeting, Workspace Home indicator, setup card, active workspace list |
 | `Sources/Greeting.swift` | Dynamic time/weekday greeting copy |

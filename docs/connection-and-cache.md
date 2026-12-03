@@ -24,8 +24,11 @@ How the iPhone reaches each paired Mac, discovers Macs on and off local Wi-Fi, c
 Stored per machine ID in Application Support (`DiskCache.swift`, 200 MB cap):
 
 - **Always cached:** Workspace list, `github_login`, `workspace_root`, settings, CLI statuses, tool checks, readiness checks, keep-awake state, and plan limits.
-- **Cached when opened:** `repo_overview` and `github_repos` snapshots.
+- **Inbox threads:** the snapshot's `threads` (every thread that is not done, plus done ones from the last 7 days) are cached with the machine state, so the Inbox list and per-workspace unread counts show offline. `thread` frames update them; `inbox_threads` read pages merge into them.
+- **Cached when opened:** `repo_overview` and `github_repos` snapshots, and `inbox_thread` (a thread's messages, as last opened).
+- **Blobs:** attachment bytes from `blob.read` are stored whole under `blobs/<sha256>` in the cache folder. They are content-addressed, so a copy never goes stale. When the cap is hit they leave after opened items and before anything else.
 - **Queued while offline:** `workspace.update`, `workspace.archive`, `workspace.restore`, `settings.update`, `pr.merge`, `pr.close`, `device.revoke`.
+- **No offline queue for the Inbox:** `inbox.send`, `inbox.reply`, `inbox.done`, `inbox.reopen`, `inbox.forward`, `inbox.read` and the reads `inbox.threads`, `inbox.thread`, `inbox.session` and `blob.read` need a live Mac. Offline, the app shows cached threads and says the Mac is needed.
 - **Requires live Mac:** `workspace.create`, `workspace.delete`, `repo.add`, `repo.remove`, `repo.attach_github`, `fs.browse`, `fs.list`, `fs.read`, `repo.graph`, `repo.commit`, `refresh`, `terminal.*`.
 - **Never cached or queued:** Terminal access, session IDs, input and output. They stay in memory, and the app drops the output when the screen closes or the app goes to the background. After a drop the app attaches again, with Face ID, and the Mac replays the recent output.
 

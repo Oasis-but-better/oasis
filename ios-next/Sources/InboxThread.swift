@@ -173,7 +173,7 @@ private struct MessageView: View {
                     AgentAvatar(provider: thread.agent, size: 30)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("\(thread.agent.shortName) to you").font(.sans(15, .semibold)).foregroundStyle(T.ink)
-                        Text(message.createdAt.inboxStamp + " · " + thread.agent.agentRole).font(.sans(12)).foregroundStyle(T.ink3).lineLimit(1)
+                        Text(message.createdAt.inboxStamp).font(.sans(12)).foregroundStyle(T.ink3).lineLimit(1)
                     }
                     Spacer(minLength: 6)
                     if message.kind == .question { Tag(text: "Question", color: T.warning) }

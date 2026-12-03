@@ -120,15 +120,20 @@ struct ZoomableImage: UIViewRepresentable {
             guard bounds.size != laidOut, bounds.width > 0, zoomScale == 1 else { return }
             laidOut = bounds.size
             guard let img = imageView.image, img.size.width > 0, img.size.height > 0 else { return }
-            let k = min(bounds.width / img.size.width, bounds.height / img.size.height)
+            let k = min(bounds.width / img.size.width, (bounds.height - Self.topClear) / img.size.height)
             imageView.frame = CGRect(origin: .zero, size: CGSize(width: img.size.width * k, height: img.size.height * k))
             contentSize = imageView.frame.size
             center()
         }
 
+        /// Room kept at the top for the close button while the image is not zoomed.
+        static let topClear: CGFloat = 96
+
         func center() {
-            let ox = max(0, (bounds.width - contentSize.width) / 2), oy = max(0, (bounds.height - contentSize.height) / 2)
-            contentInset = UIEdgeInsets(top: oy, left: ox, bottom: oy, right: ox)
+            let ox = max(0, (bounds.width - contentSize.width) / 2)
+            let spare = max(0, bounds.height - Self.topClear - contentSize.height) / 2
+            let top = contentSize.height + Self.topClear >= bounds.height ? max(0, (bounds.height - contentSize.height) / 2) : Self.topClear + spare
+            contentInset = UIEdgeInsets(top: top, left: ox, bottom: spare, right: ox)
         }
     }
 

@@ -32,3 +32,10 @@ Playbooks and skills come from agent-kit (`Oasis-but-better/agent-kit`, installe
 cd ios && xcodegen generate
 xcodebuild -project Oasis.xcodeproj -scheme Oasis -destination 'generic/platform=iOS Simulator' -derivedDataPath build build -quiet
 ```
+
+The three-lane app (`ios-next/`, scheme `OasisNext`; tests in `OasisNextTests`):
+
+```sh
+cd ios-next && xcodegen generate
+xcodebuild -project OasisNext.xcodeproj -scheme OasisNext -destination 'generic/platform=iOS Simulator' -derivedDataPath build build -quiet
+```
