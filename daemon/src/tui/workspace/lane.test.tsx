@@ -110,7 +110,7 @@ describe("WorkspaceLane", () => {
     expect(lastFrame()).toContain("cd \"/tmp/pebble\"");
     stdin.write(RIGHT);
     await wait();
-    expect(lastFrame()).toContain("Agents you can tag arrive with the daemon inbox lane.");
+    expect(lastFrame()).toContain("Agents you can tag in this inbox");
     stdin.write(LEFT);
     stdin.write(LEFT);
     stdin.write(LEFT);

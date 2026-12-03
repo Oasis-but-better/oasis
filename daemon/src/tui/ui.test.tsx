@@ -55,6 +55,9 @@ function fakeClient(over: Partial<DaemonClient["state"]> = {}): { client: Daemon
       calls.push({ cmd, args });
       return { ok: true };
     },
+    readInboxThreads: async () => ({ ok: true }),
+    readInboxThread: async () => ({ ok: true }),
+    readInboxSession: async () => ({ ok: true }),
     subscribe: () => () => {},
     connect: async () => {},
     close: () => {},
@@ -305,7 +308,7 @@ describe("Shell lanes", () => {
     shot("shell-machine.txt", lastFrame());
     stdin.write("3");
     await wait();
-    expect(lastFrame()).toContain("Inbox arrives with the daemon inbox lane");
+    expect(lastFrame()).toContain("Inbox · Pebble");
     shot("shell-inbox.txt", lastFrame());
     stdin.write("2");
     await wait();
