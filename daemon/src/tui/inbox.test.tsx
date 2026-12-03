@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { render } from "ink-testing-library";
 import { describe, expect, it } from "vitest";
 import type { Message, ServerFrame, Thread, Workspace } from "../contract/index.ts";
@@ -8,6 +10,12 @@ import { Markdown } from "./markdown.tsx";
 import { TypingContext } from "./ui.tsx";
 import { WorkspaceLane } from "./workspace/Lane.tsx";
 
+const shot = (name: string, frame: string | undefined) => {
+  if (!process.env.OASIS_TUI_EVIDENCE) return;
+  const dir = join(process.env.HOME ?? "", "Scratch/oasis/evidence-tui");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, name), `${frame ?? ""}\n`);
+};
 const wait = (ms = 60) => new Promise((r) => setTimeout(r, ms));
 const DOWN = "\x1B[B";
 const ENTER = "\r";
@@ -94,6 +102,7 @@ describe("inbox list", () => {
     const app = mount(client);
     await wait();
     let f = app.lastFrame()!;
+    shot("inbox-list.txt", f);
     expect(f).toContain("Ask a");
     expect(f).toContain("reply to a");
     expect(f).toContain("●");
@@ -140,6 +149,7 @@ describe("compose", () => {
     app.stdin.write("@");
     await wait();
     const pick = app.lastFrame()!;
+    shot("inbox-compose-pick.txt", pick);
     expect(pick).toContain("@Claude");
     expect(pick).not.toContain("@Antigravity");
     app.stdin.write(ENTER);
@@ -167,6 +177,7 @@ describe("thread", () => {
     app.stdin.write(ENTER);
     await wait();
     const f = app.lastFrame()!;
+    shot("inbox-thread.txt", f);
     expect(f).toContain("Please add the widget");
     expect(f).toContain("Claude worked 14 min");
     expect(f).toContain("Result");
@@ -224,6 +235,7 @@ describe("thread", () => {
     app.stdin.write("i");
     await wait();
     const f = app.lastFrame()!;
+    shot("inbox-session.txt", f);
     expect(f).toContain("sess-1");
     expect(f).toContain("replied");
     expect(f).toContain("Bash(rm)");
@@ -249,6 +261,7 @@ describe("Agents tab", () => {
     await wait();
     app.stdin.write("\x1B[C".repeat(4)); // Repos > Git > Files > Terminal > Agents
     await wait();
+    shot("inbox-agents-tab.txt", app.lastFrame());
     expect(app.lastFrame()).toContain("[x] @Claude");
     app.stdin.write(ENTER);
     await wait();
