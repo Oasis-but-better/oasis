@@ -99,11 +99,11 @@ enum InboxMath {
         threads.filter { !$0.done && $0.unread }.reduce(into: [:]) { $0[$1.workspace, default: 0] += 1 }
     }
 
-    /// "Worked 14 min": nil under a second, minutes up to two hours, then hours.
+    /// "Worked 14 min": nil when unknown, "under a minute" below 60 s, minutes up to two hours, then hours.
     static func worked(_ ms: Int?) -> String? {
-        guard let ms, ms >= 1000 else { return nil }
+        guard let ms else { return nil }
+        if ms < 60_000 { return "under a minute" }
         let min = Int((Double(ms) / 60_000).rounded())
-        if min < 1 { return "less than a minute" }
         if min < 120 { return "\(min) min" }
         return "\(min / 60) h \(min % 60) min"
     }
@@ -299,7 +299,7 @@ struct InboxView: View {
         .background(T.canvas)
         .scrollDismissesKeyboard(.interactively)
         .task(id: filter) { if filter == .done { store.loadInboxThreads(ws.id, filter: .done) } }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .keyboardBar {
             Composer(ws: ws, sending: sending) { agent, text in
                 sending = true
                 defer { sending = false }

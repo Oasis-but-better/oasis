@@ -63,14 +63,27 @@ struct BlobImage: View {
     @Environment(AppStore.self) private var store
     let attachment: InboxAttachment
     let machine: String
+    /// The widest the image may show. It never shows larger than its own size in points, nor taller than `maxHeight`.
+    var maxWidth: CGFloat = 300
+    var maxHeight: CGFloat = 360
     var onTap: (() -> Void)?
     @State private var image: UIImage?
     @State private var failed = false
 
-    private var ratio: CGFloat {
-        if let w = attachment.width, let h = attachment.height, w > 0, h > 0 { return CGFloat(w) / CGFloat(h) }
-        return image.map { $0.size.width / max(1, $0.size.height) } ?? 0.75
+    /// The image's own size, one pixel per point. A placeholder size until it is known.
+    private var natural: CGSize {
+        if let w = attachment.width, let h = attachment.height, w > 0, h > 0 { return CGSize(width: w, height: h) }
+        if let image { return image.size }
+        return CGSize(width: 120, height: 90)
     }
+
+    /// What the image shows at.
+    static func fit(_ natural: CGSize, maxWidth: CGFloat, maxHeight: CGFloat) -> CGSize {
+        let k = min(1, maxWidth / max(1, natural.width), maxHeight / max(1, natural.height))
+        return CGSize(width: max(1, natural.width * k), height: max(1, natural.height * k))
+    }
+
+    var shownSize: CGSize { Self.fit(natural, maxWidth: maxWidth, maxHeight: maxHeight) }
 
     var body: some View {
         Button { onTap?() } label: {
@@ -84,8 +97,7 @@ struct BlobImage: View {
                     ProgressView().controlSize(.small)
                 }
             }
-            .aspectRatio(ratio, contentMode: .fit)
-            .frame(maxWidth: .infinity)
+            .frame(width: shownSize.width, height: shownSize.height)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
         }

@@ -81,6 +81,8 @@ final class InboxProjectionTests: XCTestCase {
     func testWorkedLabel() {
         XCTAssertEqual(InboxMath.worked(840_000), "14 min")
         XCTAssertNil(InboxMath.worked(nil))
+        XCTAssertEqual(InboxMath.worked(400), "under a minute")
+        XCTAssertEqual(InboxMath.worked(45_000), "under a minute")
         XCTAssertEqual(InboxMath.worked(60 * 60_000 * 3), "3 h 0 min")
     }
 }

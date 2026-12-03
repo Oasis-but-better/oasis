@@ -8,7 +8,7 @@ import type {
 import { INBOX_PAGE, SNAPSHOT_THREADS_MAX } from "../contract/index.ts";
 import type { Bus, Clock } from "../core/interfaces.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { previewOf, sumMs } from "./status.ts";
+import { leadPreviewOf, previewOf, sumMs } from "./status.ts";
 
 export interface ThreadRow {
   id: string;
@@ -138,7 +138,7 @@ export class InboxStore {
       status: t.status,
       done: t.done_at !== null,
       unread,
-      ...(last ? { last: { sender: last.sender, kind: last.kind, preview: previewOf(last.body), at: last.created_at } } : {}),
+      ...(last ? { last: { sender: last.sender, kind: last.kind, preview: leadPreviewOf(last.body), at: last.created_at } } : {}),
       ...(agentMsg ? { worked_ms: agentMsg.worked_ms } : {}),
       ...(pr ? { pr_url: pr.pr_url } : {}),
       ...(t.forwarded_from ? { forwarded_from: t.forwarded_from } : {}),

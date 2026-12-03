@@ -7,7 +7,7 @@ import { fixedClock } from "../core/clock.ts";
 import type { BusTopics } from "../core/interfaces.ts";
 import { Store } from "../store/index.ts";
 import { InboxStore } from "./store.ts";
-import { previewOf, titleOf } from "./status.ts";
+import { leadPreviewOf, previewOf, titleOf } from "./status.ts";
 
 let dir: string;
 let store: Store;
@@ -56,6 +56,12 @@ describe("titles and previews", () => {
     expect(previewOf("# Done\n\n- [x] **Fixed** the [bug](http://e.com)\n\n![shot](oasis-blob:abc)\n\n```ts\nconst a = 1;\n```")).toBe("Done Fixed the bug shot const a = 1;");
     expect(previewOf("| a | b |\n|---|---|\n| 1 | 2 |")).toBe("a b 1 2");
     expect(previewOf("word ".repeat(100)).length).toBe(140);
+  });
+
+  it("thread previews take the lead paragraphs and skip tables, code and images", () => {
+    expect(leadPreviewOf("Done. You said: Fix it\n\n| Check | Result |\n|---|---|\n| tests | pass |\n\n- [x] Fix the bug\n\n```ts\nconst a = 1;\n```")).toBe("Done. You said: Fix it");
+    expect(leadPreviewOf("![shot](oasis-blob:abc)\n\nHere is the **result**.\n\n```\ncode\n```\n\nmore")).toBe("Here is the result.");
+    expect(leadPreviewOf("| a | b |\n|---|---|\n| 1 | 2 |")).toBe("a b 1 2");
   });
 });
 

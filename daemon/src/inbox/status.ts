@@ -28,5 +28,25 @@ export function previewOf(markdown: string): string {
   return text.length > PREVIEW_MAX ? `${text.slice(0, PREVIEW_MAX - 1).trimEnd()}…` : text;
 }
 
+/**
+ * What a thread row shows: the lead of the last message. Tables, code fences and image lines are left out;
+ * once text has started, the first of them ends the lead. A message of only those falls back to `previewOf`.
+ */
+export function leadPreviewOf(markdown: string): string {
+  const kept: string[] = [];
+  let fenced = false;
+  for (const line of markdown.split("\n")) {
+    const skip = fenced || /^\s*(```|~~~)/.test(line) || /^\s*\|/.test(line) || /^\s*!\[[^\]]*\]\([^)]*\)\s*$/.test(line);
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+    if (skip) {
+      if (kept.some((l) => l.trim() !== "")) break;
+      continue;
+    }
+    kept.push(line);
+  }
+  const lead = previewOf(kept.join("\n"));
+  return lead || previewOf(markdown);
+}
+
 /** Sum of run durations in milliseconds. The app words it ("Worked 14 min"). */
 export const sumMs = (xs: readonly number[]): number => xs.reduce((a, b) => a + Math.max(0, b), 0);
