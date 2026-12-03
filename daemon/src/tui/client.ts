@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import type {
   AckFrame, ClientFrame, CommandArgs, CommandName, KeepAwakeState, Machine, PlanLimit,
-  ReadinessCheck, RepoOverview, ServerFrame, Settings, ToolStatus, WorkerCliStatus, Workspace, WorkspaceInspect,
+  FsChunk, FsDir, ReadinessCheck, RepoGraphPage, RepoOverview, ServerFrame, Settings, ToolStatus, WorkerCliStatus, Workspace, WorkspaceInspect,
 } from "../contract/index.ts";
 
 export interface Ack {
@@ -30,6 +30,10 @@ export interface ClientState {
   githubLogin?: string;
   repoOverviews: Record<string, RepoOverview>;
   workspaceInspects: Record<string, WorkspaceInspect>;
+  /** Read replies for the Workspace lane, keyed by the frame id (`fs.list`: `<ws>|<path>`, `fs.read`: `<ws>|<path>|<offset>`, `repo.graph`: `<ws>|<repo>|<cursor or 0>`). */
+  fsDirs: Record<string, FsDir>;
+  fsFiles: Record<string, FsChunk>;
+  repoGraphs: Record<string, RepoGraphPage>;
 }
 
 export function emptyState(): ClientState {
@@ -43,6 +47,9 @@ export function emptyState(): ClientState {
     readiness: [],
     repoOverviews: {},
     workspaceInspects: {},
+    fsDirs: {},
+    fsFiles: {},
+    repoGraphs: {},
   };
 }
 
@@ -85,6 +92,15 @@ export function applyFrame(s: ClientState, f: ServerFrame): boolean {
           break;
         case "workspace_inspect":
           if (f.value && typeof f.value === "object") s.workspaceInspects = { ...s.workspaceInspects, [f.id]: f.value as WorkspaceInspect };
+          break;
+        case "fs_dir":
+          if (f.value && typeof f.value === "object") s.fsDirs = { ...s.fsDirs, [f.id]: f.value as FsDir };
+          break;
+        case "fs_file":
+          if (f.value && typeof f.value === "object") s.fsFiles = { ...s.fsFiles, [f.id]: f.value as FsChunk };
+          break;
+        case "repo_graph":
+          if (f.value && typeof f.value === "object") s.repoGraphs = { ...s.repoGraphs, [f.id]: f.value as RepoGraphPage };
           break;
         default: return false;
       }

@@ -10,6 +10,7 @@ import { MachineLane } from "./Machine.tsx";
 import { Settings, type SettingsPage } from "./Settings.tsx";
 import { Setup } from "./Setup.tsx";
 import { Workspaces } from "./Workspaces.tsx";
+import { WorkspaceLane as WorkspaceLaneView } from "./workspace/Lane.tsx";
 import { ServicesContext, useDaemon, useServices, type Services } from "./services.ts";
 import { Hint, Note, Pick, Title, TypingContext } from "./ui.tsx";
 
@@ -67,12 +68,9 @@ export function unreadCounts(client: DaemonClient): (workspaceId: string) => num
   return (id) => (threads ?? []).filter((t) => t.workspace === id && t.unread).length;
 }
 
-/**
- * The Workspace lane. For now it is today's Workspaces screen, not yet scoped to one workspace.
- * SWAP: delete this function and add `import { WorkspaceLane } from "./Workspaces.tsx";` (same props).
- */
-export function WorkspaceLane({ client, onBack }: { client: DaemonClient; workspace: Workspace | undefined; onBack: () => void }) {
-  return <Workspaces client={client} onBack={onBack} />;
+/** The Workspace lane for the current workspace; the workspace list when none is picked. */
+export function WorkspaceLane({ client, workspace, onBack }: { client: DaemonClient; workspace: Workspace | undefined; onBack: () => void }) {
+  return workspace ? <WorkspaceLaneView client={client} workspace={workspace} onBack={onBack} /> : <Workspaces client={client} onBack={onBack} />;
 }
 
 export function InboxLane({ workspace }: { workspace: Workspace | undefined }) {
