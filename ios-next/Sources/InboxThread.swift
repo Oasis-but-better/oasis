@@ -53,7 +53,7 @@ struct InboxThreadView: View {
             .onChange(of: t.isWorking) { withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) } }
             .onAppear { proxy.scrollTo("end", anchor: .bottom) }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .keyboardBar {
             if t.done {
                 HStack {
                     Icon("check-circle", size: 20, color: T.success)
@@ -161,7 +161,7 @@ private struct MessageView: View {
 
     private var reply: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let w = InboxMath.worked(message.workedMs) {
+            if let w = InboxMath.worked(message.workedMs) ?? (message.synthesized ? nil : "under a minute") {
                 HStack(spacing: 6) {
                     Icon("timer", size: 14, color: T.ink3)
                     Text("\(thread.agent.shortName) worked \(w)").font(.sans(13)).foregroundStyle(T.ink2)
@@ -213,14 +213,15 @@ private struct MessageView: View {
     @ViewBuilder private func gallery(_ items: [(InboxAttachment, String)?]) -> some View {
         let shown = items.compactMap { $0 }
         if !shown.isEmpty {
+            let cap: CGFloat = shown.count == 1 ? 300 : 170
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 10) {
                     ForEach(Array(shown.enumerated()), id: \.offset) { _, pair in
+                        let w = BlobImage.fit(CGSize(width: pair.0.width ?? 120, height: pair.0.height ?? 90), maxWidth: cap, maxHeight: 360).width
                         VStack(alignment: .leading, spacing: 5) {
-                            BlobImage(attachment: pair.0, machine: machine) { openImage(pair.0) }
-                                .frame(width: shown.count == 1 ? 220 : 150)
+                            BlobImage(attachment: pair.0, machine: machine, maxWidth: cap) { openImage(pair.0) }
                             Text(pair.1).font(.sans(12)).foregroundStyle(T.ink2).lineLimit(2)
-                                .frame(width: shown.count == 1 ? 220 : 150, alignment: .leading)
+                                .frame(width: max(w, 60), alignment: .leading)
                         }
                     }
                 }

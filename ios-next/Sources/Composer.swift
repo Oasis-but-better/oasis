@@ -1,4 +1,46 @@
 import SwiftUI
+import UIKit
+
+/// Lifts a bottom bar above the keyboard from the keyboard's own frame. The system's keyboard avoidance
+/// is not reliable for a bar in a pushed view that was revealed again (the bar stayed behind the keyboard),
+/// so the host turns it off and the bar follows the keyboard itself.
+@MainActor
+@Observable
+final class KeyboardLift {
+    var height: CGFloat = 0
+    @ObservationIgnored nonisolated(unsafe) private var token: NSObjectProtocol?
+
+    init() {
+        token = NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] n in
+            let end = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue ?? .zero
+            let duration = (n.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+                let screen = window?.bounds.height ?? UIScreen.main.bounds.height
+                let h = max(0, screen - end.minY - (window?.safeAreaInsets.bottom ?? 0))
+                withAnimation(.easeOut(duration: duration)) { self.height = h }
+            }
+        }
+    }
+
+    deinit { if let token { NotificationCenter.default.removeObserver(token) } }
+}
+
+private struct KeyboardBar<Bar: View>: ViewModifier {
+    @State private var kb = KeyboardLift()
+    let bar: Bar
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .bottom, spacing: 0) { bar.padding(.bottom, kb.height) }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+    }
+}
+
+extension View {
+    /// A bottom bar that always sits above the keyboard.
+    func keyboardBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View { modifier(KeyboardBar(bar: bar())) }
+}
 
 /// The inbox's new-job bar. Typing `@` lists the agents enabled in this workspace; picking one shows a chip.
 struct Composer: View {
@@ -51,6 +93,8 @@ struct Composer: View {
                 }
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
+            .contentShape(Rectangle())
+            .onTapGesture { focused = true }
             .glass(26)
         }
         .padding(.horizontal, 12).padding(.bottom, 6).padding(.top, 4)
@@ -107,6 +151,7 @@ struct ReplyBar: View {
     var fresh = false
     var onSend: (String) -> Void
     @State private var text = ""
+    @FocusState private var focused: Bool
 
     private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -117,7 +162,7 @@ struct ReplyBar: View {
             }
             HStack(spacing: 10) {
                 TextField("Reply to \(agent.shortName)", text: $text, axis: .vertical)
-                    .font(.sans(16)).lineLimit(1...5).submitLabel(.send).onSubmit(send)
+                    .font(.sans(16)).lineLimit(1...5).focused($focused).submitLabel(.send).onSubmit(send)
                 Button(action: send) {
                     Icon("arrow-up", size: 21, color: canSend ? T.onAccent : T.ink3)
                         .frame(width: 36, height: 36)
@@ -126,6 +171,8 @@ struct ReplyBar: View {
                 .buttonStyle(.plain).disabled(!canSend).accessibilityLabel("Send reply")
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
+            .contentShape(Rectangle())
+            .onTapGesture { focused = true }
             .glass(26)
         }
         .padding(.horizontal, 12).padding(.bottom, 6).padding(.top, 4)
