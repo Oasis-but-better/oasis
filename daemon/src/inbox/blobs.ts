@@ -2,7 +2,7 @@
 // Attachment paths are checked here: realpath inside the workspace folder or the run's out dir.
 
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { ATTACHMENT_LIMITS, BLOB_CHUNK_BYTES } from "../contract/index.ts";
 
@@ -59,10 +59,33 @@ export class BlobStore {
     return existsSync(this.pathOf(sha256));
   }
 
-  /** Copies a file already checked by `resolveAttachment`. Writing the same content twice keeps the first copy. */
+  /**
+   * Copies a file already checked by `resolveAttachment`. Writing the same content twice keeps the first copy.
+   * The file is opened once, not following a symlink, and its type and size are checked on that handle, so a swap
+   * after the check cannot change what is read. Errors: `attachment_outside_workspace`, `attachment_too_large`.
+   */
   put(file: string, name = basename(file)): BlobInfo {
-    const data = readFileSync(file);
-    return this.putBytes(data, name);
+    let fd: number;
+    try {
+      fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch {
+      throw new Error("attachment_outside_workspace");
+    }
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile()) throw new Error("attachment_outside_workspace");
+      if (st.size > ATTACHMENT_LIMITS.bytes) throw new Error("attachment_too_large");
+      const data = Buffer.alloc(st.size);
+      let got = 0;
+      while (got < data.length) {
+        const n = readSync(fd, data, got, data.length - got, got);
+        if (n === 0) break;
+        got += n;
+      }
+      return this.putBytes(data.subarray(0, got), name);
+    } finally {
+      closeSync(fd);
+    }
   }
 
   putBytes(data: Buffer, name: string): BlobInfo {
