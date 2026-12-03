@@ -8,9 +8,7 @@ enum Appearance: String, CaseIterable {
 }
 
 enum Route: Hashable {
-    case workspace(String)
     case workspaceSettings(String)
-    case repo(workspace: String, repo: String)
     case repoPRs(workspace: String, repo: String)
     case ghPR(workspace: String, repo: String, number: Int)
     case files(workspace: String, path: String)
@@ -20,6 +18,8 @@ enum Route: Hashable {
     case commit(workspace: String, repo: String, sha: String)
     case settings(SettingsPage)
     case settingsHome
+    case profile
+    case thread(String)
 }
 
 enum SettingsPage: Hashable { case github, mac, about }
@@ -157,6 +157,11 @@ struct Workspace: Identifiable, Hashable {
     var repos: [String]
     var archived: Bool = false
     var checks: [String: String] = [:]
+    /// `agents` from the daemon, by wire name ("claude-code", "antigravity"). Missing: on when that CLI is installed.
+    var agentFlags: [String: Bool] = [:]
+    /// Brief instructions, not enforcement (spec section 4). Both default to on.
+    var preapprovedChecks = true
+    var preapprovedPushPR = true
 
     var allRepos: [String] { repos.isEmpty ? [repo] : repos }
     var isMultiRepo: Bool { allRepos.count > 1 }
@@ -250,6 +255,8 @@ final class AppStore {
     let fileHub = FileHub()
     let graphHub = GraphHub()
     let terminalHub = TerminalHub()
+    let inbox = InboxHub()
+    let blobs = BlobHub()
 
     /// Link and last sync per machine ID.
     var liveLinks: [String: LinkState] = [:]
@@ -337,6 +344,13 @@ final class AppStore {
     private var toastTask: Task<Void, Never>?
 
     init() {
+        blobs.store = self
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "inboxFixtures") {
+            InboxFixtures.install(in: self)
+            return
+        }
+        #endif
         let sync = LiveSync(store: self)
         live = sync
         if sync.hasPairedMachines {
