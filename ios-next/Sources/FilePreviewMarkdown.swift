@@ -12,6 +12,11 @@ struct MdItem: Equatable {
     var blocks: [MdBlock]
 }
 
+struct MdImage: Equatable {
+    var alt: String
+    var src: String
+}
+
 enum MdBlock: Equatable {
     case heading(level: Int, text: String)
     case paragraph(String)
@@ -20,6 +25,8 @@ enum MdBlock: Equatable {
     case list(ordered: Bool, start: Int, items: [MdItem])
     case table(header: [String], aligns: [MdAlign], rows: [[String]])
     case rule
+    /// Consecutive lines that are each only `![alt](src)`.
+    case images([MdImage])
 }
 
 enum Markdown {
@@ -84,6 +91,19 @@ enum Markdown {
             i += 1
         }
         return out
+    }
+
+    /// A line that is only `![alt](src)` (an optional title after the source is dropped).
+    static func imageLine(_ l: String) -> MdImage? {
+        let t = l.trimmingCharacters(in: .whitespaces)
+        guard t.hasPrefix("![") , t.hasSuffix(")"), let close = t.range(of: "](") else { return nil }
+        let alt = String(t[t.index(t.startIndex, offsetBy: 2)..<close.lowerBound])
+        guard !alt.contains("]") else { return nil }
+        let inner = String(t[close.upperBound..<t.index(before: t.endIndex)])
+        let src = inner.split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
+        let clean = src.trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
+        guard !clean.isEmpty, !clean.contains(")") else { return nil }
+        return MdImage(alt: alt, src: clean)
     }
 
     // MARK: Lines
@@ -282,6 +302,13 @@ enum Markdown {
             if l.trimmingCharacters(in: .whitespaces).hasPrefix("<!--") {
                 while i < n, !lines[i].contains("-->") { i += 1 }
                 i += 1
+                continue
+            }
+
+            if indent(l) <= 3, imageLine(l) != nil {
+                var imgs: [MdImage] = []
+                while i < n, indent(lines[i]) <= 3, let im = imageLine(lines[i]) { imgs.append(im); i += 1 }
+                out.append(.images(imgs))
                 continue
             }
 
