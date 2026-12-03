@@ -16,7 +16,16 @@ case "$mode" in
   *) echo "usage: scripts/verify.sh [--fast|--full]" >&2; echo "VERIFY FAIL"; exit 2 ;;
 esac
 
-if npm run typecheck && "${tests[@]}"; then
+# --full also builds ios-next and runs OasisNextTests, when Xcode is installed.
+ios_next() {
+  command -v xcodebuild >/dev/null || return 0
+  local sim
+  sim="$(xcrun simctl list devices available | sed -n 's/^ *\(iPhone[^(]*[^ (]\) (.*/\1/p' | head -1)"
+  [ -n "$sim" ] || { echo "no iPhone simulator available" >&2; return 1; }
+  (cd "$root/ios-next" && xcodegen generate && xcodebuild test -project OasisNext.xcodeproj -scheme OasisNext -destination "platform=iOS Simulator,name=$sim" -quiet)
+}
+
+if npm run typecheck && "${tests[@]}" && { [ "$mode" != "--full" ] || ios_next; }; then
   echo "VERIFY PASS"
 else
   echo "VERIFY FAIL"

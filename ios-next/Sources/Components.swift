@@ -202,18 +202,9 @@ struct BackButton: View {
     var body: some View { CircleButton(icon: "nav-arrow-left", label: "Back") { dismiss() } }
 }
 
+/// Every screen under the lanes is pushed, so the leading circle goes back.
 struct MenuButton: View {
-    @Environment(Nav.self) private var nav
-    var body: some View {
-        if nav.screen == .home {
-            CircleButton(icon: "menu", label: "Open sidebar") {
-                withAnimation(.snappy(duration: 0.28)) { nav.sidebarOpen = true }
-            }
-        } else {
-            // Every other screen sits under Home: the chevron leads back there, where the sidebar opens.
-            CircleButton(icon: "nav-arrow-left", label: "Home") { nav.show(.home) }
-        }
-    }
+    var body: some View { BackButton() }
 }
 
 struct HeaderSpacer: View {
