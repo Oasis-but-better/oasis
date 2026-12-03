@@ -347,6 +347,21 @@ export interface RepoCheckResult {
   ran_at: string;
 }
 
+/** One live terminal of the node that asks. Never listed to another node. */
+export interface TerminalSession {
+  terminal: string;
+  workspace: string;
+  started_at: string;
+}
+
+/** Phone terminal access as one connection sees it. Read only on the socket: only the Mac changes it. */
+export interface TerminalStatus {
+  enabled: boolean;
+  /** `unavailable`: not a Tailscale connection, so it can never open a terminal. */
+  access: "unavailable" | "none" | "pending" | "approved" | "revoked";
+  sessions: TerminalSession[];
+}
+
 /** Entities a `state` frame can upsert. */
 export interface EntityMap {
   workspace: Workspace;
@@ -369,6 +384,7 @@ export interface EntityMap {
   workspace_inspect: WorkspaceInspect;
   repo_graph: RepoGraphPage;
   repo_commit: RepoCommitDetail;
+  terminal: TerminalStatus;
 }
 
 export type EntityName = keyof EntityMap;
@@ -377,5 +393,5 @@ export const ENTITY_NAMES = [
   "workspace", "plan_limit", "setting",
   "worker_cli", "tool", "readiness", "keep_awake", "machine_status", "github_login", "github_repos",
   "repo_overview", "repo_prs", "gh_pr", "repo_check", "fs_dir", "fs_file", "host_dir", "workspace_inspect",
-  "repo_graph", "repo_commit",
+  "repo_graph", "repo_commit", "terminal",
 ] as const satisfies readonly EntityName[];

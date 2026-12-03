@@ -58,6 +58,7 @@ final class LiveSync {
     func start() {
         guard !started else { return }
         started = true
+        store.terminalHub.send = { [weak self] frame, machine in self?.conns[machine]?.sendNow(frame) ?? false }
         for m in machines { loadCache(m.id) }
         publish()
         cache.enforceCap()
@@ -71,9 +72,11 @@ final class LiveSync {
         c.networkChanged(up: networkUp)
         c.onLink = { [weak self] l in Task { @MainActor in self?.linkChanged(l, m.id) } }
         c.onFrame = { [weak self] f in Task { @MainActor in self?.receive(f, machine: m.id) } }
+        c.onTerminal = { [weak self] f in self?.store.terminalHub.receive(f, machine: m.id) }
         c.onUnpaired = { [weak self] in Task { @MainActor in self?.unpair(m.id) } }
         conns[m.id] = c
         links[m.id] = .reconnecting
+        store.terminalHub.linkDown(m.id)
         c.start()
     }
 
@@ -84,6 +87,7 @@ final class LiveSync {
 
     private func linkChanged(_ l: LinkState, _ id: String) {
         links[id] = l
+        if l != .live { store.terminalHub.linkDown(id) }
         if l == .live, let reads = pendingReads.removeValue(forKey: id) {
             for c in reads.values { transmit(c) }
         }
@@ -186,6 +190,7 @@ final class LiveSync {
         cacheLoaded.remove(id)
         states[id] = nil
         links[id] = nil
+        store.terminalHub.linkDown(id)
         outbox.removeAll { $0.machine == id }
         cache.saveOutbox(outbox)
         pendingSends = pendingSends.filter { $0.value != id }
@@ -226,9 +231,14 @@ final class LiveSync {
         switch frame {
         case .snapshot(let snap):
             receiveSnapshot(snap, machine: m)
+            if links[m] == .live { store.terminalHub.apply(snap["terminal"], machine: m) }
             publish()
             flushOutbox(m)
             joinPeers(snap["peers"], from: m)
+
+        case .state("terminal", _, let value):
+            // In memory only: `states` goes to disk.
+            if links[m] == .live { store.terminalHub.apply(value, machine: m) }
 
         case .state(let entity, let id, let value):
             receiveState(entity: entity, id: id, value: value, machine: m)

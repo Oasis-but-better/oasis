@@ -13,6 +13,7 @@ import type { Runner as GhRunner } from "../github/exec.ts";
 import { SETTINGS_ID, createRepoAndPrHandlers, execRunner, GitHub, RepoReader } from "../github/index.ts";
 import { createServer, createTailnet, type MachineInfo, type OasisServer, type Tailnet } from "../server/index.ts";
 import { Store } from "../store/index.ts";
+import { TerminalManager, nodePtySpawner, type PtySpawner } from "../terminal/index.ts";
 import { FileReader, WorkspaceManager, createWorkspaceHandlers } from "../workspace/index.ts";
 import { resolvePaths } from "../cli/paths.ts";
 import type { Runner } from "../cli/runner.ts";
@@ -45,6 +46,9 @@ export interface DaemonOptions {
   /** Where to look for the vendors' desktop apps and their CLIs; the real disk by default. */
   appFs?: AppFs;
   limitsEveryMs?: number;
+  /** The daemon log. */
+  log?: (line: string) => void;
+  ptySpawner?: PtySpawner;
 }
 
 export interface Daemon {
@@ -75,6 +79,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     let tools: ToolStatus[] = [];
     let githubLoginRef: { get(): string | undefined } | undefined;
     let afterCliProbe: () => void = () => {};
+    let firstCliProbe: Promise<void> = Promise.resolve();
 
     // Drops readings labelled with a previous account. Unlabelled readings stay: they show their own read_at.
     const forgetOtherAccounts = (provider: WorkerProvider, email: string) => {
@@ -88,6 +93,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     const refreshLimits = async (): Promise<void> => {
       const run = opts.cliRunner;
       if (!run) return;
+      // Without the accounts, the reading at start would stay unlabelled until the next one.
+      await firstCliProbe;
       const claudeReader = claudeUsageReader(run, () => clock.now(), () => {
         const e = workerHomeEnv(settingsNow(), "claude-code", opts.userHome);
         return Object.keys(e).length ? { ...process.env, ...e } : undefined;
@@ -243,7 +250,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     }));
 
     if (opts.cliRunner) {
-      void checkClis().catch(() => undefined);
+      firstCliProbe = checkClis().catch(() => undefined);
       const timer = setInterval(() => void checkClis().catch(() => undefined), 15 * 60_000);
       stops.push(() => clearInterval(timer));
     }
@@ -258,6 +265,14 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       ...opts.machine,
       workspace_root: workspaces.root,
     };
+
+    const terminal = new TerminalManager({
+      store,
+      clock,
+      spawn: opts.ptySpawner ?? nodePtySpawner(),
+      ...(opts.log ? { log: opts.log } : {}),
+    });
+    closers.unshift(() => terminal.shutdown());
 
     const server = createServer({
       store,
@@ -281,6 +296,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       readiness: () => readiness,
       keepAwake: () => awake?.state,
       machineStatus: () => machineStatus,
+      terminal,
       ...(githubLogin ? { githubLogin: githubLogin.get } : {}),
     });
 
@@ -290,7 +306,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     }
 
     const { host, port } = await server.listen();
-    closers.unshift(() => server.close());
+    // The terminals end first, so their exit frames still reach the phone.
+    closers.splice(1, 0, () => server.close());
     if (opts.cliRunner) void refresher.run(["limits"]).catch(() => undefined);
     stops.push(startEvery(() => void refresher.run(["limits"]), opts.limitsEveryMs ?? LIMITS_EVERY_MS));
 

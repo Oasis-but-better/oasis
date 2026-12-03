@@ -223,6 +223,23 @@ describe("workspace & host browsing e2e", () => {
       expect(m.get("antigravity:Pro")!.account).toBeUndefined();
     });
 
+    it("labels the reading at start, with no refresh", async () => {
+      client.ws.terminate();
+      await daemon.close();
+      const slow = runner(() => "me@example.com");
+      await boot({
+        cliRunner: {
+          run: async (cmd: string, args: readonly string[]) => {
+            if (args[0] === "auth") await new Promise((r) => setTimeout(r, 200));
+            return slow.run(cmd, args);
+          },
+        },
+      });
+      const claude = () => daemon.store.get<{ account?: string }>("limits", "claude-code:");
+      for (let i = 0; i < 300 && !claude(); i++) await new Promise((r) => setTimeout(r, 20));
+      expect(claude()?.account).toBe("me@example.com");
+    });
+
     it("leaves a Codex reading older than the sign-in unlabelled and keeps its own read_at", async () => {
       codexLog("2020-01-01T00:00:00.000Z");
       const m = await limitsAfterRefresh(() => "me@example.com");

@@ -105,6 +105,7 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
     port: portOf(ctx),
     cliRunner: realRunner,
     skillsReady: () => skillsReady(),
+    log: (line) => ctx.io.say(line),
   }).catch((e: unknown) => {
     releasePid();
     throw e;
@@ -189,7 +190,7 @@ export function statusLines(ctx: CliContext): string[] {
     const store = new Store({ dataDir: ctx.paths.data });
     try {
       const active = store.listTokens().filter((t) => t.revoked_at === null).length;
-      lines.push(`devices    ${active} paired`);
+      lines.push(`devices    ${active} paired`, `terminal   ${store.terminalEnabled() ? "on" : "off"}`);
     } finally {
       store.close();
     }

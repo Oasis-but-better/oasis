@@ -160,17 +160,20 @@ extension AppStore {
 // MARK: - Look
 
 enum FileLook {
+    /// Checked before the system type: iOS says `.ts` is an MPEG-2 video.
+    private static let code: Set<String> = ["swift", "ts", "tsx", "js", "jsx", "py", "rb", "go", "rs", "java", "kt", "c", "h", "m", "cpp", "cs", "php", "sh", "zsh", "json", "yml", "yaml", "toml", "html", "css", "scss", "sql", "xml"]
+
     /// A small, quiet set, all drawn grey: folder, link, lock for secrets, code, image, video, and a page for the rest.
     static func icon(_ e: FsItem) -> String {
         if e.kind == .dir { return "folder" }
         if e.kind == .link { return "link" }
         let ext = (e.name as NSString).pathExtension.lowercased()
         if ["env", "pem", "key", "p8", "p12"].contains(ext) || e.name.hasPrefix(".env") { return "lock" }
+        if code.contains(ext) { return "code" }
         if let t = UTType(filenameExtension: ext) {
             if t.conforms(to: .image) { return "media-image" }
             if t.conforms(to: .movie) { return "media-video" }
         }
-        if ["swift", "ts", "tsx", "js", "jsx", "py", "rb", "go", "rs", "java", "kt", "c", "h", "m", "cpp", "cs", "php", "sh", "zsh", "json", "yml", "yaml", "toml", "html", "css", "scss", "sql", "xml"].contains(ext) { return "code" }
         return "page"
     }
 
@@ -199,7 +202,8 @@ enum FileLook {
 
     /// Text the phone shows itself (code, config, notes); everything else goes to Quick Look.
     static func isText(_ url: URL) -> Bool {
-        if let t = UTType(filenameExtension: url.pathExtension.lowercased()),
+        let ext = url.pathExtension.lowercased()
+        if !code.contains(ext), let t = UTType(filenameExtension: ext),
            [UTType.image, .movie, .audio, .pdf, .archive, .spreadsheet, .presentation].contains(where: { t.conforms(to: $0) }) { return false }
         guard let h = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? h.close() }

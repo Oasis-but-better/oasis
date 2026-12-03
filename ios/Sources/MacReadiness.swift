@@ -137,8 +137,8 @@ struct PowerSection: View {
     private var setting: KeepAwakeSetting { store.machineKeepAwake[mid] ?? KeepAwakeSetting() }
     private var state: String {
         guard let s = store.keepAwakeState else { return setting.mode.note }
-        if s.held, let until = s.until { return "Holding the Mac awake until \(until.formatted(date: .omitted, time: .shortened))" }
-        if s.held { return "Holding the Mac awake · \(s.reason.lowercasedFirst)" }
+        if s.held, let until = s.until { return "Held awake until \(until.formatted(date: .omitted, time: .shortened))" }
+        if s.held { return "Held awake · \(s.reason.lowercasedFirst)" }
         return s.reason == "Off" ? setting.mode.note : "Not holding · \(s.reason.lowercasedFirst)"
     }
 
@@ -149,7 +149,7 @@ struct PowerSection: View {
                 Row(icon: "flash", title: s.powerTitle, detail: s.powerDetail) {
                     if let p = s.percent { Text("\(p)%").font(.mono(13)).foregroundStyle(T.ink2) }
                 }
-                Hairline(inset: 16)
+                Hairline()
             }
             Menu {
                 Button("Always") { store.setKeepAwake(.always, on: mid) }
@@ -159,11 +159,11 @@ struct PowerSection: View {
                 Button("Off") { store.setKeepAwake(.off, on: mid) }
             } label: { Row(icon: "timer", title: "Keep awake", detail: state) { ValueChevron(value: setting.mode.title) } }
             .buttonStyle(.plain)
-            Hairline(inset: 16)
-            Row(icon: nil, title: "Also on battery", detail: setting.onBattery ? "On: stays awake when unplugged" : "Off: unplugged, the Mac may sleep") {
+            Hairline()
+            Row(icon: "laptop", title: "Also on battery", detail: setting.onBattery ? "Stays awake when unplugged" : "Mac may sleep when unplugged") {
                 Toggle("", isOn: Binding(get: { setting.onBattery }, set: { store.setKeepAwakeOnBattery($0, on: mid) })).labelsHidden().tint(T.toggle)
             }
-            Hairline(inset: 16)
+            Hairline()
             Button { store.turnDisplayOff(on: mid) } label: {
                 Row(icon: "mac-os-window", title: "Turn display off", detail: "The Mac stays awake if it is held") { EmptyView() }
             }
@@ -184,13 +184,13 @@ struct MacStatusSection: View {
             SectionLabel(text: "Status")
             Card {
                 row("cpu", "Load", s.loadText)
-                Hairline(inset: 16)
+                Hairline()
                 row("stats-up-square", "Memory", s.memoryText)
                 if let disk = s.diskText {
-                    Hairline(inset: 16)
+                    Hairline()
                     row("database-check", "Disk", disk)
                 }
-                Hairline(inset: 16)
+                Hairline()
                 row("clock", "Up for", s.uptimeText)
             }
             if store.link(of: store.selectedMachineID) != .live, let at = s.readAt {

@@ -52,6 +52,7 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 | `Sources/FilePreviewJSON.swift` | Pure ordered JSON parser (key order and number text kept, depth limit) and lazy tree rows (Foundation only) |
 | `Sources/FilePreviewSyntax.swift` | Pure line-by-line syntax tokenizer with state across lines (Foundation only) |
 | `Sources/FilePreviewText.swift` | Pure helpers: file kind by extension, CRLF-safe line split, find (Foundation only) |
+| `Sources/Terminal.swift` | `TerminalHub` (in memory only), Face ID gate, SwiftTerm view, key bar and the Terminal screen of a workspace |
 | `Sources/CommitGraph.swift` | `GraphHub`, topological lane commit graph (`repo.graph`) & commit diff viewer (`repo.commit`) |
 | `Sources/Search.swift` | Search across active workspaces and repos |
 | `Sources/Live/` | WebSocket client (`DaemonConnection`), wire framing (`Wire`), entity mappers (`Projection`), disk cache (`DiskCache`), `Keychain`, Bonjour (`MacBrowser`), pairing UI (`LivePairing`), sync engine (`LiveSync`) |

@@ -14,6 +14,7 @@ import { systemClock } from "../core/clock.ts";
 import { CommandRefused } from "../core/refusal.ts";
 import type { Bus, Clock, CommandContext, CommandHandler } from "../core/interfaces.ts";
 import type { Store } from "../store/index.ts";
+import type { TerminalClient, TerminalManager } from "../terminal/manager.ts";
 import { consumePairCode, hashToken, issueToken, revokeDevice } from "./pairing.ts";
 import { buildSnapshot } from "./snapshot.ts";
 import type { MachineInfo } from "./snapshot.ts";
@@ -72,6 +73,9 @@ export interface ServerOptions {
   keepAwake?: () => KeepAwakeState | undefined;
   machineStatus?: () => MachineStatus | undefined;
   githubLogin?: () => string | undefined;
+  terminal?: TerminalManager;
+  /** How often a connection with an open terminal must answer a ping. */
+  terminalPingMs?: number;
   tailnet?: Tailnet;
   tailnetPort?: number;
   tailnetRetryMs?: number;
@@ -94,6 +98,9 @@ interface Conn {
   authed: boolean;
   tailnet: TailnetWho | null;
   badCodes: number;
+  /** Answered the last ping. */
+  alive: boolean;
+  term: TerminalClient;
 }
 
 export function createServer(opts: ServerOptions): OasisServer {
@@ -114,6 +121,7 @@ export function createServer(opts: ServerOptions): OasisServer {
   let peers: TailnetPeer[] = [];
   let loopPort = 0;
   let unsubs: (() => void)[] = [];
+  let pingTimer: ReturnType<typeof setInterval> | null = null;
 
   const send = (c: Conn, f: ServerFrame) => {
     if (c.ws.readyState === WebSocket.OPEN) c.ws.send(JSON.stringify(f));
@@ -126,13 +134,14 @@ export function createServer(opts: ServerOptions): OasisServer {
     store, clock, bus, ...(source ? { source } : {}), ...(device ? { device } : {}),
   });
   const sourceOf = (c: Conn): string => (c.tokenHash && store.tokenDevice(c.tokenHash) === "terminal" ? "tui" : "ios");
-  const snapshot = () => {
+  const snapshot = (c: Conn) => {
     const base = { ...opts.machine, started_at: startedAt };
     const tailnetDomain = self?.running ? self.dnsName.replace(/\.$/, "").split(".").slice(1).join(".") : "";
     const machine = self?.shortName
       ? { ...base, host: self.shortName, ...(self.hostName ? { name: self.hostName } : {}), ...(tailnetDomain ? { tailnet: tailnetDomain } : {}) }
       : base;
-    return buildSnapshot(store, machine, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.readiness, opts.keepAwake, opts.machineStatus);
+    const snap = buildSnapshot(store, machine, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.readiness, opts.keepAwake, opts.machineStatus);
+    return opts.terminal ? { ...snap, terminal: opts.terminal.status(c.term.peer) } : snap;
   };
 
   function onHello(c: Conn, f: HelloFrame) {
@@ -144,7 +153,7 @@ export function createServer(opts: ServerOptions): OasisServer {
       c.tokenHash = hash;
     }
     c.authed = true;
-    send(c, snapshot());
+    send(c, snapshot(c));
   }
 
   function onPair(c: Conn, code: string, device: string) {
@@ -217,20 +226,32 @@ export function createServer(opts: ServerOptions): OasisServer {
     if (f.type === "pair") return onPair(c, f.code, f.device);
     if (f.type === "hello") return onHello(c, f);
     if (!c.authed || (c.tokenHash && !store.isTokenValid(c.tokenHash))) return fail(c, "unpaired", undefined, true);
+    if (f.type !== "command") return opts.terminal?.handle(c.term, f);
     if ((READ_COMMANDS as readonly string[]).includes(f.cmd)) return void onRead(c, f);
     if (f.cmd === "device.revoke") return onRevoke(c, f);
     void dispatch(f, sourceOf(c), c.tokenHash ?? c.tailnet?.node).then((ack) => send(c, ack));
   }
 
   function onConnection(ws: WebSocket, tailnet: TailnetWho | null = null) {
-    const c: Conn = { ws, tokenHash: null, authed: false, tailnet, badCodes: 0 };
+    const c: Conn = { ws, tokenHash: null, authed: false, tailnet, badCodes: 0, alive: true, term: undefined as never };
+    c.term = {
+      // Only the Tailscale identity counts. A connection that logged in with a token has none, even on the tailnet.
+      get peer() {
+        return c.tailnet?.nodeId && !c.tokenHash ? { id: c.tailnet.nodeId, name: c.tailnet.node } : null;
+      },
+      send: (f) => send(c, f),
+      buffered: () => ws.bufferedAmount,
+      isOpen: () => ws.readyState === WebSocket.OPEN,
+    };
     conns.add(c);
+    ws.on("pong", () => (c.alive = true));
     ws.on("message", (data: RawData) => {
       const buf = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as Buffer);
       onText(c, buf.toString("utf8"));
     });
     ws.on("close", () => {
       conns.delete(c);
+      opts.terminal?.gone(c.term);
     });
     ws.on("error", () => ws.terminate());
   }
@@ -317,6 +338,28 @@ export function createServer(opts: ServerOptions): OasisServer {
               for (const c of conns) if (c.authed) send(c, { type: "state", ...st });
             }),
           ];
+          if (opts.terminal) {
+            const t = opts.terminal;
+            t.onStatus = () => {
+              for (const c of conns) if (c.authed) send(c, { type: "state", entity: "terminal", id: "global", value: t.status(c.term.peer) });
+            };
+            // A phone that left without a close frame must not keep its terminal attached.
+            pingTimer = setInterval(() => {
+              for (const c of [...conns]) {
+                if (!t.holds(c.term)) {
+                  c.alive = true;
+                  continue;
+                }
+                if (!c.alive) {
+                  c.ws.terminate();
+                  continue;
+                }
+                c.alive = false;
+                c.ws.ping();
+              }
+            }, opts.terminalPingMs ?? 30_000);
+            pingTimer.unref();
+          }
           const done = () => resolve({ host: "127.0.0.1", port: loopPort });
           if (!tailnet) return done();
           tailTimer = setInterval(() => void syncTailnet(), opts.tailnetRetryMs ?? 30_000);
@@ -329,6 +372,8 @@ export function createServer(opts: ServerOptions): OasisServer {
       closed = true;
       if (tailTimer) clearInterval(tailTimer);
       tailTimer = null;
+      if (pingTimer) clearInterval(pingTimer);
+      pingTimer = null;
       const tw = tailWss;
       tailWss = null;
       for (const u of unsubs) u();

@@ -266,6 +266,7 @@ struct ScreenStack: View {
                 case .repoPRs(let ws, let repo): RepoPRsView(workspace: ws, repo: repo, initialState: nav.initialPRState)
                 case .ghPR(let ws, let repo, let number): GhPRDetailView(workspace: ws, repo: repo, number: number)
                 case .files(let ws, let path): FileBrowserView(workspace: ws, path: path)
+                case .terminal(let ws): TerminalScreen(workspace: ws)
                 case .file(let ws, let path): FilePreviewView(workspace: ws, path: path)
                 case .commitGraph(let ws, let repo): CommitGraphView(workspace: ws, repo: repo)
                 case .commit(let ws, let repo, let sha): CommitDetailView(workspace: ws, repo: repo, sha: sha)

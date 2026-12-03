@@ -35,9 +35,6 @@ struct WorkspaceView: View {
                         CircleButton(icon: "folder", label: "Files") {
                             push(.files(workspace: ws.id, path: ""))
                         }
-                        if !openableApps(ws).isEmpty {
-                            CircleMenu(icon: "mac-os-window", label: "Open on Mac", items: openOnMacItems(ws))
-                        }
                         CircleMenu(icon: "more-horiz", label: "Workspace actions", items: menuItems(ws))
                     }
                 }
@@ -63,6 +60,11 @@ struct WorkspaceView: View {
                     Hairline()
                     Button { push(.files(workspace: ws.id, path: "")) } label: {
                         Row(icon: "page", title: "Browse files", detail: "Inspect files on \(store.machineName(for: ws.id))") { Chevron() }
+                    }
+                    .buttonStyle(.plain)
+                    Hairline()
+                    Button { push(.terminal(workspace: ws.id)) } label: {
+                        Row(icon: "terminal", title: "Terminal", detail: "Open a shell on \(store.machineName(for: ws.id))") { Chevron() }
                     }
                     .buttonStyle(.plain)
                 }
@@ -91,7 +93,7 @@ struct WorkspaceView: View {
 
     private func openOnMacItems(_ ws: Workspace) -> [MenuItem] {
         openableApps(ws).map { p in
-            MenuItem(title: p.shortName, icon: p.icon) {
+            MenuItem(title: "Open in \(p.shortName)", icon: p.icon) {
                 guard store.reachable("Open \(p.shortName)", on: ws.machine) else { return }
                 Task {
                     do {
@@ -109,8 +111,10 @@ struct WorkspaceView: View {
     private func menuItems(_ ws: Workspace) -> [MenuItem] {
         var items: [MenuItem] = [
             MenuItem(title: "Browse files", icon: "folder") { push(.files(workspace: ws.id, path: "")) },
-            MenuItem(title: "Workspace settings", icon: "settings") { push(.workspaceSettings(ws.id)) },
+            MenuItem(title: "Open terminal", icon: "terminal") { push(.terminal(workspace: ws.id)) },
         ]
+        items += openOnMacItems(ws)
+        items.append(MenuItem(title: "Workspace settings", icon: "settings") { push(.workspaceSettings(ws.id)) })
         if !ws.hasGithubRepo {
             items.append(MenuItem(title: "Attach GitHub repo", icon: "github") {
                 if store.reachable("Attach GitHub repo", on: ws.machine) { attachingGitHub = true }

@@ -28,6 +28,15 @@ export interface TokenRow {
   revoked_at: string | null;
 }
 
+/** One Tailscale node that asked for a terminal. `node` is its StableID. */
+export interface TerminalNodeRow {
+  node: string;
+  name: string;
+  status: "pending" | "approved" | "revoked";
+  requested_at: string;
+  decided_at: string | null;
+}
+
 function isThenable(x: unknown): boolean {
   return !!x && (typeof x === "object" || typeof x === "function") && typeof (x as { then?: unknown }).then === "function";
 }
@@ -208,5 +217,40 @@ export class Store implements Tx {
 
   listTokens(): TokenRow[] {
     return this.db.prepare("SELECT hash, device, created_at, revoked_at FROM tokens ORDER BY created_at").all() as unknown as TokenRow[];
+  }
+
+  // ---- Phone terminal access (default off, default deny) ----
+
+  terminalEnabled(): boolean {
+    const r = this.db.prepare("SELECT enabled FROM terminal_state WHERE id = 1").get() as { enabled: number } | undefined;
+    return r?.enabled === 1;
+  }
+
+  setTerminalEnabled(on: boolean): void {
+    this.db
+      .prepare("INSERT INTO terminal_state (id, enabled) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled")
+      .run(on ? 1 : 0);
+  }
+
+  terminalNode(node: string): TerminalNodeRow | undefined {
+    return this.db.prepare("SELECT * FROM terminal_nodes WHERE node = ?").get(node) as unknown as TerminalNodeRow | undefined;
+  }
+
+  listTerminalNodes(): TerminalNodeRow[] {
+    return this.db.prepare("SELECT * FROM terminal_nodes ORDER BY requested_at").all() as unknown as TerminalNodeRow[];
+  }
+
+  /** Records a first request. A node already known keeps its status. */
+  requestTerminal(node: string, name: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO terminal_nodes (node, name, status, requested_at) VALUES (?, ?, 'pending', ?)
+         ON CONFLICT(node) DO UPDATE SET name = excluded.name`,
+      )
+      .run(node, name, this.now());
+  }
+
+  decideTerminalNode(node: string, status: "approved" | "revoked"): void {
+    this.db.prepare("UPDATE terminal_nodes SET status = ?, decided_at = ? WHERE node = ?").run(status, this.now(), node);
   }
 }

@@ -22,6 +22,8 @@ export interface TailnetWho {
   login: string;
   /** Short MagicDNS name of the calling node. */
   node: string;
+  /** The node's StableID: it survives a rename and a new IP. Missing only on a Tailscale too old to report it. */
+  nodeId?: string;
 }
 
 export interface TailnetPeer {
@@ -154,10 +156,11 @@ export function createTailnet(o: TailnetOptions): Tailnet {
       const r = await ts(["whois", "--json", ip]);
       if (r.code === 0) {
         try {
-          const j = JSON.parse(r.stdout) as { Node?: { Name?: string }; UserProfile?: { LoginName?: string } };
+          const j = JSON.parse(r.stdout) as { Node?: { Name?: string; StableID?: string }; UserProfile?: { LoginName?: string } };
           const login = j.UserProfile?.LoginName;
           const name = trimDot(j.Node?.Name);
-          if (login && name) v = { login, node: firstLabel(name) };
+          const id = j.Node?.StableID;
+          if (login && name) v = { login, node: firstLabel(name), ...(typeof id === "string" && id !== "" ? { nodeId: id } : {}) };
         } catch {
           v = null;
         }

@@ -501,3 +501,63 @@ describe("machine host", () => {
     expect(await machineHost(ctx)).toBe("MacBook-Pro-1792");
   });
 });
+
+// ---- terminal ----
+
+describe("oasis terminal", () => {
+  const seeded = (over: Partial<CliContext> = {}) => {
+    const io = scriptedIo();
+    const ctx = makeCtx(fakeRunner(healthyMac), io, { ...over });
+    const store = new Store({ dataDir: ctx.paths.data });
+    store.requestTerminal("nPhone", "iphone");
+    store.requestTerminal("nOld", "ipad");
+    store.requestTerminal("nNew", "ipad");
+    store.close();
+    return { ctx, io, read: <T,>(fn: (s: Store) => T): T => {
+      const s = new Store({ dataDir: ctx.paths.data });
+      try { return fn(s); } finally { s.close(); }
+    } };
+  };
+  const person = { tui: async () => {} } as unknown as Partial<CliContext>;
+
+  it("is off by default and creates nothing on a Mac that is not set up", async () => {
+    const io = scriptedIo();
+    const ctx = makeCtx(fakeRunner(healthyMac), io, person);
+    expect(await runCli(["terminal", "list"], ctx)).toBe(0);
+    expect(await runCli(["terminal", "on"], ctx)).toBe(1);
+    expect(io.out).toContain("Terminal: off");
+    expect(existsSync(ctx.paths.data)).toBe(false);
+  });
+
+  it("turns on and approves only for a person at a terminal", async () => {
+    const { ctx, read } = seeded();
+    expect(await runCli(["terminal", "on"], ctx)).toBe(1);
+    expect(await runCli(["terminal", "approve", "nPhone"], ctx)).toBe(1);
+    expect(read((s) => [s.terminalEnabled(), s.terminalNode("nPhone")!.status])).toEqual([false, "pending"]);
+    const at = { ...ctx, ...person };
+    expect(await runCli(["terminal", "on"], at)).toBe(0);
+    expect(await runCli(["terminal", "approve", "iphone"], at)).toBe(0);
+    expect(read((s) => [s.terminalEnabled(), s.terminalNode("nPhone")!.status])).toEqual([true, "approved"]);
+    expect(await runCli(["terminal", "revoke", "iphone"], ctx)).toBe(0);
+    expect(await runCli(["terminal", "off"], ctx)).toBe(0);
+    expect(read((s) => [s.terminalEnabled(), s.terminalNode("nPhone")!.status])).toEqual([false, "revoked"]);
+    const log = readFileSync(join(ctx.paths.logs, "daemon.log"), "utf8");
+    for (const l of ["terminal: on", 'approve node=nPhone name="iphone"', 'revoke node=nPhone name="iphone"', "terminal: off"]) expect(log).toContain(l);
+  });
+
+  it("refuses an unknown or ambiguous device", async () => {
+    const { ctx, read } = seeded(person);
+    expect(await runCli(["terminal", "approve", "ipad"], ctx)).toBe(1);
+    expect(await runCli(["terminal", "approve", "nobody"], ctx)).toBe(1);
+    expect(await runCli(["terminal", "approve"], ctx)).toBe(1);
+    expect(read((s) => s.listTerminalNodes().map((n) => n.status))).toEqual(["pending", "pending", "pending"]);
+    expect(await runCli(["terminal", "approve", "nNew"], ctx)).toBe(0);
+    expect(read((s) => s.terminalNode("nNew")!.status)).toBe("approved");
+  });
+
+  it("lists the devices", async () => {
+    const { ctx, io } = seeded();
+    await runCli(["terminal", "list"], ctx);
+    expect(io.out.join("\n")).toMatch(/pending +iphone +nPhone/);
+  });
+});

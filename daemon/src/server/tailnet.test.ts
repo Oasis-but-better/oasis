@@ -21,7 +21,7 @@ function runner(calls: string[][], onWhois?: () => RunResult): Runner {
     async run(cmd, args) {
       calls.push([cmd, ...args]);
       if (args[0] === "status") return ok(STATUS);
-      if (args[0] === "whois") return onWhois ? onWhois() : ok({ Node: { Name: "iphone-17.tail1.ts.net." }, UserProfile: { LoginName: "me@example.com" } });
+      if (args[0] === "whois") return onWhois ? onWhois() : ok({ Node: { Name: "iphone-17.tail1.ts.net.", StableID: "nPhone1CNTRL" }, UserProfile: { LoginName: "me@example.com" } });
       return { code: 1, stdout: "", stderr: "" };
     },
   };
@@ -39,7 +39,7 @@ describe("tailnet", () => {
     const calls: string[][] = [];
     let t0 = 0;
     const t = createTailnet({ runner: runner(calls), now: () => t0 });
-    expect(await t.whois("100.9.9.9; rm -rf /")).toEqual({ login: "me@example.com", node: "iphone-17" });
+    expect(await t.whois("100.9.9.9; rm -rf /")).toEqual({ login: "me@example.com", node: "iphone-17", nodeId: "nPhone1CNTRL" });
     await t.whois("100.9.9.9; rm -rf /");
     expect(calls.filter((c) => c[1] === "whois")).toEqual([["tailscale", "whois", "--json", "100.9.9.9; rm -rf /"]]);
     t0 = 61_000;
