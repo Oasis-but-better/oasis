@@ -22,7 +22,7 @@ Available CLI commands (`daemon/src/cli/main.ts`):
 ## Folders & Defaults
 
 - **State & DB:** `~/.oasis` (override `OASIS_HOME`), holding SQLite (`state.db` via `node:sqlite`) and daemon logs.
-- **Workspace Home:** Defaults to `~/Workspaces` on fresh installs; preserves `~/Oasis` on existing installs unless overridden with `OASIS_WORKSPACES`.
+- **Workspace Home:** Defaults to `~/Workspaces` on fresh installs; preserves `~/Oasis` on existing installs unless overridden with `OASIS_WORKSPACES`. At start, a managed workspace whose stored folder is gone is re-pointed to `<home>/<old folder name>` or `<home>/<id>` when that directory exists (repo paths are rebased; one log line per workspace).
 
 ## Readiness & Tool Checks
 
