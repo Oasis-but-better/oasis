@@ -1,0 +1,8 @@
+Inbox · Pebble
+
+ All    Unread    Done
+
+Tag an agent
+> @Claude
+
+↑/↓ · Enter pick · Esc cancel

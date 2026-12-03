@@ -1,0 +1,20 @@
+oasis  1 Machine  2 Workspace  3 Inbox  s Settings
+Settings · workspace: Pebble
+
+Settings
+
+> Readiness
+  Agent Quotas & CLIs     1 signed in
+  Keep awake              Always · held
+  GitHub merge defaults   squash · delete branch
+  Profile & folders
+  /var/folders/s0/418j167d2_j845d4xjv5vync0000gn/T/oasis-tui-OdDgcz/home/Workspaces
+  Devices & pairing       0 active
+  iPhone terminal         off
+  Autostart               off
+  Daemon & logs           stopped
+  Update Oasis            0.0.0
+  Run setup wizard
+  Back
+
+→/Enter open · ←/Esc back

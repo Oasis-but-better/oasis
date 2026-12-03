@@ -1,0 +1,9 @@
+oasis  1 Machine  2 Workspace  3 Inbox  s Settings
+Switch workspace · workspace: Pebble
+
+Workspaces
+
+> Pebble                current  0 unread
+  Atlas                 2 unread
+
+→/Enter pick · / filter · ←/Esc back

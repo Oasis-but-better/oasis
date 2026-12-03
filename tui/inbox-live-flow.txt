@@ -1,0 +1,199 @@
+dev daemon workspace: pebble (pebble); worker_clis: claude-code:true codex:true antigravity:true; agents: undefined
+
+===== 1 list before =====
+Inbox · pebble
+
+ All    Unread    Done
+
+Nothing here yet. Press c to tag an agent.
+
+Enter open · f filter · c or @ new ask · w workspace
+
+===== 2 agent pick =====
+Inbox · pebble
+
+ All    Unread    Done
+
+Tag an agent
+> @Claude
+  @Antigravity
+
+↑/↓ · Enter pick · Esc cancel
+
+===== 3 compose =====
+Inbox · pebble
+
+ All    Unread    Done
+
+@Claude tui check [fake:question] which colour?
+
+Enter send · Esc cancel
+
+===== 4 list, agent is on it =====
+Inbox · pebble
+
+ All    Unread    Done
+
+> ● Claude     now  tui check [fake:question] which colour?
+        Which environment should I use: staging or production?
+
+Enter open · f filter · c or @ new ask · w workspace
+
+===== 5 list, question arrived =====
+Inbox · pebble
+
+ All    Unread    Done
+
+> ● Claude     now  tui check [fake:question] which colour?
+        Which environment should I use: staging or production?
+
+Enter open · f filter · c or @ new ask · w workspace
+
+===== 6 thread with the question =====
+tui check [fake:question] which colour?
+Claude · question
+
+You  now
+tui check [fake:question] which colour?
+
+Claude asks  now
+Claude worked under 1 min
+Which environment should I use: staging or production?
+
+
+r reply · R reply in a new session · d done · F forward · i session · Esc back
+
+===== 7 reply field =====
+tui check [fake:question] which colour?
+Claude · question
+
+You  now
+tui check [fake:question] which colour?
+
+Claude asks  now
+Claude worked under 1 min
+Which environment should I use: staging or production?
+
+
+Reply: blue
+
+Enter send · Esc cancel
+
+===== 8 reply sent =====
+tui check [fake:question] which colour?
+Claude · replied
+
+You  now
+tui check [fake:question] which colour?
+
+Claude asks  now
+Claude worked under 1 min
+Which environment should I use: staging or production?
+
+You  now
+blue
+
+Claude  now
+Claude worked under 1 min
+Done. You said: blue
+
+Check  Result
+─────  ──────
+tests  pass
+build  pass
+
+[x] Fix the bug
+[ ] Ship it
+
+    const answer = 42;
+
+[image: Before]
+PR: https://github.com/acme/widgets/pull/42
+  attachment: evidence-1.png (33859e00, image/png, 78 B, 16x12)
+
+
+r reply · R reply in a new session · d done · F forward · i session · Esc back
+
+===== 9 final reply =====
+tui check [fake:question] which colour?
+Claude · replied
+
+You  now
+tui check [fake:question] which colour?
+
+Claude asks  now
+Claude worked under 1 min
+Which environment should I use: staging or production?
+
+You  now
+blue
+
+Claude  now
+Claude worked under 1 min
+Done. You said: blue
+
+Check  Result
+─────  ──────
+tests  pass
+build  pass
+
+[x] Fix the bug
+[ ] Ship it
+
+    const answer = 42;
+
+[image: Before]
+PR: https://github.com/acme/widgets/pull/42
+  attachment: evidence-1.png (33859e00, image/png, 78 B, 16x12)
+
+
+r reply · R reply in a new session · d done · F forward · i session · Esc back
+
+===== 10 session details =====
+Session · Claude
+Session id: fake-a011df6f-b404-4a89-add0-431fcf8cca08
+Folder: /Users/hiten/Workspaces/pebble
+
+Runs
+  6e26306b ended · asked · exit 0
+  b8fbbc77 ended · replied · exit 0
+
+Continue by hand on the Mac
+  fake --resume fake-a011df6f-b404-4a89-add0-431fcf8cca08
+
+Esc back
+
+===== 11 done =====
+tui check [fake:question] which colour?
+Claude · replied · done
+
+You  now
+tui check [fake:question] which colour?
+
+Claude asks  now
+Claude worked under 1 min
+Which environment should I use: staging or production?
+
+You  now
+blue
+
+Claude  now
+Claude worked under 1 min
+Done. You said: blue
+
+Check  Result
+─────  ──────
+tests  pass
+build  pass
+
+[x] Fix the bug
+[ ] Ship it
+
+    const answer = 42;
+
+[image: Before]
+PR: https://github.com/acme/widgets/pull/42
+  attachment: evidence-1.png (33859e00, image/png, 78 B, 16x12)
+
+
+Done · o reopen · F forward · i session · Esc back

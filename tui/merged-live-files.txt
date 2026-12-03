@@ -1,0 +1,14 @@
+oasis  1 Machine  2 Workspace  3 Inbox  s Settings
+Workspace · workspace: pebble
+
+pebble
+
+ Repos    Git    Files    Terminal    Agents
+
+pebble/
+> pebble-backend/ M
+  pebble-swift/ M
+
+Enter open
+
+←/→ or Tab switch tab · ↑/↓ move · Enter open · Esc back

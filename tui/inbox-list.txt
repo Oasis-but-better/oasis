@@ -1,0 +1,10 @@
+Inbox · Pebble
+
+ All    Unread    Done
+
+> ● Claude     now  Ask a
+        reply to a
+    Claude     now  Ask b
+        Claude is on it
+
+Enter open · f filter · c or @ new ask · w workspace

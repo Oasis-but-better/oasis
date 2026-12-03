@@ -1,0 +1,26 @@
+  2 Workspace  3 Inbox  s Settings
+Machine · workspace: pebble
+
+MacBook Pro · MacBook Pro
+
+Daemon      v0.0.0+085ca32 · up 6m · running
+Host        macbook-pro
+Tailscale   tail5d060f.ts.net
+Keep awake  holding (Always on)
+
+Agents
+  claude-code   signed in (hiten.a.kataria@gmail.com · Pro)
+  codex         signed in (katariahiten@gmail.com · Free)
+  antigravity   signed in (Google account)
+  github        signed in (@Oasis-but-better)
+  browser       later
+  push          off
+
+Workspaces (2)
+> pebble                2 repos
+  oasis                 1 repo
+  + New workspace
+  Pair device
+  Settings
+
+→/Enter open · w switch workspace · s settings · 1/2/3 lanes · q quit

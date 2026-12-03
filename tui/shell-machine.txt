@@ -1,0 +1,26 @@
+oasis  1 Machine  2 Workspace  3 Inbox  s Settings
+Machine · workspace: Pebble
+
+Mac mini
+
+Daemon      v0.4.0 · up 17h 4m · running
+Host        mini.tail1234.ts.net
+Tailscale   tail1234.ts.net
+Keep awake  holding (agents running)
+
+Agents
+  claude-code   signed in (me@example.com · Max)
+  codex         installed, not signed in
+  antigravity   not installed
+  github        signed in (@octocat)
+  browser       later
+  push          off
+
+Workspaces (2)
+> Pebble                1 repo
+  Atlas                 0 repos
+  + New workspace
+  Pair device
+  Settings
+
+→/Enter open · w switch workspace · s settings · 1/2/3 lanes · q quit

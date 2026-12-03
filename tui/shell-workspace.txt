@@ -1,0 +1,10 @@
+oasis  1 Machine  2 Workspace  3 Inbox  s Settings
+Workspace · workspace: Pebble
+
+Workspaces
+
+> + New workspace
+  Pebble · 1 repo
+  Atlas · 0 repos
+
+→/Enter open · / filter · ←/Esc back

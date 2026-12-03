@@ -1,0 +1,10 @@
+Pebble
+
+ Repos    Git    Files    Terminal    Agents
+
+README.md 12 B
+   1  # Pebble
+   2  hello
+   3
+
+↑/↓ PgUp/PgDn Space scroll · g/G top/bottom · Esc/← close

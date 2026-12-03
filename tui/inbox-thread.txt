@@ -1,0 +1,27 @@
+Ask a
+Claude · question
+
+You  now
+Please add the widget
+
+Claude  now
+Claude worked 14 min
+Result
+
+[x] tests pass
+[ ] docs
+
+File            Lines
+──────────────  ─────
+a.ts            12
+longer-name.ts  7
+
+    npm test
+[image: shot]
+PR: https://github.com/acme/pebble/pull/9
+  attachment: shot.png (abcdef12, image/png, 2 KB, 16x12)
+
+· Resumed with a fresh session
+
+
+r reply · R reply in a new session · d done · F forward · i session · Esc back

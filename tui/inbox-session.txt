@@ -1,0 +1,11 @@
+Session · Claude
+Session id: sess-1
+Folder: /tmp/pebble
+
+Runs
+  run12345 ended · replied · exit 0 · denied: Bash(rm)
+
+Continue by hand on the Mac
+  claude --resume sess-1
+
+Esc back

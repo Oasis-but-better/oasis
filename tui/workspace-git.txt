@@ -1,0 +1,12 @@
+Pebble
+
+ Repos    Git    Files    Terminal    Agents
+
+acme/pebble 3 commits
+> *   aaaaaaa  2d Ada Merge feature (HEAD -> main, origin/main)
+  | * ccccccc  3d Bo Add widget (feature)
+  * | bbbbbbb 1mo Ada Initial commit
+
+↑/↓ scroll
+
+←/→ or Tab switch tab · ↑/↓ move · Enter open · Esc back

@@ -1,0 +1,11 @@
+Pebble
+
+ Repos    Git    Files    Terminal    Agents
+
+Pebble/
+> src/
+  README.md 12 B M
+
+Enter open
+
+←/→ or Tab switch tab · ↑/↓ move · Enter open · Esc back

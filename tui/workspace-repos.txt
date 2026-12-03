@@ -1,0 +1,12 @@
+Pebble
+
+ Repos    Git    Files    Terminal    Agents
+
+> acme/pebble · main · 3 changed · ↑2 ↓1 · 1 open PRs
+
+Open PRs in acme/pebble
+  #7 Fix the thing ada
+
+Enter repo actions (Fetch, Pull, Switch branch) · r refresh
+
+←/→ or Tab switch tab · ↑/↓ move · Enter open · Esc back

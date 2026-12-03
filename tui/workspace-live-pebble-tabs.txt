@@ -1,0 +1,178 @@
+[start]
+oasis · MacBook Pro · daemon running · 2 workspaces · 1 device
+Workspace Home: /Users/hiten/Workspaces · GitHub: @Oasis-but-better · tail5d060f.ts.net
+
+> Workspaces          2 total
+  Settings            Machine, CLIs, quotas & merge defaults
+  Pair device         Tailscale QR code
+  Run setup wizard
+  Quit
+
+↑/↓ move · →/Enter open · q quit
+
+=====
+
+[enter]
+Workspaces (/Users/hiten/Workspaces)
+
+> + New workspace
+  pebble · 2 repos
+  oasis · 1 repo
+
+→/Enter open · / filter · ←/Esc back
+
+=====
+
+[down]
+Workspaces (/Users/hiten/Workspaces)
+
+  + New workspace
+> pebble · 2 repos
+  oasis · 1 repo
+
+→/Enter open · / filter · ←/Esc back
+
+=====
+
+[enter]
+pebble
+
+/Users/hiten/Workspaces/pebble · managed by Oasis
+  Oasis-but-better/pebble-backend check: not set
+  Oasis-but-better/pebble-swift check: [ -f Sources/App/DevConfig.swift ] || cp Sources/App/DevConfig.example.swift 
+Sources/App/DevConfig.swift; ./scripts/gen-buildinfo.sh && xcodegen generate && xcodebuild -project Pebble.xcodeproj -scheme 
+Pebble -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build -quiet
+
+> Open workspace (repos, git, files)
+  Repos & git
+  Rename workspace
+  Add a repo
+  Attach to GitHub repo
+  Remove a repo
+  Set a repo's check
+  Run a repo's check
+  Archive
+  Delete
+  … 1 more
+
+→/Enter open · ←/Esc back
+
+=====
+
+[enter]
+pebble
+
+ Repos    Git    Files    Terminal    Agents 
+
+> Oasis-but-better/pebble-backend · main · 1 changed · ↑0 ↓8 · 0 open PRs
+  Oasis-but-better/pebble-swift · fix/prune-past-days · 1 changed · ↑0 ↓0 · 0 open PRs
+
+Enter repo actions (Fetch, Pull, Switch branch) · r refresh
+
+←/→ or Tab switch tab · ↑/↓ move · Enter open · Esc back
+
+=====
+
+[tab]
+pebble
+
+ Repos    Git    Files    Terminal    Agents 
+
+Oasis-but-better/pebble-backend (1/2) 150 commits
+>*                   bc181cLay-out: fill a resolvable slot        Oasis-but-better (origin/fix/fill-resolved-slots, 
+                           mid-session too                       14h              fix/fill-resolved-slots)
+  *                       c6d6856 Fill slots that resolve after lay-out on read Oasis-but-better 14h
+ *                       b5eac8a Merge pull request #15 from Oasis-but-better/feat/skipped-slot Oasis-but-better 17h (origin/main)
+
+ | *               449975Lay-out: return skipped unresolved slots apart as    Oasis-but-bette (origin/feat/skipped-slots, 
+                         skipped_unresolved                                   17h            feat/skipped-slots)
+
+  * |                     c8e0d1a Merge pull request #14 from Oasis-but-better/feat/target-rest Oasis-but-better 1d
+ | *                 44454afStore each set's rest target once and never     Oasis-but-better (origin/feat/target-rest, 
+                            recompute it                                   1d               feat/target-rest)
+
+  * |                     5f58dab Merge pull request #13 from Oasis-but-better/feat/day-gym-header Oasis-but-better 1d
+ | *                ed5f06cSessions payload carries the day's gym: gym_id  Oasis-but-bette (origin/feat/day-gym-header, 
+                           and gym_name                                    1d             feat/day-gym-header)
+
+  * |                     1b45bf4 Merge pull request #12 from Oasis-but-better/feat/aim-reps-after-bump Oasis-but-better 1d
+ | *             5d1bc5Add aim_reps to book payloads: last_reps, else the  Oasis-but-bet (origin/feat/aim-reps-after-bump, 
+                       bottom of the rep window                           er 1d         feat/aim-reps-after-bump)
+ * |                   c40416a Merge pull request #11 from                                        Oasis-but-better 1 (HEAD -> 
+                               Oasis-but-better/fix/bundle-history-elsewhere                                        main)
+ | *              5a6ddbShip exercises logged at other gyms in the Oasis-but-bet (origin/fix/bundle-history-elsewhere, 
+                        offline bundle                            er 1d         fix/bundle-history-elsewhere)
+  * |                     7d8e9f3 Merge pull request #10 from Oasis-but-better/feat/stack-chat Oasis-but-better 1d
+  | *                     451e81f Add the stack chat endpoint Oasis-but-better 1d (origin/feat/stack-chat, feat/stack-chat)
+  … 136 more
+
+↑/↓ scroll · r next repo · m older commits
+
+←/→ or Tab switch tab · ↑/↓ move · Enter open · Esc back
+
+=====
+
+[tab]
+pebble
+
+ Repos    Git    Files    Terminal    Agents 
+
+pebble/
+> pebble-backend/ M
+  pebble-swift/ M
+
+Enter open
+
+←/→ or Tab switch tab · ↑/↓ move · Enter open · Esc back
+
+=====
+
+[down]
+pebble
+
+ Repos    Git    Files    Terminal    Agents 
+
+pebble/
+  pebble-backend/ M
+> pebble-swift/ M
+
+Enter open
+
+←/→ or Tab switch tab · ↑/↓ move · Enter open · Esc back
+
+=====
+
+[right]
+pebble
+
+ Repos    Git    Files    Terminal    Agents 
+
+Open a shell here: cd "/Users/hiten/Workspaces/pebble"
+No embedded terminal. The iPhone terminal opens a shell in this folder.
+
+←/→ or Tab switch tab · ↑/↓ move · Enter open · Esc back
+
+=====
+
+[right]
+pebble
+
+ Repos    Git    Files    Terminal    Agents 
+
+Agents you can tag arrive with the daemon inbox lane.
+
+←/→ or Tab switch tab · ↑/↓ move · Enter open · Esc back
+
+=====
+
+[right]
+pebble
+
+ Repos    Git    Files    Terminal    Agents 
+
+> Oasis-but-better/pebble-backend · main · 1 changed · ↑0 ↓8 · 0 open PRs
+  Oasis-but-better/pebble-swift · fix/prune-past-days · 1 changed · ↑0 ↓0 · 0 open PRs
+
+Enter repo actions (Fetch, Pull, Switch branch) · r refresh
+
+←/→ or Tab switch tab · ↑/↓ move · Enter open · Esc back

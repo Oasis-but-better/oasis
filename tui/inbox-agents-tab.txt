@@ -1,0 +1,15 @@
+Pebble
+
+ Repos    Git    Files    Terminal    Agents
+
+Agents you can tag in this inbox
+> [x] @Claude
+  [x] @Antigravity
+
+Pre-approved (instructions in the agent's brief, not enforced)
+  [x] Run the repo checks before replying
+  [x] Push a branch and open a PR
+
+↑/↓ move · Enter or Space toggle
+
+←/→ or Tab switch tab · ↑/↓ move · Enter open · Esc back
