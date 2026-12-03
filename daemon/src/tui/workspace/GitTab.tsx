@@ -51,14 +51,14 @@ export function GitTab({ client, workspace }: TabProps) {
         const idx = top + i;
         const labels = refLabel(c.refs);
         return (
-          <Box key={c.sha}>
+          <Text key={c.sha} wrap="truncate-end">
             <Text color={idx === at ? "cyan" : undefined}>{idx === at ? "> " : "  "}</Text>
             <Text color="yellow">{(graph[idx] ?? "*").padEnd(gw)} </Text>
             <Text dimColor>{c.sha.slice(0, 7)} </Text>
             <Text bold={idx === at}>{c.subject}</Text>
             <Text dimColor> {c.author} {relTime(c.date)}</Text>
             {labels ? <Text color="green"> {labels}</Text> : null}
-          </Box>
+          </Text>
         );
       })}
       {top + HEIGHT < commits.length ? <Text dimColor>  … {commits.length - top - HEIGHT} more</Text> : null}
