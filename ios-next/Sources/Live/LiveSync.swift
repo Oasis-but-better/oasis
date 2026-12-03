@@ -223,6 +223,7 @@ final class LiveSync {
     private func applyOpened(_ key: String, _ value: JSON, machine: String) {
         if key.hasPrefix("repoov-") { store.repoHub.apply(overview: value, machine: machine) }
         if key.hasPrefix("repogh-") { applyGithubRepos(value, machine: machine) }
+        if key.hasPrefix("inbox_thread-") { store.inbox.apply(detail: value) }
     }
 
     // MARK: Incoming frames
@@ -291,6 +292,9 @@ final class LiveSync {
             for t in tools { if let n = t["name"]?.string { s.tools[n] = t } }
         }
         if let r = snap["readiness"] { s.readiness = r }
+        if let list = snap["threads"]?.array {
+            s.threads = list.reduce(into: [:]) { out, t in if let id = t["id"]?.string { out[id] = t } }
+        }
         states[m] = s
         cache.saveState(s, machine: m)
     }
@@ -322,6 +326,13 @@ final class LiveSync {
             if let value, value != .null { s.machineStatus = value }
         case "github_login":
             s.githubLogin = value?.string
+        case "thread":
+            if let value, value != .null { s.threads = (s.threads ?? [:]).merging([id: value]) { _, new in new } }
+            else { s.threads?.removeValue(forKey: id) }
+        case "inbox_threads":
+            for t in value?["threads"]?.array ?? [] {
+                if let tid = t["id"]?.string { s.threads = (s.threads ?? [:]).merging([tid: t]) { _, new in new } }
+            }
         default:
             return
         }
@@ -366,6 +377,18 @@ final class LiveSync {
                 store.hostDirs["\(m)|\(id)"] = dir
                 store.hostDirErrors["\(m)|\(id)"] = nil
             }
+            return false
+        case "inbox_thread":
+            store.inbox.apply(detail: value)
+            return true
+        case "message":
+            store.inbox.apply(message: value)
+            return false
+        case "inbox_session":
+            store.inbox.apply(session: value)
+            return false
+        case "blob":
+            store.blobs.apply(chunk: value, id: id)
             return false
         case "workspace_inspect":
             if let insp = Mapper.workspaceInspect(value) {
@@ -552,6 +575,7 @@ final class LiveSync {
         var startedAt: [String: Date] = [:]
         var tailnets: [String: String] = [:]
         var versions: [String: String] = [:]
+        var threads: [InboxThread] = []
 
         for pm in machines {
             guard let s = states[pm.id] else { continue }
@@ -574,6 +598,7 @@ final class LiveSync {
             if let d = s.machineStartedAt { startedAt[pm.id] = d }
             if let t = s.machineTailnet { tailnets[pm.id] = t }
             versions[pm.id] = s.machineVersion ?? pm.version
+            threads += (s.threads ?? [:]).values.compactMap(Mapper.thread)
         }
 
         store.machines = machines.map { pm in
@@ -588,6 +613,7 @@ final class LiveSync {
             )
         }
         store.workspaces = workspaces
+        store.inbox.setThreads(threads)
         store.liveLinks = links
         store.liveSynced = states.compactMapValues(\.syncedAt)
         store.livePlanLimits = limits
