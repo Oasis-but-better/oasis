@@ -18,6 +18,7 @@ Available CLI commands (`daemon/src/cli/main.ts`):
 - `oasis terminal on | off | list | approve <device> | revoke <device>` — iPhone terminal on this Mac, off by default ([rules](../docs/protocol.md#terminal)); `on` and `approve` need an interactive terminal
 - `oasis logs` (`--lines N`, `--follow`) — daemon logs
 - `oasis update` — two-slot self-update from git/GitHub
+- `oasis mcp-mail` — the MCP server (stdio) an agent talks to during a run. The daemon starts it; you never do ([Inbox and agents](#inbox-and-agents))
 
 ## Folders & Defaults
 
@@ -36,6 +37,26 @@ At startup and on `refresh`, the daemon verifies:
 ## iPhone Terminal
 
 `src/terminal/` runs shells through `node-pty` (exact version, prebuilt binaries). It loads on the first open: without the native module only the terminal fails, with a line in the daemon log. The loader makes `spawn-helper` executable, because the npm package ships it without that bit.
+
+## Inbox and agents
+
+The inbox is where the iPhone hands work to an agent. `src/inbox/` holds threads, messages, attachments and runs (SQLite migration 4) and the `inbox.*` commands. `src/agents/` runs the agents in print mode, one process per turn: Claude Code (`claude -p`, stream-json, resume by session id) and Antigravity (`agy -p`). There is no agent loop in Oasis.
+
+- **Run lifecycle:** token and 0600 config in `<data>/runs/<run>/`, spawn in the workspace folder with stdin `/dev/null`, stream to `stream.ndjson`, wait for the agent's `reply` or `ask`, then exit (SIGTERM after 120 s or 30 s, SIGKILL 10 s later). A run that ends without a tool call is synthesized from its final text; with no text it leaves a system note. A resume that never got a session id starts once fresh. Runs left running by a dead daemon become `interrupted` at the next start. At most 4 run at once (`OASIS_MAX_RUNS`), each at most 4 hours (`OASIS_RUN_MAX_MS`).
+- **MCP:** `oasis mcp-mail` offers `reply`, `ask` and `search_mail`. Each call goes back to the daemon as an `agent.*` command with the run's token ([protocol](../docs/protocol.md#inbox)). Claude gets the server through `--mcp-config`; Antigravity through `agy mcp add` (once, name `oasis`, or `oasis-dev` for the dev daemon), with the run's config path in the environment.
+- **Fake agents:** `OASIS_FAKE_AGENTS=1` makes both agents a node script (`src/agents/fake.ts`) that calls the real MCP server. Put a tag in the ask: `[fake:question]`, `[fake:reply-images]`, `[fake:silent-exit]`, `[fake:exit2]`, `[fake:fail]`, `[fake:slow]`, `[fake:linger]`, `[fake:denial]`, `[fake:search]`.
+- **Spike findings** (agy pipe versus PTY, flags, fixtures): [../docs/spike-d0-findings.md](../docs/spike-d0-findings.md).
+
+## Dev daemon
+
+The branch daemon runs beside the installed one and never writes `~/.oasis`.
+
+```sh
+scripts/dev-daemon.sh seed          # copy the live DB read-only into ~/.oasis-dev, mint ~/.oasis-dev/dev-token
+scripts/dev-daemon.sh run [--fake]  # 127.0.0.1:7879 only, no Bonjour, no tailnet; --fake = fake agents
+```
+
+`OASIS_DEV=1` (set by the script) binds loopback only. `OASIS_USER_HOME=$HOME` keeps agent sign-in and quota probes on the real home. Never run `autostart`, `update` or `setup` with these variables. Real agents against it: `cd daemon && OASIS_E2E_REAL=1 npx vitest run src/agents/real.e2e.test.ts` (registers a throwaway `oasis-e2e` workspace in the dev DB, folder `~/Scratch/oasis-e2e`).
 
 ## Verification
 
