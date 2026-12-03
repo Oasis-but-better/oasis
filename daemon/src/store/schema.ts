@@ -88,4 +88,65 @@ CREATE TABLE terminal_nodes (
 ) WITHOUT ROWID;
 `,
   },
+  {
+    id: 4,
+    name: "inbox",
+    // Threads, messages, attachments and agent runs. The legacy tables above stay unused.
+    sql: `
+CREATE TABLE threads (
+  id             TEXT PRIMARY KEY,
+  workspace      TEXT NOT NULL,
+  agent          TEXT NOT NULL,
+  title          TEXT NOT NULL,
+  session        TEXT,
+  status         TEXT NOT NULL CHECK (status IN ('queued','working','replied','question','failed','stopped')),
+  done_at        TEXT,
+  forwarded_from TEXT,
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL
+);
+CREATE INDEX threads_ws ON threads (workspace, updated_at);
+CREATE TABLE messages (
+  id          TEXT PRIMARY KEY,
+  thread      TEXT NOT NULL REFERENCES threads(id),
+  seq         INTEGER NOT NULL,
+  sender      TEXT NOT NULL CHECK (sender IN ('owner','agent','system')),
+  kind        TEXT NOT NULL CHECK (kind IN ('ask','reply','question','note')),
+  body        TEXT NOT NULL,
+  pr_url      TEXT,
+  worked_ms   INTEGER,
+  run         TEXT,
+  synthesized INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL,
+  read_at     TEXT,
+  UNIQUE (thread, seq)
+);
+CREATE TABLE attachments (
+  id      TEXT PRIMARY KEY,
+  message TEXT NOT NULL REFERENCES messages(id),
+  sha256  TEXT NOT NULL,
+  name    TEXT NOT NULL,
+  mime    TEXT NOT NULL,
+  bytes   INTEGER NOT NULL,
+  width   INTEGER,
+  height  INTEGER
+);
+CREATE TABLE runs (
+  id             TEXT PRIMARY KEY,
+  thread         TEXT NOT NULL REFERENCES threads(id),
+  agent          TEXT NOT NULL,
+  vendor_session TEXT,
+  state          TEXT NOT NULL CHECK (state IN ('queued','running','ended')),
+  outcome        TEXT CHECK (outcome IN ('replied','asked','synthesized','failed','stopped','resume_failed','limit_hit','interrupted')),
+  pid            INTEGER,
+  exit_code      INTEGER,
+  token_hash     TEXT,
+  denials        TEXT,
+  log_path       TEXT,
+  started_at     TEXT,
+  ended_at       TEXT
+);
+CREATE INDEX runs_thread ON runs (thread, started_at);
+`,
+  },
 ];

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { systemClock } from "../core/clock.ts";
 import type { Clock } from "../core/interfaces.ts";
 import { MIGRATIONS } from "./schema.ts";
-import { redactDeep } from "./redact.ts";
+import { redact, redactDeep } from "./redact.ts";
 
 export type EntityTable = "workspaces" | "repos" | "tasks" | "prs" | "plans" | "limits" | "settings";
 const ENTITY_TABLES: readonly EntityTable[] = ["workspaces", "repos", "tasks", "prs", "plans", "limits", "settings"];
@@ -71,6 +71,11 @@ export class Store implements Tx {
     this.db = new DatabaseSync(join(this.dataDir, "oasis.db"));
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;");
     this.migrate();
+  }
+
+  /** Redacts text the way every stored value is redacted (known secrets and secret shapes). */
+  scrub(text: string): string {
+    return redact(text, this.knownSecrets());
   }
 
   close(): void {

@@ -31,6 +31,7 @@ export const HELP = `oasis: the Oasis Mac & workspace manager
   oasis terminal approve|revoke <device>
   oasis update [--ref <git-ref>] [--no-fetch]   build the new version into the idle slot, swap, restart
   oasis autostart on|off     launchd agent: start at login, restart after a crash
+  oasis mcp-mail             MCP server for agents over stdio (the daemon starts it for each run)
 `;
 
 interface Args {
@@ -133,6 +134,9 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
       if (sub === "off") return report(await autostartOff(ctx));
       io.say("usage: oasis autostart on|off");
       return 1;
+    case "mcp-mail":
+      // stdout belongs to the MCP protocol: no io.say here.
+      return (await import("../mcp/server.ts")).runMcpMail(ctx.env);
     default:
       io.say(`unknown command: ${cmd}`);
       io.say(HELP);
