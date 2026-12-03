@@ -450,7 +450,58 @@ describe("recovery", () => {
     expect(outcomes(q)).toEqual(["interrupted"]);
     expect(inbox.runningRuns()).toEqual([]);
   });
+
+  it("a token issued before the run started is stored, so a restart in that window revokes it and removes mcp.json", async () => {
+    let release!: () => void;
+    const before = new Runner({
+      store, inbox, bus: createBus<BusTopics>(), clock: systemClock,
+      adapters: { "claude-code": { ...claudeAdapter, prepare: () => new Promise<void>((r) => (release = r)) }, antigravity: claudeAdapter },
+      resolveBin: async () => "/bin/claude", url: () => "ws://x", mcpCommand: { command: "n", args: [] }, spawner,
+    });
+    const t = ask("go");
+    before.kick(t);
+    await until(() => release !== undefined);
+    const run = inbox.runsOf(t)[0]!;
+    const hash = inbox.run(run.id)!.token_hash;
+    expect(hash).not.toBeNull();
+    expect(store.isTokenValid(hash!)).toBe(true);
+    const cfg = join(store.dataDir, "runs", run.id, "mcp.json");
+    expect(existsSync(cfg)).toBe(true);
+    // The daemon "dies" here; the next start recovers.
+    runner.recover();
+    expect(store.isTokenValid(hash!)).toBe(false);
+    expect(existsSync(cfg)).toBe(false);
+    expect(outcomes(t)).toEqual(["interrupted"]);
+    release();
+    await before.idle();
+  });
+
+  it("kills the orphaned agent of a run if it is still alive and started with the run, and leaves other processes", async () => {
+    const { spawn } = await import("node:child_process");
+    const ours = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    const other = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    try {
+      const t = ask("job");
+      const run = inbox.createRun(t, "claude-code");
+      inbox.startRun(run.id, { pid: ours.pid!, tokenHash: "h-2", logPath: "/x" });
+      const t2 = ask("old job");
+      const run2 = inbox.createRun(t2, "claude-code");
+      inbox.startRun(run2.id, { pid: other.pid!, tokenHash: "h-3", logPath: "/x" });
+      // Its pid was recorded an hour before this process started: a reused pid, not ours.
+      store.db.prepare("UPDATE runs SET started_at = ? WHERE id = ?").run(new Date(Date.now() - HOUR_MS).toISOString(), run2.id);
+      const gone = new Promise((r) => ours.once("exit", r));
+      runner.recover();
+      await gone;
+      expect(ours.signalCode).not.toBeNull();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(other.exitCode === null && other.signalCode === null).toBe(true);
+    } finally {
+      ours.kill("SIGKILL");
+      other.kill("SIGKILL");
+    }
+  });
 });
+const HOUR_MS = 3_600_000;
 
 describe("setup errors", () => {
   it("an agent whose CLI is not installed gets a note", async () => {

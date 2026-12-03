@@ -1,6 +1,7 @@
 // Runs agents. One run = one process = one turn; a vendor session spans many runs.
 // Lifecycle (spec section 6): token and config, spawn, stream, wait for reply or ask, synthesis, resume retry, notes.
 
+import { execFileSync } from "node:child_process";
 import { chmodSync, closeSync, mkdirSync, openSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import type { InboxAgent, Message, Workspace } from "../contract/index.ts";
@@ -65,6 +66,22 @@ interface Kick {
 }
 
 const HOUR = 3_600_000;
+
+/** True when `pid` is alive and started within a few seconds of `at`: the process a run spawned, not a reused pid. */
+function startedNear(pid: number, at: Date): boolean {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  let etime: string;
+  try {
+    etime = execFileSync("ps", ["-o", "etime=", "-p", String(pid)], { encoding: "utf8", timeout: 5_000 }).trim();
+  } catch {
+    return false;
+  }
+  // `[[dd-]hh:]mm:ss`
+  const m = /^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$/.exec(etime);
+  if (!m) return false;
+  const secs = ((Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0)) * 60 + Number(m[3])) * 60 + Number(m[4]);
+  return Math.abs(Date.now() - secs * 1000 - at.getTime()) <= 5_000;
+}
 const STOPPED_NOTE = "The Mac daemon stopped while this was running. Reply to continue the session.";
 
 export class Runner {
@@ -153,9 +170,17 @@ export class Runner {
     }
   }
 
-  /** At daemon start: runs left `running` or `queued` by a dead process become `interrupted`, with a note on their thread. */
+  /**
+   * At daemon start: runs left `running` or `queued` by a dead process become `interrupted`, with a note on their thread.
+   * An agent still alive from such a run is killed with its process group, and its config file is removed.
+   */
   recover(): void {
     for (const r of this.d.inbox.runningRuns()) {
+      if (r.pid && r.started_at && startedNear(r.pid, new Date(r.started_at))) {
+        try { process.kill(-r.pid, "SIGKILL"); } catch { /* gone */ }
+        this.log(`run ${r.id}: killed its orphaned agent (pid ${r.pid})`);
+      }
+      rmSync(join(this.d.store.dataDir, "runs", r.id, "mcp.json"), { force: true });
       this.d.store.transaction(() => {
         if (r.token_hash) this.d.store.revokeToken(r.token_hash);
         this.d.inbox.endRun(r.id, "interrupted", null);
@@ -271,6 +296,8 @@ export class Runner {
     mkdirSync(outDir, { recursive: true, mode: 0o700 });
     const token = issueToken(store, `agent:${run.id}`);
     const tokenHash = hashToken(token);
+    // Stored at once, not only at spawn: a crash during setup leaves a token that `recover` can revoke.
+    store.db.prepare("UPDATE runs SET token_hash = ? WHERE id = ?").run(tokenHash, run.id);
     const mcpConfigPath = join(runDir, "mcp.json");
     const logPath = join(runDir, "stream.ndjson");
     const mcp = {
