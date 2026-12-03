@@ -91,6 +91,24 @@ describe("resolveAttachment", () => {
     writeFileSync(join(ws, "big.bin"), Buffer.alloc(20 * 1024 * 1024 + 1));
     expect(() => resolveAttachment(join(ws, "big.bin"), [ws])).toThrow("attachment_too_large");
   });
+
+  it("put reads the checked file itself: a swap to a symlink, a directory or a big file after the check fails", () => {
+    const ws = join(dir, "ws");
+    mkdirSync(ws);
+    writeFileSync(join(dir, "secret.txt"), "outside");
+    const file = join(ws, "a.txt");
+    writeFileSync(file, "inside");
+    const checked = resolveAttachment(file, [ws]);
+    rmSync(file);
+    symlinkSync(join(dir, "secret.txt"), file);
+    expect(() => blobs.put(checked)).toThrow("attachment_outside_workspace");
+    rmSync(file);
+    mkdirSync(file);
+    expect(() => blobs.put(checked)).toThrow("attachment_outside_workspace");
+    rmSync(file, { recursive: true });
+    writeFileSync(file, Buffer.alloc(20 * 1024 * 1024 + 1));
+    expect(() => blobs.put(checked)).toThrow("attachment_too_large");
+  });
 });
 
 describe("rewriteImages", () => {

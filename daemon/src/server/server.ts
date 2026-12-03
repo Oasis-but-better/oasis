@@ -171,6 +171,8 @@ export function createServer(opts: ServerOptions): OasisServer {
   }
 
   function onPair(c: Conn, code: string, device: string) {
+    // `agent:` names run tokens, which may send only `agent.*`: a paired device never gets one.
+    if (device.startsWith("agent:")) return fail(c, "forbidden", "a device name may not start with agent:", true);
     if (!consumePairCode(store, code, clock)) {
       c.badCodes++;
       return fail(c, "bad_code", undefined, c.badCodes >= maxBadPer);

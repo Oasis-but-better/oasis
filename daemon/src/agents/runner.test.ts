@@ -362,6 +362,74 @@ describe("stopping", () => {
     expect(outcomes(t)).toEqual(["interrupted"]);
     expect(msgs(t).at(-1)).toContain("daemon stopped");
   });
+
+  it("stop while the CLI is being resolved ends the run without spawning", async () => {
+    let release!: (bin: string) => void;
+    runner = new Runner({
+      store, inbox, bus: createBus<BusTopics>(), clock: systemClock, adapters: { "claude-code": claudeAdapter, antigravity: claudeAdapter },
+      resolveBin: () => new Promise((r) => (release = r)), url: () => "ws://x", mcpCommand: { command: "n", args: [] }, spawner,
+    });
+    const t = ask("go");
+    runner.kick(t);
+    await until(() => release !== undefined);
+    runner.stop(t);
+    release("/bin/claude");
+    await runner.idle();
+    expect(calls).toHaveLength(0);
+    expect(outcomes(t)).toEqual(["stopped"]);
+    expect(inbox.view(t).status).toBe("stopped");
+    expect(store.listTokens()).toEqual([]);
+  });
+
+  it("shutdown during adapter setup ends the run as interrupted without spawning", async () => {
+    let release!: () => void;
+    runner = new Runner({
+      store, inbox, bus: createBus<BusTopics>(), clock: systemClock,
+      adapters: { "claude-code": { ...claudeAdapter, prepare: () => new Promise<void>((r) => (release = r)) }, antigravity: claudeAdapter },
+      resolveBin: async () => "/bin/claude", url: () => "ws://x", mcpCommand: { command: "n", args: [] }, spawner,
+    });
+    const t = ask("go");
+    runner.kick(t);
+    await until(() => release !== undefined);
+    const down = runner.shutdown();
+    release();
+    await down;
+    expect(calls).toHaveLength(0);
+    expect(outcomes(t)).toEqual(["interrupted"]);
+    expect(inbox.view(t).status).toBe("failed");
+    expect(msgs(t).at(-1)).toContain("daemon stopped");
+    expect(store.listTokens().every((x) => x.revoked_at !== null)).toBe(true);
+  });
+
+  it("shutdown ends a queued run as interrupted, with a note and status failed", async () => {
+    runner = make({ maxRuns: 1 });
+    scripts.push({ lines: [init("a")], hold: true });
+    const a = ask("a");
+    const b = ask("b");
+    runner.kick(a);
+    runner.kick(b);
+    await until(() => inbox.view(a).status === "working");
+    await runner.shutdown();
+    expect(outcomes(b)).toEqual(["interrupted"]);
+    expect(inbox.view(b).status).toBe("failed");
+    expect(msgs(b).at(-1)).toContain("daemon stopped");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("stop on a queued run sets status stopped", async () => {
+    runner = make({ maxRuns: 1 });
+    scripts.push({ lines: [init("a")], hold: true });
+    const a = ask("a");
+    const b = ask("b");
+    runner.kick(a);
+    runner.kick(b);
+    await until(() => inbox.view(a).status === "working");
+    runner.stop(b);
+    expect(outcomes(b)).toEqual(["stopped"]);
+    expect(inbox.view(b).status).toBe("stopped");
+    runner.stop(a);
+    await runner.idle();
+  });
 });
 
 describe("recovery", () => {
@@ -382,7 +450,58 @@ describe("recovery", () => {
     expect(outcomes(q)).toEqual(["interrupted"]);
     expect(inbox.runningRuns()).toEqual([]);
   });
+
+  it("a token issued before the run started is stored, so a restart in that window revokes it and removes mcp.json", async () => {
+    let release!: () => void;
+    const before = new Runner({
+      store, inbox, bus: createBus<BusTopics>(), clock: systemClock,
+      adapters: { "claude-code": { ...claudeAdapter, prepare: () => new Promise<void>((r) => (release = r)) }, antigravity: claudeAdapter },
+      resolveBin: async () => "/bin/claude", url: () => "ws://x", mcpCommand: { command: "n", args: [] }, spawner,
+    });
+    const t = ask("go");
+    before.kick(t);
+    await until(() => release !== undefined);
+    const run = inbox.runsOf(t)[0]!;
+    const hash = inbox.run(run.id)!.token_hash;
+    expect(hash).not.toBeNull();
+    expect(store.isTokenValid(hash!)).toBe(true);
+    const cfg = join(store.dataDir, "runs", run.id, "mcp.json");
+    expect(existsSync(cfg)).toBe(true);
+    // The daemon "dies" here; the next start recovers.
+    runner.recover();
+    expect(store.isTokenValid(hash!)).toBe(false);
+    expect(existsSync(cfg)).toBe(false);
+    expect(outcomes(t)).toEqual(["interrupted"]);
+    release();
+    await before.idle();
+  });
+
+  it("kills the orphaned agent of a run if it is still alive and started with the run, and leaves other processes", async () => {
+    const { spawn } = await import("node:child_process");
+    const ours = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    const other = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    try {
+      const t = ask("job");
+      const run = inbox.createRun(t, "claude-code");
+      inbox.startRun(run.id, { pid: ours.pid!, tokenHash: "h-2", logPath: "/x" });
+      const t2 = ask("old job");
+      const run2 = inbox.createRun(t2, "claude-code");
+      inbox.startRun(run2.id, { pid: other.pid!, tokenHash: "h-3", logPath: "/x" });
+      // Its pid was recorded an hour before this process started: a reused pid, not ours.
+      store.db.prepare("UPDATE runs SET started_at = ? WHERE id = ?").run(new Date(Date.now() - HOUR_MS).toISOString(), run2.id);
+      const gone = new Promise((r) => ours.once("exit", r));
+      runner.recover();
+      await gone;
+      expect(ours.signalCode).not.toBeNull();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(other.exitCode === null && other.signalCode === null).toBe(true);
+    } finally {
+      ours.kill("SIGKILL");
+      other.kill("SIGKILL");
+    }
+  });
 });
+const HOUR_MS = 3_600_000;
 
 describe("setup errors", () => {
   it("an agent whose CLI is not installed gets a note", async () => {

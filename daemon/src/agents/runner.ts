@@ -1,6 +1,7 @@
 // Runs agents. One run = one process = one turn; a vendor session spans many runs.
 // Lifecycle (spec section 6): token and config, spawn, stream, wait for reply or ask, synthesis, resume retry, notes.
 
+import { execFileSync } from "node:child_process";
 import { chmodSync, closeSync, mkdirSync, openSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import type { InboxAgent, Message, Workspace } from "../contract/index.ts";
@@ -66,6 +67,23 @@ interface Kick {
 
 const HOUR = 3_600_000;
 
+/** True when `pid` is alive and started within a few seconds of `at`: the process a run spawned, not a reused pid. */
+function startedNear(pid: number, at: Date): boolean {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  let etime: string;
+  try {
+    etime = execFileSync("ps", ["-o", "etime=", "-p", String(pid)], { encoding: "utf8", timeout: 5_000 }).trim();
+  } catch {
+    return false;
+  }
+  // `[[dd-]hh:]mm:ss`
+  const m = /^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$/.exec(etime);
+  if (!m) return false;
+  const secs = ((Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0)) * 60 + Number(m[3])) * 60 + Number(m[4]);
+  return Math.abs(Date.now() - secs * 1000 - at.getTime()) <= 5_000;
+}
+const STOPPED_NOTE = "The Mac daemon stopped while this was running. Reply to continue the session.";
+
 export class Runner {
   private readonly live = new Map<string, Live>();
   private readonly queue: { run: RunRow; kick: Kick }[] = [];
@@ -116,7 +134,11 @@ export class Runner {
       const q = this.queue[i]!;
       if (q.run.thread !== thread) continue;
       this.queue.splice(i, 1);
-      this.d.inbox.endRun(q.run.id, "stopped", null);
+      this.d.store.transaction(() => {
+        this.d.inbox.endRun(q.run.id, "stopped", null);
+        this.d.inbox.setStatus(thread, "stopped");
+        this.d.inbox.publish(undefined, thread);
+      });
     }
     const l = this.live.get(thread);
     if (!l) return;
@@ -148,9 +170,17 @@ export class Runner {
     }
   }
 
-  /** At daemon start: runs left `running` or `queued` by a dead process become `interrupted`, with a note on their thread. */
+  /**
+   * At daemon start: runs left `running` or `queued` by a dead process become `interrupted`, with a note on their thread.
+   * An agent still alive from such a run is killed with its process group, and its config file is removed.
+   */
   recover(): void {
     for (const r of this.d.inbox.runningRuns()) {
+      if (r.pid && r.started_at && startedNear(r.pid, new Date(r.started_at))) {
+        try { process.kill(-r.pid, "SIGKILL"); } catch { /* gone */ }
+        this.log(`run ${r.id}: killed its orphaned agent (pid ${r.pid})`);
+      }
+      rmSync(join(this.d.store.dataDir, "runs", r.id, "mcp.json"), { force: true });
       this.d.store.transaction(() => {
         if (r.token_hash) this.d.store.revokeToken(r.token_hash);
         this.d.inbox.endRun(r.id, "interrupted", null);
@@ -169,7 +199,14 @@ export class Runner {
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
     this.pending.clear();
-    for (const q of this.queue.splice(0)) this.d.inbox.endRun(q.run.id, "interrupted", null);
+    for (const q of this.queue.splice(0)) {
+      this.d.store.transaction(() => {
+        this.d.inbox.endRun(q.run.id, "interrupted", null);
+        const note = this.d.inbox.addMessage({ thread: q.run.thread, sender: "system", kind: "note", body: STOPPED_NOTE, run: q.run.id });
+        this.d.inbox.setStatus(q.run.thread, "failed");
+        this.d.inbox.publish(undefined, q.run.thread, [note]);
+      });
+    }
     for (const l of this.live.values()) {
       l.stopReason = "shutdown";
       this.terminate(l);
@@ -248,6 +285,8 @@ export class Runner {
 
     if (!ws) return fail(`${label} could not start: the workspace no longer exists.`);
     const bin = await this.d.resolveBin(t.agent);
+    // Stopped or shut down while waiting: end without a token or a process.
+    if (l.stopReason) return this.finishStopped(l, { exitCode: null });
     if (!bin) return fail(`${label} could not start: its command line tool is not installed on this Mac.`);
 
     const fresh = kick.fresh === true || !t.session;
@@ -257,6 +296,8 @@ export class Runner {
     mkdirSync(outDir, { recursive: true, mode: 0o700 });
     const token = issueToken(store, `agent:${run.id}`);
     const tokenHash = hashToken(token);
+    // Stored at once, not only at spawn: a crash during setup leaves a token that `recover` can revoke.
+    store.db.prepare("UPDATE runs SET token_hash = ? WHERE id = ?").run(tokenHash, run.id);
     const mcpConfigPath = join(runDir, "mcp.json");
     const logPath = join(runDir, "stream.ndjson");
     const mcp = {
@@ -308,7 +349,8 @@ export class Runner {
       } catch (e) {
         setupError = (e as Error).message;
       }
-      if (setupError === undefined) l.proc = this.spawner(inv, {
+      // `stop` or `shutdown` during `prepare` found no process to kill: never spawn after it.
+      if (setupError === undefined && !l.stopReason) l.proc = this.spawner(inv, {
         cwd: ws.folder,
         onLine: (line) => {
           try { writeSync(logFd, `${line}\n`); } catch { /* log closed */ }
@@ -348,11 +390,7 @@ export class Runner {
     const base = { exitCode: exit.code, denials: noteDenials, denied: [...denials] };
 
     if (toolCall) return this.finish(l, { ...base, outcome: toolCall.kind === "reply" ? "replied" : "asked", status: toolCall.kind === "reply" ? "replied" : "question" });
-    if (l.stopReason === "shutdown") return this.finish(l, { ...base, outcome: "interrupted", status: "failed", note: "The Mac daemon stopped while this was running. Reply to continue the session." });
-    if (l.stopReason === "user") return this.finish(l, { ...base, outcome: "stopped", status: "stopped" });
-    if (l.stopReason === "cap") {
-      return this.finish(l, { ...base, outcome: "stopped", status: "stopped", note: `${label} was stopped after ${Math.round(this.opt.maxMs / 60_000)} minutes, the longest a run may take. Reply to continue.` });
-    }
+    if (l.stopReason) return this.finishStopped(l, base);
     // The process ended before a session id appeared on a resume: the session is gone. One fresh try with the thread as the brief.
     if (!fresh && !sessionSeen && !limit && !kick.retried) {
       return this.finish(l, {
@@ -369,6 +407,15 @@ export class Runner {
     }
     const reason = text || stderrTail.at(-1) || (exit.signal ? `killed by ${exit.signal}` : `exit code ${exit.code ?? "unknown"}`);
     return this.finish(l, { ...base, outcome: "failed", status: "failed", note: `${label} stopped: ${reason.slice(0, 300)}. Reply to try again.` });
+  }
+
+  /** Ends a run that `stop`, `shutdown` or the hard cap ended. */
+  private finishStopped(l: Live, base: { exitCode: number | null; denials?: string | undefined; denied?: string[] }): void {
+    if (l.stopReason === "shutdown") return this.finish(l, { ...base, outcome: "interrupted", status: "failed", note: STOPPED_NOTE });
+    if (l.stopReason === "cap") {
+      return this.finish(l, { ...base, outcome: "stopped", status: "stopped", note: `${l.adapter.label} was stopped after ${Math.round(this.opt.maxMs / 60_000)} minutes, the longest a run may take. Reply to continue.` });
+    }
+    return this.finish(l, { ...base, outcome: "stopped", status: "stopped" });
   }
 
   private runOf(m: Message): string | undefined {
