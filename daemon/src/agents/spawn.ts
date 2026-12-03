@@ -1,5 +1,9 @@
 // Streaming spawner for agent runs. `cli/runner.ts` buffers a whole run, so it is not used here.
 // No shell, stdin is /dev/null, and git and gh never wait for a prompt.
+// The agent leads its own process group: `kill` signals the group, so its tools die with it.
+
+/** After the process exits, how long its pipes may stay open (a grandchild holding stdout) before the run ends anyway. */
+const DRAIN_MS = 2_000;
 
 import { spawn } from "node:child_process";
 import type { Invocation } from "./adapter.ts";
@@ -43,6 +47,7 @@ export const spawnAgent: Spawner = (inv, opts) => {
     cwd: opts.cwd,
     env: { ...process.env, ...inv.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" },
     stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
   });
   const out = lineSplitter(opts.onLine);
   const err = lineSplitter(opts.onStderrLine);
@@ -60,11 +65,24 @@ export const spawnAgent: Spawner = (inv, opts) => {
     child.on("error", () => finish({ code: 127, signal: null }));
     // `close` fires after the pipes drain, so no output line is lost.
     child.on("close", (code, signal) => finish({ code, signal }));
+    // A grandchild may keep the pipes open long after the agent exits: give them a short drain, then let go.
+    child.on("exit", (code, signal) => {
+      setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish({ code, signal });
+      }, DRAIN_MS);
+    });
   });
   return {
     pid: child.pid,
     kill(signal) {
-      try { child.kill(signal); } catch { /* already gone */ }
+      try {
+        if (child.pid === undefined) throw new Error("no pid");
+        process.kill(-child.pid, signal);
+      } catch {
+        try { child.kill(signal); } catch { /* already gone */ }
+      }
     },
     exited,
   };
