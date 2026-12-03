@@ -362,6 +362,74 @@ describe("stopping", () => {
     expect(outcomes(t)).toEqual(["interrupted"]);
     expect(msgs(t).at(-1)).toContain("daemon stopped");
   });
+
+  it("stop while the CLI is being resolved ends the run without spawning", async () => {
+    let release!: (bin: string) => void;
+    runner = new Runner({
+      store, inbox, bus: createBus<BusTopics>(), clock: systemClock, adapters: { "claude-code": claudeAdapter, antigravity: claudeAdapter },
+      resolveBin: () => new Promise((r) => (release = r)), url: () => "ws://x", mcpCommand: { command: "n", args: [] }, spawner,
+    });
+    const t = ask("go");
+    runner.kick(t);
+    await until(() => release !== undefined);
+    runner.stop(t);
+    release("/bin/claude");
+    await runner.idle();
+    expect(calls).toHaveLength(0);
+    expect(outcomes(t)).toEqual(["stopped"]);
+    expect(inbox.view(t).status).toBe("stopped");
+    expect(store.listTokens()).toEqual([]);
+  });
+
+  it("shutdown during adapter setup ends the run as interrupted without spawning", async () => {
+    let release!: () => void;
+    runner = new Runner({
+      store, inbox, bus: createBus<BusTopics>(), clock: systemClock,
+      adapters: { "claude-code": { ...claudeAdapter, prepare: () => new Promise<void>((r) => (release = r)) }, antigravity: claudeAdapter },
+      resolveBin: async () => "/bin/claude", url: () => "ws://x", mcpCommand: { command: "n", args: [] }, spawner,
+    });
+    const t = ask("go");
+    runner.kick(t);
+    await until(() => release !== undefined);
+    const down = runner.shutdown();
+    release();
+    await down;
+    expect(calls).toHaveLength(0);
+    expect(outcomes(t)).toEqual(["interrupted"]);
+    expect(inbox.view(t).status).toBe("failed");
+    expect(msgs(t).at(-1)).toContain("daemon stopped");
+    expect(store.listTokens().every((x) => x.revoked_at !== null)).toBe(true);
+  });
+
+  it("shutdown ends a queued run as interrupted, with a note and status failed", async () => {
+    runner = make({ maxRuns: 1 });
+    scripts.push({ lines: [init("a")], hold: true });
+    const a = ask("a");
+    const b = ask("b");
+    runner.kick(a);
+    runner.kick(b);
+    await until(() => inbox.view(a).status === "working");
+    await runner.shutdown();
+    expect(outcomes(b)).toEqual(["interrupted"]);
+    expect(inbox.view(b).status).toBe("failed");
+    expect(msgs(b).at(-1)).toContain("daemon stopped");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("stop on a queued run sets status stopped", async () => {
+    runner = make({ maxRuns: 1 });
+    scripts.push({ lines: [init("a")], hold: true });
+    const a = ask("a");
+    const b = ask("b");
+    runner.kick(a);
+    runner.kick(b);
+    await until(() => inbox.view(a).status === "working");
+    runner.stop(b);
+    expect(outcomes(b)).toEqual(["stopped"]);
+    expect(inbox.view(b).status).toBe("stopped");
+    runner.stop(a);
+    await runner.idle();
+  });
 });
 
 describe("recovery", () => {
