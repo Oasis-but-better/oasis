@@ -67,7 +67,7 @@ private struct GitTab: View {
                                 .padding(16)
                         }
                         Button { push(.commitGraph(workspace: ws.id, repo: repo)) } label: {
-                            Row(icon: "git-commit", title: "Commit graph", detail: o.map { repoStatusLine($0.status) }) { Chevron() }
+                            Row(icon: "git-commit", title: "Commit graph", detail: o.map { repoStatusLine($0.status) }, detailLines: nil) { Chevron() }
                         }
                         .buttonStyle(.plain)
                     }
