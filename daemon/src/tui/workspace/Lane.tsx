@@ -3,8 +3,9 @@
 
 import { Box, Text, useInput } from "ink";
 import { useEffect, useReducer, useState } from "react";
-import type { Workspace } from "../../contract/index.ts";
+import { DEFAULT_PREAPPROVED, INBOX_AGENTS, type Preapproved, type Workspace, type WorkspaceAgents } from "../../contract/index.ts";
 import type { DaemonClient } from "../client.ts";
+import { agentEnabled, agentName } from "../inboxUtil.ts";
 import { Hint } from "../ui.tsx";
 import { FilesTab } from "./FilesTab.tsx";
 import { GitTab } from "./GitTab.tsx";
@@ -62,7 +63,7 @@ export function WorkspaceLane({ client, workspace, onBack }: { client: DaemonCli
       {name === "Git" ? <GitTab key={name} {...props} /> : null}
       {name === "Files" ? <FilesTab key={name} {...props} /> : null}
       {name === "Terminal" ? <TerminalTab key={name} {...props} /> : null}
-      {name === "Agents" ? <AgentsTab key={name} /> : null}
+      {name === "Agents" ? <AgentsTab key={name} {...props} /> : null}
       {locked ? null : <Hint>←/→ or Tab switch tab · ↑/↓ move · Enter open · Esc back</Hint>}
     </Box>
   );
@@ -144,6 +145,38 @@ function TerminalTab({ workspace }: TabProps) {
   );
 }
 
-function AgentsTab() {
-  return <Text dimColor>Agents you can tag arrive with the daemon inbox lane.</Text>;
+/** Which agents can be tagged in this workspace's inbox, and the two pre-approved switches. Sends `workspace.update`. */
+function AgentsTab({ client, workspace }: TabProps) {
+  const [error, setError] = useState<string>();
+  const pre = { ...DEFAULT_PREAPPROVED, ...workspace.preapproved };
+  type Row = { label: string; on: boolean; apply: () => ReturnType<DaemonClient["command"]> };
+  const update = (extra: { agents?: WorkspaceAgents; preapproved?: Preapproved }) => client.command("workspace.update", { workspace: workspace.id, ...extra });
+  const rows: Row[] = [
+    ...INBOX_AGENTS.map((a): Row => {
+      const on = agentEnabled(client, workspace, a);
+      return { label: `@${agentName(a)}`, on, apply: () => update({ agents: { ...workspace.agents, [a]: { enabled: !on } } }) };
+    }),
+    { label: "Run the repo checks before replying", on: pre.checks, apply: () => update({ preapproved: { ...pre, checks: !pre.checks } }) },
+    { label: "Push a branch and open a PR", on: pre.push_pr, apply: () => update({ preapproved: { ...pre, push_pr: !pre.push_pr } }) },
+  ];
+  const [at] = useCursor(rows.length);
+  useInput((input, key) => {
+    if (key.return || input === " ") void rows[at]?.apply().then((a) => setError(a.ok ? undefined : a.error ?? "update failed"));
+  });
+  return (
+    <Box flexDirection="column">
+      <Text dimColor>Agents you can tag in this inbox</Text>
+      {rows.map((r, i) => (
+        <Box key={r.label} flexDirection="column" marginTop={i === INBOX_AGENTS.length ? 1 : 0}>
+          {i === INBOX_AGENTS.length ? <Text dimColor>Pre-approved (instructions in the agent's brief, not enforced)</Text> : null}
+          <Text>
+            <Text color={i === at ? "cyan" : undefined}>{i === at ? "> " : "  "}</Text>
+            <Text bold={i === at}>[{r.on ? "x" : " "}] {r.label}</Text>
+          </Text>
+        </Box>
+      ))}
+      {error ? <Text color="red">{error}</Text> : null}
+      <Hint>↑/↓ move · Enter or Space toggle</Hint>
+    </Box>
+  );
 }
