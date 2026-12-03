@@ -261,6 +261,7 @@ describe("Machine lane", () => {
     await wait();
     const f = lastFrame()!;
     shot("machine-lane.txt", f);
+    expect(f).not.toContain("Mac mini · Mac mini");
     for (const t of ["Mac mini", "v0.4.0", "tail1234.ts.net", "holding (agents running)", "signed in (me@example.com · Max)", "installed, not signed in", "not installed", "@octocat", "later", "off", "Pebble", "1 repo", "Atlas", "0 repos", "+ New workspace", "Pair device"]) expect(f).toContain(t);
   });
 

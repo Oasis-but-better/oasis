@@ -50,7 +50,7 @@ export function MachineLane({ client, unread, onOpenWorkspace, onNewWorkspace, o
   ];
   return (
     <Box flexDirection="column">
-      <Title>{m?.name ?? "This Mac"}{m?.model ? ` · ${m.model}` : ""}</Title>
+      <Title>{m?.name ?? "This Mac"}{m?.model && m.model !== m.name ? ` · ${m.model}` : ""}</Title>
       <Text>Daemon      {m ? `v${m.version}` : "?"}{uptime ? ` · up ${uptime}` : ""} · {client.closed ? "reconnecting…" : "running"}</Text>
       <Text>Host        {m?.host ?? "?"}</Text>
       <Text>Tailscale   {tailText}</Text>
