@@ -6,6 +6,7 @@ import { useContext, useRef, useState } from "react";
 import { isSetUp } from "../cli/onboarding.ts";
 import type { Workspace } from "../contract/index.ts";
 import type { DaemonClient } from "./client.ts";
+import { InboxLane } from "./Inbox.tsx";
 import { MachineLane } from "./Machine.tsx";
 import { Settings, type SettingsPage } from "./Settings.tsx";
 import { Setup } from "./Setup.tsx";
@@ -64,22 +65,12 @@ function Shell({ initial }: { initial: Route }) {
 
 /** Unread threads per workspace, from `snapshot.threads` when the daemon sends it; zero otherwise. */
 export function unreadCounts(client: DaemonClient): (workspaceId: string) => number {
-  const threads = (client.state as { threads?: { workspace: string; unread?: boolean | number }[] }).threads;
-  return (id) => (threads ?? []).filter((t) => t.workspace === id && t.unread).length;
+  return (id) => client.state.threads.filter((t) => t.workspace === id && t.unread > 0).length;
 }
 
 /** The Workspace lane for the current workspace; the workspace list when none is picked. */
 export function WorkspaceLane({ client, workspace, onBack }: { client: DaemonClient; workspace: Workspace | undefined; onBack: () => void }) {
   return workspace ? <WorkspaceLaneView client={client} workspace={workspace} onBack={onBack} /> : <Workspaces client={client} onBack={onBack} />;
-}
-
-export function InboxLane({ workspace }: { workspace: Workspace | undefined }) {
-  return (
-    <Box flexDirection="column">
-      <Title>Inbox{workspace ? ` · ${workspace.name}` : ""}</Title>
-      <Text dimColor>Inbox arrives with the daemon inbox lane.</Text>
-    </Box>
-  );
 }
 
 function Connected(p: {
@@ -193,7 +184,7 @@ function Connected(p: {
       case "inbox":
         return (
           <Box flexDirection="column">
-            <InboxLane workspace={workspace} />
+            <InboxLane client={client} workspace={workspace} />
             <Hint>1/2/3 lanes · w switch workspace · s settings · q quit</Hint>
           </Box>
         );
