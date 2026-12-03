@@ -254,3 +254,18 @@ The branch daemon runs beside the installed one. It never writes `~/.oasis`.
 2. A message sent while a run is active waits and starts the next turn.
 3. Mark done on a working thread stops the run.
 4. If D0 shows agy unreliable in both pipe and PTY modes, agy ships disabled by default; Claude alone meets item 8 and the owner is told.
+
+## 11. Build order (owner, 2026-12-03)
+
+Three feature lanes plus the periphery. Each is built in the TUI first, for quick buildout and a testable daemon, then in the iOS app (`ios-next/`).
+
+| Lane | TUI (first) | iOS (after) |
+|---|---|---|
+| Machine | `tui/Machine.tsx`: Mac status, agents installed and signed in, GitHub, workspaces with unread counts, new workspace | Machine lane |
+| Workspace | `tui/Workspaces.tsx` and new sub-screens: repos, git log graph, files, terminal hint, Agents section once Lane D lands | Workspace lane |
+| Inbox | `tui/Inbox.tsx`, `tui/Thread.tsx`: list with filters, compose with agent pick, thread with Markdown and attachment names, reply, done, reopen, forward, session details | Inbox lane |
+| Periphery | `tui/Setup.tsx` (onboarding), `tui/Settings.tsx`, pairing | Onboarding, settings, pairing |
+
+The TUI shell (`tui/App.tsx`) switches lanes with `1` `2` `3` and `s` for Settings, keeps a current workspace (picked with `w`), and shows the lane name and workspace in a header line. Lane components: `MachineLane`, `WorkspaceLane({ workspace })`, `InboxLane({ workspace })`.
+
+Lane D (daemon) runs alongside. The Inbox lane and the Workspace Agents section start when Lane D merges into `feat/three-lanes`.
