@@ -1,7 +1,7 @@
 // Builds the `snapshot` frame from the store's state tables.
 
 import type {
-  KeepAwakeState, MachineStatus, PlanLimit, ReadinessCheck, Repo, Settings, SnapshotFrame, TailnetPeerInfo, ToolStatus, WorkerCliStatus, Workspace,
+  KeepAwakeState, MachineStatus, PlanLimit, ReadinessCheck, Repo, Settings, SnapshotFrame, TailnetPeerInfo, ToolStatus, Thread, WorkerCliStatus, Workspace,
 } from "../contract/index.ts";
 import { WORKER_PROVIDERS, isActiveProvider } from "../contract/index.ts";
 import type { Store } from "../store/index.ts";
@@ -45,6 +45,7 @@ export function buildSnapshot(
   readiness?: () => ReadinessCheck[],
   keepAwake?: () => KeepAwakeState | undefined,
   machineStatus?: () => MachineStatus | undefined,
+  threads?: () => Thread[],
 ): SnapshotFrame {
   const workspaces = store.list<Workspace>("workspaces").map((w) => {
     const repos = store.list<Repo>("repos", w.id);
@@ -72,5 +73,6 @@ export function buildSnapshot(
     ...(machineStatus?.() ? { machine_status: machineStatus() } : {}),
     ...(githubLogin ? { github_login: githubLogin } : {}),
     peers,
+    ...(threads ? { threads: threads() } : {}),
   };
 }

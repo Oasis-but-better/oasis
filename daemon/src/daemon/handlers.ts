@@ -9,6 +9,7 @@ import type { RepoReader } from "../github/overview.ts";
 import { SETTINGS_ID } from "../github/handlers.ts";
 import type { ReadCommandName, ReadCommandReader } from "../server/index.ts";
 import type { Store } from "../store/index.ts";
+import type { createInboxReader } from "../inbox/handlers.ts";
 import type { FileReader } from "../workspace/files.ts";
 import type { WorkspaceManager } from "../workspace/manager.ts";
 
@@ -88,6 +89,11 @@ export function createMachineHandlers(runner: Runner): AnyHandler[] {
   return [displayOff] as unknown as AnyHandler[];
 }
 
+function need<T>(x: T | undefined): T {
+  if (!x) throw new Error("the inbox is not available");
+  return x;
+}
+
 export function createReader(deps: {
   store: Store;
   gh: GitHub;
@@ -96,6 +102,7 @@ export function createReader(deps: {
   workspaces?: WorkspaceManager;
   files?: FileReader;
   githubLogin?: () => string | undefined;
+  inbox?: ReturnType<typeof createInboxReader>;
 }): ReadCommandReader {
   const { store, gh, repos } = deps;
   return {
@@ -116,6 +123,10 @@ export function createReader(deps: {
           if (!deps.files) throw new Error("file reads are not available");
           return cmd === "fs.list" ? deps.files.list(args as CommandArgs<"fs.list">) : deps.files.read(args as CommandArgs<"fs.read">);
         }
+        case "inbox.threads": return need(deps.inbox).threads(args as CommandArgs<"inbox.threads">);
+        case "inbox.thread": return need(deps.inbox).thread(args as CommandArgs<"inbox.thread">);
+        case "inbox.session": return need(deps.inbox).session(args as CommandArgs<"inbox.session">);
+        case "blob.read": return need(deps.inbox).blob(args as CommandArgs<"blob.read">);
         case "workspace.inspect": {
           const { workspace } = args as CommandArgs<"workspace.inspect">;
           const ws = store.get<Workspace>("workspaces", workspace);
