@@ -16,8 +16,8 @@ The messages between the app and a daemon. One WebSocket per Mac, at `ws://<Magi
 
 | Frame | Holds |
 |---|---|
-| `snapshot` | `machine` (`id`, `name`, `host?`, `model?`, `version`, `started_at?`, `tailnet?`, `workspace_root?`), `workspaces`, `plan_limits`, `settings`, `worker_clis?` (per provider: `installed`, `signed_in`, `version?`, `account?`, `plan?`, `email?`, `hint?`, `models?`, `current_model?`, `config_dir?`, `app?: { name, version? }`; `installed` means the CLI runs, `app` means the vendor's desktop app is on the Mac, so an app with no CLI is `installed: false` with `app` set), `tools?`, `readiness?`, `keep_awake?`, `machine_status?`, `github_login?`, `terminal?` (`TerminalStatus`), `peers: [{ name, host, dns }]` |
-| `state` | `{ entity, id, value }` upsert or `value: null` delete for `workspace`, `plan_limit`, `worker_cli`, `tool`, `setting` (id `"global"`), `readiness` (id `"global"`), `keep_awake` (id `"global"`), `machine_status` (id `"global"`, every minute: power source, battery, CPU load, memory, disk, uptime), `github_login` (id `"global"`), `terminal` (id `"global"`, per connection), `repo_check` (id `<workspace>\|<repo>`), plus read replies (`repo_overview`, `repo_prs`, `gh_pr`, `github_repos`, `fs_dir`, `host_dir`, `fs_file`, `repo_graph`, `repo_commit`, `workspace_inspect`) |
+| `snapshot` | `machine` (`id`, `name`, `host?`, `model?`, `version`, `started_at?`, `tailnet?`, `workspace_root?`), `workspaces`, `plan_limits`, `settings`, `worker_clis?` (per provider: `installed`, `signed_in`, `version?`, `account?`, `plan?`, `email?`, `hint?`, `models?`, `current_model?`, `config_dir?`, `app?: { name, version? }`; `installed` means the CLI runs, `app` means the vendor's desktop app is on the Mac, so an app with no CLI is `installed: false` with `app` set), `tools?`, `readiness?`, `keep_awake?`, `machine_status?`, `github_login?`, `terminal?` (`TerminalStatus`), `threads?` (see [Inbox](#inbox)), `peers: [{ name, host, dns }]` |
+| `state` | `{ entity, id, value }` upsert or `value: null` delete for `workspace`, `plan_limit`, `worker_cli`, `tool`, `setting` (id `"global"`), `readiness` (id `"global"`), `keep_awake` (id `"global"`), `machine_status` (id `"global"`, every minute: power source, battery, CPU load, memory, disk, uptime), `github_login` (id `"global"`), `terminal` (id `"global"`, per connection), `repo_check` (id `<workspace>\|<repo>`), `thread` and `message` (see [Inbox](#inbox)), plus read replies (`repo_overview`, `repo_prs`, `gh_pr`, `github_repos`, `fs_dir`, `host_dir`, `fs_file`, `repo_graph`, `repo_commit`, `workspace_inspect`, `inbox_threads`, `inbox_thread`, `inbox_session`, `blob`) |
 | `ack` | `{ id, ok, error?, result? }` acknowledging a command. Command-specific results include `workspace.create` -> `{ workspace }` and `workspace.delete` -> `{ deleted, blocked? }` |
 | `paired` | `{ token, machine: { id, model, version } }` in reply to `pair` |
 | `terminal.*` | See [Terminal](#terminal) |
@@ -32,7 +32,7 @@ Every command is `{"type":"command","id":"<uuid>","cmd":"…","args":{…}}`. Re
 | Command | Queues while away | Args & Behavior |
 |---|---|---|
 | `workspace.create` | No | `{ name, source }` where `source` is `{ kind: "github", repos: string[] }`, `{ kind: "new", repo: string, private?: boolean }`, or `{ kind: "folder", path: string }`. Clones/creates under `workspace_root` (`~/Workspaces` default, or preserves `~/Oasis`) or registers an existing folder in place |
-| `workspace.update` | Yes | `{ workspace, name?, checks? }` (`checks`: map of `<repo>` to command string or `null`) |
+| `workspace.update` | Yes | `{ workspace, name?, checks?, agents?, preapproved? }` (`checks`: map of `<repo>` to command string or `null`; `agents` and `preapproved` as in [Inbox](#inbox)) |
 | `workspace.archive` | Yes | `{ workspace }` |
 | `workspace.restore` | Yes | `{ workspace }` |
 | `workspace.delete` | No | `{ workspace, force? }`. Inspects managed workspace repos for unpushed commits/uncommitted changes/stashes; returns `{ deleted: false, blocked: UnpushedWork[] }` unless `force: true`. External `folder` workspaces remove only Oasis metadata and leave files on disk untouched |
@@ -60,6 +60,58 @@ Every command is `{"type":"command","id":"<uuid>","cmd":"…","args":{…}}`. Re
 | `machine.display_off` | No | `{}` -> turns the display off; the Mac stays awake |
 | `device.revoke` | Yes | `{ device }` |
 | `refresh` | No | `{ what?: ("limits" \| "worker_clis" \| "tools" \| "repos" \| "readiness" \| "machine")[] }` |
+
+## Inbox
+
+The owner tags an agent in a workspace (`@Claude`, `@Antigravity`) and sends an ask. The agent works on the Mac in a hidden session and answers once, with Markdown and evidence images. If it needs the owner, it asks a question; the owner's answer resumes the same vendor session. Every `inbox.*` command needs a live Mac ("Queues while away": No).
+
+**Entities**
+
+| Entity | Id | Value |
+|---|---|---|
+| `thread` | thread id | `{ id, workspace, agent, title, status, done, unread, last: { sender, kind, preview, at }, worked_ms?, pr_url?, forwarded_from?, created_at, updated_at }` |
+| `message` | message id | `{ id, thread, seq, sender, kind, body, pr_url?, worked_ms?, synthesized, attachments: [{ id, sha256, name, mime, bytes, width?, height? }], created_at, read_at? }` |
+| `inbox_threads` (read) | `<workspace>\|<filter>\|<cursor or 0>` | `{ workspace, filter, threads: Thread[], next_cursor? }`, 50 per page, newest first |
+| `inbox_thread` (read) | thread id | `{ thread: Thread, messages: Message[] }` |
+| `inbox_session` (read) | thread id | `{ thread, agent, vendor_session?, folder, resume_command?, runs: [{ id, state, outcome?, exit_code?, denials, started_at?, ended_at?, log_path }] }` |
+| `blob` (read) | `<sha256>\|<offset>` | `{ sha256, mime, bytes, offset, data (base64, 1 MiB at most), eof }` |
+
+- `agent` is `claude-code` or `antigravity`. `status` is `queued`, `working` ("<Agent> is on it"), `replied`, `question`, `failed` or `stopped`. `done` is separate from `status`. `sender` is `owner`, `agent` or `system`; `kind` is `ask`, `reply`, `question` or `note`.
+- `preview` is plain text, Markdown stripped, at most 140 characters. `title` is the first line of the first message, at most 80 characters. `unread` counts agent and system messages with no `read_at`.
+- `worked_ms` on an agent message is the sum of run durations since the last owner message. On a thread it is the latest agent message's.
+- `synthesized: true` marks a reply the daemon made from the agent's final text because the agent ended without calling `reply` or `ask`.
+- Reply bodies are Markdown. `![alt](oasis-blob:<sha256>)` is an attached image; the app loads it with `blob.read`. Attachments not referenced in the body are shown as a gallery after it. PR links are stored as sent, unchecked; the repo comes from the PR URL.
+- Filters: `all` is every thread that is not done; `unread` is any thread with an unread agent or system message; `done` is the done threads.
+- `snapshot.threads?` holds every thread that is not done, plus done threads updated in the last 7 days, at most 1000, newest first. The app derives unread counts per workspace from it. `workspaces[]` values may carry `agents?: { "claude-code"?: { enabled }, "antigravity"?: { enabled } }` (missing means enabled when that CLI is installed) and `preapproved?: { checks, push_pr }` (missing means both `true`; in M1 these are instructions in the agent's brief, not enforcement).
+
+**Commands from the app**
+
+| Command | Queues while away | Args & Behavior |
+|---|---|---|
+| `inbox.send` | No | `{ workspace, agent, text }` -> `{ thread }`. Fails with `agent_not_enabled` when the agent is off for the workspace. Starts a run |
+| `inbox.reply` | No | `{ thread, text, fresh? }` -> `{ thread }`. Adds an owner message and clears `done`. Resumes the thread's vendor session, or starts fresh with the thread as the brief when `fresh` is set or there is no session. While a run is active, the message waits and starts the next turn when the run ends |
+| `inbox.done` | No | `{ thread }`. Sets `done` and stops an active run (SIGTERM, then SIGKILL) |
+| `inbox.reopen` | No | `{ thread }`. Clears `done`. Starts nothing |
+| `inbox.forward` | No | `{ thread, agent, note? }` -> `{ thread }`. A new thread in the same workspace for another enabled agent, `forwarded_from` set, a fresh session with the old thread as the brief |
+| `inbox.read` | No | `{ thread }`. Marks all its messages read |
+| `inbox.threads` | No (read) | `{ workspace, filter: "all" \| "unread" \| "done", cursor? }` -> `inbox_threads` |
+| `inbox.thread` | No (read) | `{ thread }` -> `inbox_thread` |
+| `inbox.session` | No (read) | `{ thread }` -> `inbox_session`. `resume_command` is a line the owner can paste on the Mac to continue the session by hand |
+| `blob.read` | No (read) | `{ sha256, offset? }` -> `blob`. Only blobs an attachment references |
+
+**Agent commands.** Only a connection logged in with a run token may send `agent.*`, and such a connection may send nothing else. The daemon mints the token per run (device name `agent:<run>`) and revokes it when the run ends. Agent connections get no `snapshot` and no `state` frames. An agent command acts on its own run's thread only. The agent reaches these through the MCP server `oasis mcp-mail` (tools `reply`, `ask`, `search_mail`), never directly.
+
+| Command | Args & Behavior |
+|---|---|
+| `agent.reply` | `{ markdown, attachments?: string[], pr_url? }`. Writes the agent's reply, status `replied`. A second `reply` or `ask` in the same run fails with `already_replied` |
+| `agent.ask` | `{ markdown, attachments?: string[] }`. Writes a question, status `question` |
+| `agent.search` | `{ query, limit? }` -> `{ hits }`. `LIKE` search over message bodies and thread titles of the same workspace |
+
+**Attachments.** Each path is resolved with `realpath` and must sit inside the workspace folder or the run's out dir (`OASIS_OUT_DIR`, `<data>/runs/<run>/out`). At most 10 files of 20 MB each. The daemon copies each file into a content-addressed store (`<data>/inbox-blobs/<ab>/<sha256>`) and records its mime type and, for PNG, JPEG and GIF, its size. `![alt](<attached path>)` in the body becomes `![alt](oasis-blob:<sha256>)`.
+
+**Errors** (the `error` of a failed `ack`): `agent_not_enabled`, `unknown_thread`, `unknown_blob`, `attachment_outside_workspace`, `attachment_too_large`, `already_replied`. More than 4 runs at once on one Mac (`OASIS_MAX_RUNS`) queue as `queued`; that is not an error.
+
+**Run outcomes** (in `inbox_session`): `replied`, `asked`, `synthesized`, `failed`, `stopped`, `resume_failed`, `limit_hit`, `interrupted`. A run that ends without calling `reply` or `ask` becomes a synthesized reply from its final text (exit code 2 with text becomes a question); with no text it becomes a system note and status `failed`. No thread stays `working` after its process ends. A resume whose session is gone gets one fresh retry with a note. Runs left running by a dead daemon become `interrupted` at the next start.
 
 ## Joining & Tailnet Trust
 

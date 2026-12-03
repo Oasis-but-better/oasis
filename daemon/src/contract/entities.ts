@@ -2,6 +2,9 @@
 
 import type { KeepAwakeMode, MergeMethod, WorkerProvider } from "./common.ts";
 import type { UnpushedWork } from "../github/git.ts";
+import type {
+  BlobChunk, InboxSession, InboxThreadView, InboxThreadsPage, Message, Preapproved, Thread, WorkspaceAgents,
+} from "./inbox.ts";
 
 export interface Machine {
   id: string;
@@ -38,6 +41,10 @@ export interface Workspace {
   archived: boolean;
   /** True when Oasis created the folder (clone or new repo): only then may delete remove it. */
   managed?: boolean;
+  /** Which agents may be tagged in this workspace's inbox. Missing = enabled when the CLI is installed. */
+  agents?: WorkspaceAgents;
+  /** Missing = both true. */
+  preapproved?: Preapproved;
 }
 
 export interface FileChange {
@@ -385,6 +392,12 @@ export interface EntityMap {
   repo_graph: RepoGraphPage;
   repo_commit: RepoCommitDetail;
   terminal: TerminalStatus;
+  thread: Thread;
+  message: Message;
+  inbox_threads: InboxThreadsPage;
+  inbox_thread: InboxThreadView;
+  inbox_session: InboxSession;
+  blob: BlobChunk;
 }
 
 export type EntityName = keyof EntityMap;
@@ -394,4 +407,5 @@ export const ENTITY_NAMES = [
   "worker_cli", "tool", "readiness", "keep_awake", "machine_status", "github_login", "github_repos",
   "repo_overview", "repo_prs", "gh_pr", "repo_check", "fs_dir", "fs_file", "host_dir", "workspace_inspect",
   "repo_graph", "repo_commit", "terminal",
+  "thread", "message", "inbox_threads", "inbox_thread", "inbox_session", "blob",
 ] as const satisfies readonly EntityName[];

@@ -1,6 +1,7 @@
 // WebSocket frames. Source: docs/protocol.md. JSON text frames.
 
 import type { Command } from "./commands.ts";
+import type { Thread } from "./inbox.ts";
 import type {
   EntityName, KeepAwakeState, Machine, MachineStatus, PlanLimit, ReadinessCheck, Settings, TerminalStatus, ToolStatus, WorkerCliStatus, Workspace,
 } from "./entities.ts";
@@ -89,6 +90,8 @@ export interface SnapshotFrame {
   machine_status?: MachineStatus;
   github_login?: string;
   peers: TailnetPeerInfo[];
+  /** Threads that are not done, plus done ones updated in the last 7 days, at most 1000. */
+  threads?: Thread[];
   /** As this connection sees it. */
   terminal?: TerminalStatus;
 }

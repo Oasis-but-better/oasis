@@ -3,6 +3,7 @@
 import { COMMAND_NAMES, DESKTOP_APP_PROVIDERS, REFRESH_KINDS } from "./commands.ts";
 import { TERMINAL_LIMITS, WORKER_PROVIDERS } from "./common.ts";
 import { ENTITY_NAMES } from "./entities.ts";
+import { INBOX_AGENTS, INBOX_FILTERS } from "./inbox.ts";
 import type { Command } from "./commands.ts";
 import { TERMINAL_DENY_REASONS, TERMINAL_END_REASONS } from "./frames.ts";
 import type { ClientFrame, ServerFrame, TypedCommandFrame } from "./frames.ts";
@@ -40,6 +41,12 @@ const terminalFrames: Record<string, V> = {
 };
 
 const provider = oneOf(...WORKER_PROVIDERS);
+const agentName = oneOf(...INBOX_AGENTS);
+const enabledFlag = shape({ enabled: bool });
+const agentsMap: V = (x) => isObj(x) && Object.entries(x).every(([k, v]) => (INBOX_AGENTS as readonly string[]).includes(k) && enabledFlag(v));
+const sha: V = (x) => str(x) && /^[0-9a-f]{64}$/.test(x);
+const bodyText: V = (x) => str(x) && x.trim().length > 0 && x.length <= 100_000;
+const pathList = opt((x) => Array.isArray(x) && x.length <= 100 && x.every(str));
 
 const commandArgs: Record<Command["cmd"], V> = {
   "workspace.create": shape({
@@ -54,6 +61,8 @@ const commandArgs: Record<Command["cmd"], V> = {
     workspace: str,
     name: opt(str),
     checks: opt(rec((v) => v === null || str(v))),
+    agents: opt(agentsMap),
+    preapproved: opt(shape({ checks: bool, push_pr: bool })),
   }),
   "workspace.archive": shape({ workspace: str }),
   "workspace.restore": shape({ workspace: str }),
@@ -88,6 +97,19 @@ const commandArgs: Record<Command["cmd"], V> = {
   "repo.graph": shape({ workspace: str, repo: str, cursor: opt(str), fresh: opt(bool) }),
   "repo.commit": shape({ workspace: str, repo: str, sha: str }),
   "device.revoke": shape({ device: str }),
+  "inbox.send": shape({ workspace: idText, agent: agentName, text: bodyText }),
+  "inbox.reply": shape({ thread: idText, text: bodyText, fresh: opt(bool) }),
+  "inbox.done": shape({ thread: idText }),
+  "inbox.reopen": shape({ thread: idText }),
+  "inbox.forward": shape({ thread: idText, agent: agentName, note: opt(str) }),
+  "inbox.read": shape({ thread: idText }),
+  "inbox.threads": shape({ workspace: idText, filter: oneOf(...INBOX_FILTERS), cursor: opt(str) }),
+  "inbox.thread": shape({ thread: idText }),
+  "inbox.session": shape({ thread: idText }),
+  "blob.read": shape({ sha256: sha, offset: opt(int(0, Number.MAX_SAFE_INTEGER)) }),
+  "agent.reply": shape({ markdown: (x) => str(x) && x.length <= 200_000, attachments: pathList, pr_url: opt(str) }),
+  "agent.ask": shape({ markdown: (x) => str(x) && x.length <= 200_000, attachments: pathList }),
+  "agent.search": shape({ query: (x) => str(x) && x.length <= 500, limit: opt(int(1, 50)) }),
   "machine.display_off": isObj,
   "refresh": shape({ what: opt(arr(oneOf(...REFRESH_KINDS))) }),
 };
