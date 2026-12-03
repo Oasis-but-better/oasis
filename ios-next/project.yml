@@ -1,0 +1,59 @@
+name: OasisNext
+options:
+  bundleIdPrefix: dev.oasis
+  deploymentTarget:
+    iOS: "26.0"
+# 1.10.1 is the newest SwiftTerm that needs neither the Metal Toolchain (1.12 and later) nor a build plugin (1.19 and later).
+packages:
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    exactVersion: 1.10.1
+targets:
+  OasisNext:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - package: SwiftTerm
+    # Merged with the generated Info.plist. Plain ws:// reaches Macs by tailnet name: unqualified names
+    # (local networking), *.ts.net and Tailscale IPs (exceptions). WireGuard encrypts the tailnet.
+    info:
+      path: Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.oasis.next
+            CFBundleURLSchemes:
+              - oasisnext
+        NSCameraUsageDescription: Oasis scans the QR code your Mac shows.
+        NSFaceIDUsageDescription: Oasis asks for Face ID before it opens a terminal on your Mac.
+        NSLocalNetworkUsageDescription: Oasis looks for Macs running Oasis on this network.
+        NSBonjourServices:
+          - _oasis._tcp
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
+            # Tailscale's IPv4 range: local networking does not cover it, so a typed Tailscale IP was blocked.
+            100.64.0.0/10:
+              NSExceptionAllowsInsecureHTTPLoads: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.oasis.next
+        PRODUCT_NAME: OasisNext
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Oasis Next
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        CODE_SIGNING_ALLOWED: NO
+        # Simulator builds sign ad hoc so the Keychain works (the pairing token lives there).
+        "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": YES
+        "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
