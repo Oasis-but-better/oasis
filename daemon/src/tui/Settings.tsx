@@ -1,4 +1,4 @@
-// Machine & CLI setup screen in TUI: readiness, Agent Quotas & CLIs, keep awake, GitHub merge defaults, profile, devices/QR, autostart, update.
+// Settings screen in the TUI (key `s`; the Machine lane opens the Devices page for pairing): readiness, Agent Quotas & CLIs, keep awake, GitHub merge defaults, profile, devices/QR, autostart, update.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,7 +20,7 @@ import { Hint, Note, Pick, TextField, Title } from "./ui.tsx";
 
 export type SettingsPage = "menu" | "readiness" | "clis" | "awake" | "github" | "profile" | "devices" | "terminal" | "autostart" | "daemon" | "update";
 
-export function Settings({ client, onBack, initialPage = "menu" }: { client: DaemonClient; onBack: () => void; initialPage?: SettingsPage }) {
+export function Settings({ client, onBack, onSetup, initialPage = "menu" }: { client: DaemonClient; onBack: () => void; onSetup?: () => void; initialPage?: SettingsPage }) {
   const svc = useServices();
   const [page, setPage] = useState<SettingsPage>(initialPage);
   const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
@@ -48,6 +48,7 @@ export function Settings({ client, onBack, initialPage = "menu" }: { client: Dae
           { id: "autostart" as const, label: "Autostart", value: autostartEnabled(svc.ctx) ? "on" : "off" },
           { id: "daemon" as const, label: "Daemon & logs", value: daemonRunning(svc.ctx) ? `pid ${readPid(svc.ctx)} · :${portOf(svc.ctx)}` : "stopped" },
           { id: "update" as const, label: "Update Oasis", value: svc.ctx.version },
+          ...(onSetup ? [{ id: "setup" as const, label: "Run setup wizard", value: "" }] : []),
           { id: "back" as const, label: "Back", value: "" },
         ];
         return (
@@ -60,6 +61,7 @@ export function Settings({ client, onBack, initialPage = "menu" }: { client: Dae
               onSelect={(i) => {
                 setMsg(undefined);
                 if (i.id === "back") return onBack();
+                if (i.id === "setup") return onSetup?.();
                 setPage(i.id);
               }}
               onCancel={onBack}
