@@ -19,7 +19,7 @@ From the iPhone, in one workspace: type `@Claude` or `@Antigravity` and an ask. 
 7. `daemon/src/contract/docs.test.ts` fails if any name in `COMMAND_NAMES` or `ENTITY_NAMES` is missing from `docs/protocol.md`.
 8. Real check, on this Mac, against the dev daemon: `OASIS_E2E_REAL=1 npx vitest run src/agents/real.e2e.test.ts` completes one thread per agent (skipped by default).
 9. In the simulator, against the dev daemon with fake agents: lane switch, workspace switch, Agents section, inbox filters, compose with @, thread with question and answer, reply with table, checklist, code, PR link and two images, full-screen zoom, mark done, reopen, reply in new session, forward, session details. Screenshots of each go in the PR.
-10. The installed daemon is untouched: after all dev runs, `sqlite3 "file:$HOME/.oasis/data/oasis.db?mode=ro" "select max(id) from migrations"` still prints the value it printed before (today `2`).
+10. The installed daemon is untouched: after all dev runs, `sqlite3 "file:$HOME/.oasis/data/oasis.db?mode=ro" "select max(id) from migrations"` still prints the value it printed before (today `3`).
 11. `grep -rn "mcp-mail" daemon/src/cli/main.ts` shows one CLI entry. `ios/` has no diff.
 
 ## 3. Out of scope
