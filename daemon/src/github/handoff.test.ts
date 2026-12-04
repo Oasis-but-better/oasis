@@ -3,7 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { HandoffReceiveResult, HandoffSaved, Repo, Workspace } from "../contract/index.ts";
@@ -599,6 +599,92 @@ describe("handoff.receive", () => {
     expect(lsRemote(origin)).toContain(`refs/heads/${CARRIER}`);
   });
 
+  it("handoff_checkout_failed: ignored file in the base tree (deleted before save) is never overwritten", async () => {
+    const origin = makeRemote(base, "widgets");
+    const s = clone(origin, "src");
+    const t = clone(origin, "dst");
+    sh(s, "checkout", "-b", "feat/x");
+    commitFile(s, "secret.env", "SOURCE=1\n");
+    sh(s, "rm", "-q", "secret.env");
+    const sv = await saveHandoff(src(), one(s));
+    expect(sh(origin, "ls-tree", "-r", "--name-only", sv.repos[0]!.commit).split("\n")).not.toContain("secret.env");
+    expect(sh(origin, "ls-tree", "-r", "--name-only", sv.repos[0]!.base!).split("\n")).toContain("secret.env");
+    writeFileSync(join(t, ".git/info/exclude"), "secret.env\n");
+    writeFileSync(join(t, "secret.env"), "TARGET=secret\n");
+    const before = frozen(t);
+    expect(await code(receiveHandoff(dst(), one(t), toReceive(sv)))).toBe("handoff_checkout_failed: acme/widgets: ignored here, in the handover: secret.env");
+    expect(readFileSync(join(t, "secret.env"), "utf8")).toBe("TARGET=secret\n");
+    expect(frozen(t)).toEqual(before);
+  });
+
+  it("handoff_checkout_failed: file/folder clash in either direction is refused", async () => {
+    // 1. Carrier has file `build`, target has ignored `build/precious`.
+    const { s, t } = await saved({ edit: false });
+    writeFileSync(join(s, "build"), "file\n");
+    const sv1 = await saveHandoff(src(), one(s));
+    writeFileSync(join(t, ".git/info/exclude"), "precious\n");
+    mkdirSync(join(t, "build"));
+    writeFileSync(join(t, "build/precious"), "TARGET=precious\n");
+    const before1 = frozen(t);
+    expect(await code(receiveHandoff(dst(), one(t), toReceive(sv1)))).toBe("handoff_checkout_failed: acme/widgets: ignored here, in the handover: build");
+    expect(readFileSync(join(t, "build/precious"), "utf8")).toBe("TARGET=precious\n");
+    expect(frozen(t)).toEqual(before1);
+
+    // 2. Carrier has `build/a`, target has ignored file `build`.
+    const origin2 = makeRemote(base, "gadgets");
+    const s2 = clone(origin2, "src2");
+    const t2 = clone(origin2, "dst2");
+    sh(s2, "checkout", "-b", "feat/x");
+    mkdirSync(join(s2, "build"));
+    writeFileSync(join(s2, "build/a"), "a\n");
+    const sv2 = await saveHandoff(src(), workspace({ "acme/gadgets": s2 }));
+    writeFileSync(join(t2, ".git/info/exclude"), "build\n");
+    writeFileSync(join(t2, "build"), "TARGET=file\n");
+    const before2 = frozen(t2);
+    expect(await code(receiveHandoff(dst(), workspace({ "acme/gadgets": t2 }), toReceive(sv2)))).toBe("handoff_checkout_failed: acme/gadgets: ignored here, in the handover: build/a");
+    expect(readFileSync(join(t2, "build"), "utf8")).toBe("TARGET=file\n");
+    expect(frozen(t2)).toEqual(before2);
+  });
+
+  it("handoff_checkout_failed: case-insensitive clash when core.ignorecase is true", async () => {
+    const { s, t } = await saved({ edit: false });
+    writeFileSync(join(s, "Secret.env"), "SOURCE=1\n");
+    const sv = await saveHandoff(src(), one(s));
+    sh(t, "config", "core.ignorecase", "true");
+    writeFileSync(join(t, ".git/info/exclude"), "secret.env\n");
+    writeFileSync(join(t, "secret.env"), "TARGET=secret\n");
+    const before = frozen(t);
+    expect(await code(receiveHandoff(dst(), one(t), toReceive(sv)))).toBe("handoff_checkout_failed: acme/widgets: ignored here, in the handover: Secret.env");
+    expect(readFileSync(join(t, "secret.env"), "utf8")).toBe("TARGET=secret\n");
+    expect(frozen(t)).toEqual(before);
+  });
+
+  it("scale: ignored files outside the handover trees are not read", async () => {
+    const { s, t } = await saved();
+    const sv = await saveHandoff(src(), one(s));
+    writeFileSync(join(t, ".git/info/exclude"), "outside/\n");
+    mkdirSync(join(t, "outside/locked"), { recursive: true });
+    writeFileSync(join(t, "outside/a.log"), "ignored\n");
+    writeFileSync(join(t, "outside/locked/b.log"), "ignored\n");
+    chmodSync(join(t, "outside/locked"), 0o000);
+    try {
+      const r = received(await receiveHandoff(dst(), one(t), toReceive(sv)));
+      expect(r.repos[0]!.branch).toBe("feat/x");
+      expect(st(t)).toBe(" M a.txt");
+    } finally {
+      chmodSync(join(t, "outside/locked"), 0o755);
+    }
+  });
+
+  it("handoff_run_active: re-checks runActive after fetch before changing any repo", async () => {
+    const { t, saved: sv } = await saved();
+    const before = frozen(t);
+    let calls = 0;
+    expect(await code(receiveHandoff(dst({ runActive: () => ++calls > 1 }), one(t), toReceive(sv)))).toMatch(/^handoff_run_active/);
+    expect(calls).toBe(2);
+    expect(frozen(t)).toEqual(before);
+  });
+
   it("handoff_checkout_failed: the target's branch is checked out in another worktree; nothing changes", async () => {
     const { origin, t, saved: sv } = await saved();
     const wt = join(base, "dst-wt");
@@ -629,10 +715,9 @@ describe("handoff.receive", () => {
     };
     const msg = await code(receiveHandoff(dst({ beforeChange: hook }), workspace({ "acme/widgets": t1, "acme/gadgets": t2 }), toReceive(sv, { save_local: true })));
     const saved1 = "oasis/saved/app-20261204-101500Z";
-    expect(msg).toMatch(/^handoff_checkout_failed: acme\/gadgets: /);
+    expect(msg).toMatch(/^handoff_checkout_failed: \(received: acme\/widgets on main; saved: .*; carrier kept\) acme\/gadgets: /);
     expect(msg).toContain("received: acme/widgets on main;");
     expect(msg).toContain(`saved: acme/widgets as ${saved1} stash ${sh(t1, "rev-parse", "refs/stash")}, acme/gadgets as ${saved1} stash ${sh(t2, "rev-parse", "refs/stash")}`);
-    expect(msg).toMatch(/carrier kept\)$/);
     expect(lsRemote(o1)).toContain(`refs/heads/${CARRIER}`);
     expect(lsRemote(o2)).toContain(`refs/heads/${CARRIER}`);
     expect(st(t1)).toBe("?? w.txt");

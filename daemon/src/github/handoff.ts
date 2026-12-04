@@ -3,7 +3,7 @@
 // puts it on the source's branch name, the uncommitted part left uncommitted. Argv arrays only, no shell.
 
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   HandoffDirtyRepo, HandoffReceiveResult, HandoffReceivedRepo, HandoffRepo, HandoffSaved, Repo, RepoLocalStatus, Workspace, WorkspaceStatus,
@@ -292,6 +292,71 @@ const realOr = (p: string): string => {
   }
 };
 
+const isDir = (abs: string): boolean => {
+  try {
+    return lstatSync(abs).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+const isNonDir = (abs: string): boolean => {
+  try {
+    return !lstatSync(abs).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+/** Tree paths in `commits` that clash with an existing ignored file or folder on `path`. */
+async function ignoredClash(path: string, commits: string[]): Promise<string[]> {
+  const treeSet = new Set<string>();
+  for (const c of new Set(commits)) {
+    for (const f of zList(await g(path, ["ls-tree", "-r", "--name-only", "-z", c]))) treeSet.add(f);
+  }
+  const treePaths = [...treeSet];
+  if (treePaths.length === 0) return [];
+
+  const ignoreCase = (await gTry(path, ["config", "--bool", "core.ignorecase"]))?.trim() === "true";
+  const prefix = ignoreCase ? ":(icase,literal)" : ":(literal)";
+  const norm = (s: string) => (ignoreCase ? s.toLowerCase() : s);
+
+  const dirPaths: string[] = [];
+  const fileCheckPaths: string[] = [];
+  const ancSeen = new Set<string>();
+  for (const t of treePaths) {
+    if (isDir(join(path, t))) dirPaths.push(t);
+    else fileCheckPaths.push(t);
+    let idx = t.indexOf("/");
+    while (idx !== -1) {
+      const anc = t.slice(0, idx);
+      if (!treeSet.has(anc) && !ancSeen.has(anc)) {
+        ancSeen.add(anc);
+        if (isNonDir(join(path, anc))) fileCheckPaths.push(anc);
+      }
+      idx = t.indexOf("/", idx + 1);
+    }
+  }
+
+  const ignored: string[] = [];
+  const query = async (paths: string[], dirFlag: boolean) => {
+    for (let i = 0; i < paths.length; i += 500) {
+      const chunk = paths.slice(i, i + 500).map((p) => `${prefix}${p}`);
+      const args = ["ls-files", "-o", "-i", "--exclude-standard", ...(dirFlag ? ["--directory"] : []), "-z", "--", ...chunk];
+      for (const hit of zList(await g(path, args))) ignored.push(hit.replace(/\/+$/, ""));
+    }
+  };
+  if (dirPaths.length > 0) await query(dirPaths, true);
+  if (fileCheckPaths.length > 0) await query(fileCheckPaths, false);
+  if (ignored.length === 0) return [];
+
+  const ignNorm = ignored.map(norm);
+  return treePaths.filter((t) => {
+    const nt = norm(t);
+    return ignNorm.some((nc) => nt === nc || nt.startsWith(`${nc}/`) || nc.startsWith(`${nt}/`));
+  }).sort();
+}
+
 /** The worktree other than `path` that has `refs/heads/<branch>` checked out, if any. */
 async function otherWorktree(path: string, branch: string): Promise<string | undefined> {
   const raw = (await gTry(path, ["worktree", "list", "--porcelain"])) ?? "";
@@ -360,15 +425,15 @@ async function receive(deps: ReceiveDeps, ws: Workspace, args: ReceiveArgs, fetc
     }
     const elsewhere = await otherWorktree(path, p.target);
     if (elsewhere) throw new HandoffError("handoff_checkout_failed", `${p.repo.id}: ${p.target} is checked out in ${elsewhere}`);
-    // Git overwrites an ignored file the carrier commit also has, with no way back. Refuse instead.
-    const ignored = new Set(zList(await g(path, ["ls-files", "-o", "-i", "--exclude-standard", "-z"])));
-    if (ignored.size > 0) {
-      const clash = zList(await g(path, ["ls-tree", "-r", "--name-only", "-z", p.want.commit])).filter((f) => ignored.has(f)).sort();
-      if (clash.length > 0) {
-        throw new HandoffError("handoff_checkout_failed", `${p.repo.id}: ignored here, in the handover: ${clash.slice(0, 10).join(", ")}${clash.length > 10 ? ` (+${clash.length - 10} more)` : ""}`);
-      }
+    // Git overwrites an ignored file either tree touches, with no way back. Refuse instead.
+    const clash = await ignoredClash(path, [p.want.commit, ...(p.head ? [p.head] : [])]);
+    if (clash.length > 0) {
+      throw new HandoffError("handoff_checkout_failed", `${p.repo.id}: ignored here, in the handover: ${clash.slice(0, 10).join(", ")}${clash.length > 10 ? ` (+${clash.length - 10} more)` : ""}`);
     }
   }
+
+  // Re-check after the fetch, before any repo is changed.
+  if (deps.runActive(ws.id)) throw new HandoffError("handoff_run_active", `a run of ${ws.id} is queued or running`);
 
   // Past here a failure rolls nothing back: the error lists the repos received and the saves made so far, and the
   // carrier stays on origin.
@@ -383,7 +448,7 @@ async function receive(deps: ReceiveDeps, ws: Workspace, args: ReceiveArgs, fetc
       ...(saved.size > 0 ? [`saved: ${[...saved].map(([id, s]) => `${id} as ${s.branch}${s.stash ? ` stash ${s.stash}` : ""}`).join(", ")}`] : []),
     ];
     if (done.length === 0) throw err;
-    throw new HandoffError(err.code, `${err.message.slice(err.code.length).replace(/^: /, "")} (${done.join("; ")}; carrier kept)`);
+    throw new HandoffError(err.code, `(${done.join("; ")}; carrier kept) ${err.message.slice(err.code.length).replace(/^: /, "")}`);
   }
 
   // 7. The work is here: take the carrier branch off origin. A failure is not an error.

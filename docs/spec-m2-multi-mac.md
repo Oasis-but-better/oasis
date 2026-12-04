@@ -190,6 +190,8 @@ No origin. Auth fail (an origin URL with a credential helper that exits 1). Deta
 4a. If a source thread was picked: `inbox.handed_over { thread: <source thread>, to: { machine: <target>, thread: <new thread> } }` on the source Mac.
 5. Make the target workspace current in the Workspace tab, read `workspace.status` on both Macs, and open the new thread.
 
+Cancelling after `handoff.save` returns stops before `handoff.receive` and leaves the carrier branch on origin. Cancelling while `handoff.receive` is in flight stops the sheet from advancing to step 4, while the daemon's `handoff.receive` runs to completion (either finishing the checkout and deleting the carrier, or failing with no rollback and keeping the carrier).
+
 ### 4.6 Data migration
 
 - Daemon migration 7 `thread_handoff`: `ALTER TABLE threads ADD COLUMN handoff_from TEXT; ALTER TABLE threads ADD COLUMN handoff_to TEXT;` (JSON `{ machine, thread }`; NULL for old threads).
