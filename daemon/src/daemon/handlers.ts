@@ -140,6 +140,7 @@ export function createReader(deps: {
         case "inbox.threads": return need(deps.inbox).threads(args as CommandArgs<"inbox.threads">);
         case "inbox.thread": return need(deps.inbox).thread(args as CommandArgs<"inbox.thread">);
         case "inbox.session": return need(deps.inbox).session(args as CommandArgs<"inbox.session">);
+        case "inbox.search": return need(deps.inbox).search(args as CommandArgs<"inbox.search">);
         case "blob.read": return need(deps.inbox).blob(args as CommandArgs<"blob.read">);
         case "workspace.inspect": {
           const { workspace } = args as CommandArgs<"workspace.inspect">;

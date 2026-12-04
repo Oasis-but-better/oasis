@@ -256,22 +256,22 @@ export class InboxStore {
     return this.db.prepare("SELECT mime, bytes FROM attachments WHERE sha256 = ? LIMIT 1").get(sha256) as { mime: string; bytes: number } | undefined;
   }
 
-  /** `LIKE` over message bodies and thread titles of one workspace. Newest first. */
-  search(workspace: string, query: string, limit = 10): SearchHit[] {
+  /** `LIKE` over message bodies and thread titles of one workspace, or of all when `workspace` is omitted. Newest first. */
+  search(workspace: string | undefined, query: string, limit = 10): SearchHit[] {
     const like = `%${query.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
     const rows = this.db
       .prepare(
-        `SELECT t.id AS thread, t.title, m.id AS message, m.sender, m.body, m.created_at
+        `SELECT t.id AS thread, t.workspace, t.title, m.id AS message, m.sender, m.body, m.created_at
          FROM messages m JOIN threads t ON t.id = m.thread
-         WHERE t.workspace = ? AND (m.body LIKE ? ESCAPE '\\' OR t.title LIKE ? ESCAPE '\\')
+         WHERE (? IS NULL OR t.workspace = ?) AND (m.body LIKE ? ESCAPE '\\' OR t.title LIKE ? ESCAPE '\\')
          ORDER BY m.created_at DESC LIMIT ?`,
       )
-      .all(workspace, like, like, limit) as unknown as { thread: string; title: string; message: string; sender: MessageSender; body: string; created_at: string }[];
+      .all(workspace ?? null, workspace ?? null, like, like, limit) as unknown as { thread: string; workspace: string; title: string; message: string; sender: MessageSender; body: string; created_at: string }[];
     return rows.map((r) => {
       const i = r.body.toLowerCase().indexOf(query.toLowerCase());
       const from = Math.max(0, i - 60);
       return {
-        thread: r.thread, title: r.title, message: r.message, sender: r.sender, at: r.created_at,
+        thread: r.thread, workspace: r.workspace, title: r.title, message: r.message, sender: r.sender, at: r.created_at,
         snippet: previewOf(r.body.slice(from, from + 200)),
       };
     });

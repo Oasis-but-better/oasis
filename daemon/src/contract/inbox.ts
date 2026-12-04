@@ -125,8 +125,14 @@ export interface BlobChunk {
   eof: boolean;
 }
 
+export interface InboxSearch {
+  query: string;
+  hits: SearchHit[];
+}
+
 export interface SearchHit {
   thread: string;
+  workspace: string;
   title: string;
   message: string;
   sender: MessageSender;

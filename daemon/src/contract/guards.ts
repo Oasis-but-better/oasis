@@ -109,6 +109,7 @@ const commandArgs: Record<Command["cmd"], V> = {
   "inbox.threads": shape({ workspace: idText, filter: oneOf(...INBOX_FILTERS), cursor: opt(str) }),
   "inbox.thread": shape({ thread: idText }),
   "inbox.session": shape({ thread: idText }),
+  "inbox.search": shape({ workspace: opt(idText), query: (x) => str(x) && x.trim().length > 0 && x.length <= 500, limit: opt(int(1, 50)) }),
   "blob.read": shape({ sha256: sha, offset: opt(int(0, Number.MAX_SAFE_INTEGER)) }),
   "agent.reply": shape({ markdown: (x) => str(x) && x.length <= 200_000, attachments: pathList, pr_url: opt(str) }),
   "agent.ask": shape({ markdown: (x) => str(x) && x.length <= 200_000, attachments: pathList }),

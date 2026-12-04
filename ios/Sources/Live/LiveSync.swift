@@ -396,6 +396,9 @@ final class LiveSync {
         case "inbox_session":
             store.inbox.apply(session: value)
             return false
+        case "inbox_search":
+            if let r = Mapper.inboxSearch(value) { store.inboxSearch[m] = r }
+            return false
         case "blob":
             store.blobs.apply(chunk: value, id: id)
             return false

@@ -378,6 +378,7 @@ struct Row<Trailing: View>: View {
     let title: String
     var detail: String? = nil
     var detailLines: Int? = 1
+    var titleLines: Int? = 1
     var iconColor: Color = T.ink2
     var titleColor: Color = T.ink
     @ViewBuilder var trailing: Trailing
@@ -386,7 +387,7 @@ struct Row<Trailing: View>: View {
         HStack(spacing: 14) {
             if let icon { Icon(icon, size: 20, color: iconColor).frame(width: 22) }
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.sans(16, relativeTo: .body)).foregroundStyle(titleColor).lineLimit(1)
+                Text(title).font(.sans(16, relativeTo: .body)).foregroundStyle(titleColor).lineLimit(titleLines)
                 if let detail {
                     Text(detail)
                         .font(.sans(13, relativeTo: .footnote))
@@ -405,8 +406,8 @@ struct Row<Trailing: View>: View {
 }
 
 extension Row where Trailing == EmptyView {
-    init(icon: String?, title: String, detail: String? = nil, detailLines: Int? = 1, iconColor: Color = T.ink2, titleColor: Color = T.ink) {
-        self.init(icon: icon, title: title, detail: detail, detailLines: detailLines, iconColor: iconColor, titleColor: titleColor) { EmptyView() }
+    init(icon: String?, title: String, detail: String? = nil, detailLines: Int? = 1, titleLines: Int? = 1, iconColor: Color = T.ink2, titleColor: Color = T.ink) {
+        self.init(icon: icon, title: title, detail: detail, detailLines: detailLines, titleLines: titleLines, iconColor: iconColor, titleColor: titleColor) { EmptyView() }
     }
 }
 

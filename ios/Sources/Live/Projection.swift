@@ -252,6 +252,17 @@ extension Mapper {
             updatedAt: j["updated_at"]?.string.flatMap(Wire.date) ?? .now)
     }
 
+    static func inboxSearch(_ j: JSON) -> InboxSearchResult? {
+        guard let query = j["query"]?.string else { return nil }
+        let hits = (j["hits"]?.array ?? []).compactMap { h -> InboxSearchHit? in
+            guard let thread = h["thread"]?.string, let message = h["message"]?.string else { return nil }
+            return InboxSearchHit(thread: thread, workspace: h["workspace"]?.string ?? "", title: h["title"]?.string ?? "", message: message,
+                                  sender: InboxMessage.Sender(rawValue: h["sender"]?.string ?? "") ?? .agent,
+                                  snippet: h["snippet"]?.string ?? "", at: h["at"]?.string.flatMap(Wire.date) ?? .now)
+        }
+        return InboxSearchResult(query: query, hits: hits)
+    }
+
     static func session(_ j: JSON) -> InboxSession? {
         guard let t = j["thread"], let tid = t["id"]?.string ?? t.string else { return nil }
         let runs = (j["runs"]?.array ?? []).compactMap { r -> InboxSession.Run? in
