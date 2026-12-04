@@ -379,8 +379,9 @@ private struct RepoSummaryRow: View {
 
     var body: some View {
         let o = store.repoOverview(ws.id, repo)
-        Row(icon: "github", title: repo.repoName, detail: o.map { "\($0.counts?.open ?? $0.prs.count) open PRs" }) {
-            if let o { Text(repoStatusLine(o.status)).font(.mono(12)).foregroundStyle(T.ink2).lineLimit(1) } else { ProgressView().controlSize(.small) }
+        Row(icon: "github", title: repo.repoName,
+            detail: o.map { ["\($0.counts?.open ?? $0.prs.count) open PRs", repoStatusLine($0.status)].joined(separator: "\n") }, detailLines: nil) {
+            if o == nil { ProgressView().controlSize(.small) }
         }
         .task { store.loadRepoOverview(ws.id, repo) }
     }
@@ -461,9 +462,8 @@ private struct RepoDetail: View {
     private func header(_ o: RepoOverviewInfo?) -> some View {
         return Card {
             Row(icon: "github", title: ws.isMultiRepo ? repo.repoName : repo,
-                detail: o.flatMap { $0.defaultBehind > 0 ? "\($0.defaultBehind) commit\($0.defaultBehind == 1 ? "" : "s") behind origin" : nil }) {
-                if let o { Text(repoStatusLine(o.status)).font(.mono(12)).foregroundStyle(T.ink2).lineLimit(1) }
-            }
+                detail: o.map { o in [o.defaultBehind > 0 ? "\(o.defaultBehind) commit\(o.defaultBehind == 1 ? "" : "s") behind origin" : nil,
+                                      repoStatusLine(o.status)].compactMap { $0 }.joined(separator: "\n") }, detailLines: nil)
             Hairline()
             Button { push(.files(workspace: ws.id, path: ws.dir(of: repo))) } label: { Row(icon: "folder", title: "Browse files") { Chevron() } }.buttonStyle(.plain)
             Hairline()
@@ -481,7 +481,7 @@ private struct RepoDetail: View {
                 Button { runGit("fetch") } label: {
                     HStack(spacing: 7) {
                         if busyFetch { ProgressView().controlSize(.small) }
-                        else { Icon("refresh-double", size: 16, color: T.ink) }
+                        else { Icon("refresh", size: 16, color: T.ink) }
                         Text("Fetch").font(.sans(15, .semibold)).foregroundStyle(T.ink)
                     }
                     .frame(maxWidth: .infinity, minHeight: 46)

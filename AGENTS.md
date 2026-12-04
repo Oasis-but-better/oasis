@@ -4,7 +4,7 @@ Oasis: a daemon on each Mac manages local workspaces and git repositories; the i
 
 ## Layout
 
-- `ios/` — SwiftUI app communicating live over Tailscale or localhost. [ios/README.md](ios/README.md)
+- `ios/` — the Oasis iPhone app (Inbox, Workspace, Settings), live over Tailscale or localhost. [ios/README.md](ios/README.md)
 - `daemon/` — Mac backend and TUI (`oasis`). [daemon/README.md](daemon/README.md)
 - `docs/` — the daemon–app contract. [docs/README.md](docs/README.md)
 
@@ -23,19 +23,14 @@ Playbooks and skills come from agent-kit (`Oasis-but-better/agent-kit`, installe
 
 - Fonts: Plus Jakarta Sans, DM Mono and Bitter; the Bitter serif only for greetings and empty states. Tokens follow the global design system (the `design-system` skill in `~/agent-kit`).
 - Icons: grey Iconoir. Accent: marine in light mode, butter in dark mode. Pastel red for destructive actions.
-- Native Liquid Glass for header circles and menus. `ios-next/` puts Inbox, Workspace and Settings in a native bottom tab bar (Mac details live in Settings); the old `ios/` app has none.
+- Native Liquid Glass for header circles and menus. `ios/` puts Inbox, Workspace and Settings in a native bottom tab bar; Mac details live in Settings.
 - Main text 16 pt; every font scales with Dynamic Type, capped at xSmall to accessibility2.
 
 ## Build the app
 
+One app, `ios/` (scheme `Oasis`, bundle `dev.oasis.app`; tests in `OasisTests`):
+
 ```sh
 cd ios && xcodegen generate
 xcodebuild -project Oasis.xcodeproj -scheme Oasis -destination 'generic/platform=iOS Simulator' -derivedDataPath build build -quiet
-```
-
-The three-lane app (`ios-next/`, scheme `OasisNext`; tests in `OasisNextTests`):
-
-```sh
-cd ios-next && xcodegen generate
-xcodebuild -project OasisNext.xcodeproj -scheme OasisNext -destination 'generic/platform=iOS Simulator' -derivedDataPath build build -quiet
 ```

@@ -2,7 +2,7 @@
 
 Supersedes `docs/spec-m1-mail.md`. That draft used an email model (subjects, mail types, lanes 0 and A–F). Its adapters, streaming spawn, MCP server, migration and test ideas are reused here. The product model below is decided. Do not reopen it.
 
-Oasis is an agent-agnostic control plane on the Mac. It has no agent loop. Agents run in print mode: Claude Code (`claude -p`, stream-json, resume by session id) and Antigravity (`agy -p`). The new iPhone app is `ios-next/` (bundle `dev.oasis.next`, scheme `OasisNext`). `ios/` is untouched.
+Oasis is an agent-agnostic control plane on the Mac. It has no agent loop. Agents run in print mode: Claude Code (`claude -p`, stream-json, resume by session id) and Antigravity (`agy -p`). The new iPhone app was built as `ios-next/` (bundle `dev.oasis.next`, scheme `OasisNext`) beside `ios/`. It has since replaced `ios/` as the one Oasis app (bundle `dev.oasis.app`, scheme `Oasis`); paths below that say `ios-next/` now live in `ios/`.
 
 ## 1. Goal
 
