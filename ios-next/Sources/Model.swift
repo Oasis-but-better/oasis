@@ -56,6 +56,21 @@ enum Provider: String, CaseIterable, Identifiable {
     var limitVendor: String { shortName }
 }
 
+/// A GitHub account signed in with gh on a Mac.
+struct GithubAccount: Identifiable, Equatable {
+    var id: String { login }
+    let login: String
+    let active: Bool
+}
+
+/// A device-flow sign-in to GitHub that a Mac is running.
+enum GithubLoginFlow: Equatable {
+    case pending(code: String, url: URL)
+    case done(login: String?)
+    case failed(String)
+    case cancelled
+}
+
 /// The tailnet owner, from Tailscale on the Mac.
 struct TailnetOwner: Equatable {
     var login: String
@@ -78,7 +93,7 @@ struct TailnetDevice: Identifiable, Equatable {
     var icon: String {
         switch os.lowercased() {
         case "ios", "ipados", "android": "sf.iphone"
-        case "macos": "sf.laptopcomputer"
+        case "macos": name.lowercased().contains("mini") ? "sf.macmini" : name.lowercased().contains("book") || name.lowercased().contains("laptop") ? "sf.laptopcomputer" : "sf.desktopcomputer"
         default: "network"
         }
     }
@@ -298,6 +313,37 @@ final class AppStore {
     var machineStartedAt: [String: Date] = [:]
     var machineTailnet: [String: String] = [:]
     var tailnetOwner: TailnetOwner?
+    var machineGithubAccounts: [String: [GithubAccount]] = [:]
+    var machineGithubLoginFlow: [String: GithubLoginFlow] = [:]
+    var githubAccounts: [GithubAccount] { machineGithubAccounts[selectedMachineID] ?? [] }
+    var githubLoginFlow: GithubLoginFlow? { machineGithubLoginFlow[selectedMachineID] }
+
+    /// Starts a device-flow sign-in on the selected Mac and returns the one-time code.
+    func githubAddAccount() async throws -> (code: String, url: URL) {
+        let m = selectedMachineID
+        let ack = try await ensureLive().commandAsync("github.login", .obj([:]), machine: m, timeoutSeconds: 30)
+        guard let code = ack?["code"]?.string else { throw ConnectError.daemon("GitHub sent no code") }
+        let url = ack?["url"]?.string.flatMap(URL.init(string:)) ?? URL(string: "https://github.com/login/device")!
+        return (code, url)
+    }
+
+    func githubCancelLogin() {
+        let m = selectedMachineID
+        Task { _ = try? await ensureLive().commandAsync("github.login_cancel", .obj([:]), machine: m, timeoutSeconds: 10) }
+    }
+
+    func githubSwitch(to login: String) { githubAccountCommand("github.switch", login, done: "Using @\(login)") }
+    func githubSignOut(_ login: String) { githubAccountCommand("github.logout", login, done: "Signed out of @\(login)") }
+
+    private func githubAccountCommand(_ cmd: String, _ login: String, done: String) {
+        let m = selectedMachineID
+        Task {
+            do {
+                _ = try await ensureLive().commandAsync(cmd, .obj(["login": .string(login)]), machine: m, timeoutSeconds: 30)
+                flash(done)
+            } catch { flash(error.localizedDescription, error: true) }
+        }
+    }
     var tailnetDevices: [TailnetDevice] = []
     var machineVersion: [String: String] = [:]
 

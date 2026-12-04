@@ -31,7 +31,7 @@ struct SettingsTab: View {
                 }
                 Button { pairing = true } label: {
                     HStack(spacing: 14) {
-                        AddDeviceIcon().frame(width: 22)
+                        BadgedIcon(icon: "sf.laptopcomputer").frame(width: 22)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Connect a Mac").font(.sans(16, relativeTo: .body)).foregroundStyle(T.accent)
                             Text("Tailscale name or QR code").font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2)
@@ -48,23 +48,7 @@ struct SettingsTab: View {
             PlanLimitsSummary(externalOpen: $openQuotas)
 
             SectionLabel(text: "GitHub")
-            Card {
-                Row(icon: "github",
-                    title: store.githubHandle.map { "@\($0)" } ?? "Not signed in",
-                    detail: store.githubConnected
-                        ? "Signed in with gh"
-                        : "Run gh auth login on your Mac") {
-                    StatusDot(color: store.githubConnected ? T.success : T.warning)
-                }
-                Hairline()
-                Row(icon: "git-merge", title: "Merge with") { EmptyView() }
-                Segmented(options: MergeMethod.allCases.map { ($0, $0 == .merge ? "Merge" : $0.rawValue) }, selection: $store.mergeMethod)
-                    .padding(.horizontal, 16).padding(.bottom, 14).padding(.top, -4)
-                Hairline()
-                Row(icon: "git-branch", title: "Delete branch on merge") {
-                    Toggle("", isOn: $store.deleteBranch).labelsHidden().tint(T.toggle)
-                }
-            }
+            GitHubSection()
 
             SectionLabel(text: "Signed-in devices")
             SignedInDevices()
@@ -293,10 +277,11 @@ struct MacSettings: View {
     }
 }
 
-/// A laptop with a small plus badge: "add a device".
-private struct AddDeviceIcon: View {
+/// An icon with a small plus badge: "add one".
+private struct BadgedIcon: View {
+    let icon: String
     var body: some View {
-        Icon("sf.laptopcomputer", size: 20, color: T.accent)
+        Icon(icon, size: 20, color: T.accent)
             .overlay(alignment: .topTrailing) {
                 Image(systemName: "plus.circle.fill")
                     .font(.system(size: 10, weight: .bold))
@@ -305,5 +290,167 @@ private struct AddDeviceIcon: View {
                     .offset(x: 5, y: -5)
             }
             .accessibilityHidden(true)
+    }
+}
+
+/// The Mac's GitHub accounts (gh), each switchable and removable, a way to add one, and the merge defaults.
+private struct GitHubSection: View {
+    @Environment(AppStore.self) private var store
+    @State private var signingIn = false
+    @State private var signingOut: String?
+
+    var body: some View {
+        @Bindable var store = store
+        let accounts = store.githubAccounts
+        Card {
+            if accounts.isEmpty {
+                Row(icon: "github", title: store.githubHandle.map { "@\($0)" } ?? "Not signed in",
+                    detail: store.githubConnected ? "Signed in with gh" : "Add an account to clone, push and merge") {
+                    StatusDot(color: store.githubConnected ? T.success : T.warning)
+                }
+            }
+            ForEach(Array(accounts.enumerated()), id: \.element.id) { i, a in
+                if i > 0 { Hairline() }
+                accountRow(a)
+            }
+            Hairline()
+            Button { signingIn = true } label: {
+                HStack(spacing: 14) {
+                    BadgedIcon(icon: "github").frame(width: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Add account").font(.sans(16, relativeTo: .body)).foregroundStyle(T.accent)
+                        Text("Sign in with a one-time code").font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2)
+                    }
+                    Spacer(minLength: 8)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 13)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Hairline()
+            Row(icon: "git-merge", title: "Merge with") { EmptyView() }
+            Segmented(options: MergeMethod.allCases.map { ($0, $0 == .merge ? "Merge" : $0.rawValue) }, selection: $store.mergeMethod)
+                .padding(.horizontal, 16).padding(.bottom, 14).padding(.top, -4)
+            Hairline()
+            Row(icon: "git-branch", title: "Delete branch on merge") {
+                Toggle("", isOn: $store.deleteBranch).labelsHidden().tint(T.toggle)
+            }
+        }
+        .sheet(isPresented: $signingIn) { GitHubSignInSheet() }
+        .confirmSheet("Sign out of @\(signingOut ?? "")?", isPresented: Binding(get: { signingOut != nil }, set: { if !$0 { signingOut = nil } }),
+                      message: "gh on \(store.selectedMachine?.label ?? "the Mac") forgets this account. Agents on the Mac can no longer push as it.",
+                      confirm: "Sign out") {
+            if let login = signingOut { store.githubSignOut(login) }
+        }
+    }
+
+    private func accountRow(_ a: GithubAccount) -> some View {
+        HStack(spacing: 0) {
+            Button { if !a.active { store.githubSwitch(to: a.login) } } label: {
+                Row(icon: "github", title: "@\(a.login)", detail: a.active ? "Active on \(store.selectedMachine?.label ?? "the Mac")" : "Tap to use this account") {
+                    if a.active { Icon("check", size: 20, color: T.accent) }
+                }
+            }
+            .buttonStyle(.plain)
+            Menu {
+                if !a.active { Button("Use this account") { store.githubSwitch(to: a.login) } }
+                Button("Sign out of @\(a.login)") { signingOut = a.login }
+            } label: {
+                Icon("more-horiz", size: 20, color: T.ink2).frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .padding(.trailing, 6)
+            .accessibilityLabel("Actions for @\(a.login)")
+        }
+    }
+}
+
+/// Device-flow sign-in: the Mac runs gh, the phone shows the code and opens github.com to enter it.
+private struct GitHubSignInSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var code: String?
+    @State private var url: URL?
+    @State private var error: String?
+    @State private var copied = false
+
+    var body: some View {
+        NavigationStack {
+            Page {
+                VStack(spacing: 14) {
+                    Icon("github", size: 34, color: T.ink)
+                    Text("Add a GitHub account").font(.sans(20, .bold, relativeTo: .title3)).foregroundStyle(T.ink)
+                    Text("Copy the code, open GitHub, paste it and approve. gh on \(store.selectedMachine?.label ?? "the Mac") then signs in.")
+                        .font(.sans(15)).foregroundStyle(T.ink2).multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity).padding(.top, 8)
+
+                Card(padding: 18) {
+                    VStack(spacing: 8) {
+                        if let code {
+                            Text(code).font(.mono(30, .semibold)).foregroundStyle(T.ink).textSelection(.enabled)
+                        } else if let error {
+                            Text(error).font(.sans(15)).foregroundStyle(T.danger).multilineTextAlignment(.center)
+                        } else {
+                            ProgressView().frame(height: 36)
+                        }
+                        Text(status).font(.sans(13)).foregroundStyle(T.ink2)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+
+                if let code, let url {
+                    Button(copied ? "Copied. Open GitHub" : "Copy code and open GitHub") {
+                        UIPasteboard.general.string = code
+                        copied = true
+                        openURL(url)
+                    }
+                    .buttonStyle(.oasis(.primary))
+                    .environment(\.fullWidthButtons, true)
+                }
+            }
+            .floatingHeader(inSheet: true) {
+                CircleButton(icon: "xmark", label: "Cancel") { cancel() }
+            } center: {
+                HeaderTitle(title: "GitHub")
+            } trailing: {
+                HeaderSpacer()
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationBackground(T.canvas)
+        .interactiveDismissDisabled(code != nil && !finished)
+        .task {
+            do {
+                let r = try await store.githubAddAccount()
+                code = r.code; url = r.url
+            } catch { self.error = error.localizedDescription }
+        }
+        .onChange(of: store.githubLoginFlow) { _, flow in
+            switch flow {
+            case .done(let login):
+                store.flash(login.map { "Signed in as @\($0)" } ?? "Signed in to GitHub")
+                dismiss()
+            case .failed(let msg):
+                code = nil; error = msg
+            default: break
+            }
+        }
+    }
+
+    private var finished: Bool {
+        if case .pending = store.githubLoginFlow { return false }
+        return error != nil
+    }
+
+    private var status: String {
+        if error != nil { return "Close and try again" }
+        if code == nil { return "Asking GitHub for a code" }
+        return "Waiting for you to approve on GitHub"
+    }
+
+    private func cancel() {
+        if code != nil, !finished { store.githubCancelLogin() }
+        dismiss()
     }
 }
