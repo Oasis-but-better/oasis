@@ -122,7 +122,7 @@ describe("handover end to end", () => {
     expect(pushed.repos[0]).toMatchObject({ branch: "feat/x", detached: false, changed: 1, untracked: 2, ahead: 0, behind: 0 });
 
     // The new thread on the target, then the source thread is closed with a pointer.
-    const text = `Handed over from Studio. Branch \`feat/x\` is checked out in: ${handoff.repos[0].repo}.\n\n${noteBody}`;
+    const text = `Handed over from Studio. Branch feat/x is checked out in: ${handoff.repos[0].repo}.\n\n${noteBody}`;
     const made = await cb.cmd("inbox.send", { workspace: "app", agent: "claude-code", text, handoff_from: { machine: "mac-a", thread: srcThread } });
     expect(made.ok).toBe(true);
     const dstThread = made.result!.thread.id as string;

@@ -79,7 +79,7 @@ final class HandoverFlowTests: XCTestCase {
         let send = fake.calls[3]
         XCTAssertEqual(send.args["workspace"]?.string, "oasis-book")
         XCTAssertEqual(send.args["agent"]?.string, "claude-code")
-        XCTAssertEqual(send.args["text"]?.string, "Handed over from Mac mini. Branch `feat/x` is checked out in: org/repo-a, org/repo-b.\n\nDone: all. Open: none. Next steps: test.")
+        XCTAssertEqual(send.args["text"]?.string, "Handed over from Mac mini. Branch feat/x is checked out in: org/repo-a, org/repo-b.\n\nDone: all. Open: none. Next steps: test.")
         XCTAssertEqual(send.args["handoff_from"]?["machine"]?.string, "mini")
         XCTAssertEqual(send.args["handoff_from"]?["thread"]?.string, "t1")
         let done = fake.calls[4].args
@@ -96,7 +96,7 @@ final class HandoverFlowTests: XCTestCase {
         XCTAssertEqual(out, .finished(ThreadRef(machine: "book", id: "new1")))
         XCTAssertEqual(fake.names, ["handoff.save", "handoff.receive", "inbox.send"])
         XCTAssertNil(fake.calls[2].args["handoff_from"])
-        XCTAssertEqual(fake.calls[2].args["text"]?.string, "Handed over from Mac mini. Branch `feat/x` is checked out in: org/repo-a, org/repo-b.")
+        XCTAssertEqual(fake.calls[2].args["text"]?.string, "Handed over from Mac mini. Branch feat/x is checked out in: org/repo-a, org/repo-b.")
     }
 
     func testAFailedStepStopsTheFlowAndShowsTheDaemonText() async {
@@ -181,7 +181,7 @@ final class HandoverFlowTests: XCTestCase {
         // The thread was picked, so the links stay; the note text does not.
         let send = fake.calls.first { $0.cmd == "inbox.send" }!
         XCTAssertEqual(send.args["handoff_from"]?["thread"]?.string, "t1")
-        XCTAssertEqual(send.args["text"]?.string, "Handed over from Mac mini. Branch `feat/x` is checked out in: org/repo-a, org/repo-b.")
+        XCTAssertEqual(send.args["text"]?.string, "Handed over from Mac mini. Branch feat/x is checked out in: org/repo-a, org/repo-b.")
         XCTAssertTrue(fake.names.contains("inbox.handed_over"))
     }
 
@@ -223,7 +223,7 @@ final class HandoverFlowTests: XCTestCase {
 
     func testAskTextGroupsReposByBranch() {
         let t = HandoverMath.askText(from: "Mac mini", repos: [("a/x", "main"), ("a/y", "dev"), ("a/z", "main")], note: nil)
-        XCTAssertEqual(t, "Handed over from Mac mini. Branch `main` is checked out in: a/x, a/z. Branch `dev` is checked out in: a/y.")
+        XCTAssertEqual(t, "Handed over from Mac mini. Branch main is checked out in: a/x, a/z. Branch dev is checked out in: a/y.")
     }
 
     func testDefaultAgent() {

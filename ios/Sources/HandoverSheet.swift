@@ -213,8 +213,10 @@ struct HandoverSheet: View {
             store.loadWorkspaceStatus(target)
             store.loadInboxThread(new)
             try? await Task.sleep(for: .milliseconds(700))
-            nav.currentWorkspace = target
+            // Dismiss before the workspace changes: the change swaps the view that presents this sheet.
             dismiss()
+            try? await Task.sleep(for: .milliseconds(400))
+            nav.currentWorkspace = target
             nav.openThread(new)
         }
     }

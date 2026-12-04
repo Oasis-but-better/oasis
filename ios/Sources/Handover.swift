@@ -120,7 +120,7 @@ enum HandoverMath {
         return (out, nil)
     }
 
-    /// "Handed over from <Mac>. Branch `<branch>` is checked out in: <repos>." then the note.
+    /// "Handed over from <Mac>. Branch <branch> is checked out in: <repos>." then the note.
     static func askText(from mac: String, repos: [(repo: String, branch: String)], note: String?) -> String {
         var order: [String] = []
         var by: [String: [String]] = [:]
@@ -128,7 +128,7 @@ enum HandoverMath {
             if by[r.branch] == nil { order.append(r.branch) }
             by[r.branch, default: []].append(r.repo)
         }
-        let lines = order.map { "Branch `\($0)` is checked out in: \((by[$0] ?? []).joined(separator: ", "))." }
+        let lines = order.map { "Branch \($0) is checked out in: \((by[$0] ?? []).joined(separator: ", "))." }
         var text = "Handed over from \(mac). " + lines.joined(separator: " ")
         if let note = note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty { text += "\n\n" + note }
         return text
