@@ -49,20 +49,20 @@ extension AppStore {
         Provider.taggable.filter { agentEnabled($0, in: ws) }
     }
 
-    func setAgent(_ p: Provider, enabled: Bool, in id: String) {
-        guard let i = workspaces.firstIndex(where: { $0.id == id }) else { return }
+    func setAgent(_ p: Provider, enabled: Bool, in ref: WorkspaceRef) {
+        guard let i = workspaces.firstIndex(where: { $0.machine == ref.machine && $0.id == ref.id }) else { return }
         workspaces[i].agentFlags[p.wire] = enabled
-        live?.command("workspace.update", .obj(["workspace": .string(id), "agents": .obj([p.wire: .obj(["enabled": .bool(enabled)])])]),
-                      machine: machine(of: id), label: "Agents")
+        live?.command("workspace.update", .obj(["workspace": .string(ref.id), "agents": .obj([p.wire: .obj(["enabled": .bool(enabled)])])]),
+                      machine: ref.machine, label: "Agents")
     }
 
-    func setPreapproved(checks: Bool? = nil, pushPR: Bool? = nil, in id: String) {
-        guard let i = workspaces.firstIndex(where: { $0.id == id }) else { return }
+    func setPreapproved(checks: Bool? = nil, pushPR: Bool? = nil, in ref: WorkspaceRef) {
+        guard let i = workspaces.firstIndex(where: { $0.machine == ref.machine && $0.id == ref.id }) else { return }
         if let checks { workspaces[i].preapprovedChecks = checks }
         if let pushPR { workspaces[i].preapprovedPushPR = pushPR }
-        live?.command("workspace.update", .obj(["workspace": .string(id), "preapproved": .obj([
+        live?.command("workspace.update", .obj(["workspace": .string(ref.id), "preapproved": .obj([
             "checks": checks.map { .bool($0) }, "push_pr": pushPR.map { .bool($0) },
-        ])]), machine: machine(of: id), label: "Pre-approved actions")
+        ])]), machine: ref.machine, label: "Pre-approved actions")
     }
 }
 
@@ -84,11 +84,11 @@ struct WorkspaceAgentsSection: View {
                             AgentAvatar(provider: p, size: 36)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(p.title).font(.sans(16)).foregroundStyle(T.ink)
-                                Text(cli?.installed == true ? p.agentRole : "Not installed on \(store.machineName(for: ws.id))")
+                                Text(cli?.installed == true ? p.agentRole : "Not installed on \(store.machineLabel(ws.machine))")
                                     .font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2).lineLimit(2)
                             }
                             Spacer(minLength: 8)
-                            Toggle("", isOn: Binding(get: { store.agentEnabled(p, in: ws) }, set: { store.setAgent(p, enabled: $0, in: ws.id) }))
+                            Toggle("", isOn: Binding(get: { store.agentEnabled(p, in: ws) }, set: { store.setAgent(p, enabled: $0, in: ws.ref) }))
                                 .labelsHidden().tint(T.toggle)
                                 .accessibilityLabel("\(p.title) in \(ws.name)")
                         }
@@ -100,12 +100,12 @@ struct WorkspaceAgentsSection: View {
                 SectionLabel(text: "Pre-approved actions")
                 Card {
                     Row(icon: "check-circle", title: "Run tests and builds", detail: "Ask by message for anything else") {
-                        Toggle("", isOn: Binding(get: { ws.preapprovedChecks }, set: { store.setPreapproved(checks: $0, in: ws.id) }))
+                        Toggle("", isOn: Binding(get: { ws.preapprovedChecks }, set: { store.setPreapproved(checks: $0, in: ws.ref) }))
                             .labelsHidden().tint(T.toggle).accessibilityLabel("Run tests and builds")
                     }
                     Hairline()
                     Row(icon: "git-pull-request", title: "Push branches, open PRs") {
-                        Toggle("", isOn: Binding(get: { ws.preapprovedPushPR }, set: { store.setPreapproved(pushPR: $0, in: ws.id) }))
+                        Toggle("", isOn: Binding(get: { ws.preapprovedPushPR }, set: { store.setPreapproved(pushPR: $0, in: ws.ref) }))
                             .labelsHidden().tint(T.toggle).accessibilityLabel("Push branches and open PRs")
                     }
                 }

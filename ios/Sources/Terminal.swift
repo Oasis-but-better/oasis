@@ -474,12 +474,12 @@ private struct TerminalSurface: UIViewRepresentable {
 struct TerminalScreen: View {
     @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var phase
-    let workspace: String
+    let workspace: WorkspaceRef
     @State private var model: TerminalSessionModel?
     @State private var ctrl = false
 
-    private var machine: String { store.machine(of: workspace) }
-    private var macName: String { store.machineName(for: workspace) }
+    private var machine: String { workspace.machine }
+    private var macName: String { store.machineLabel(workspace.machine) }
 
     var body: some View {
         ZStack {
@@ -508,7 +508,7 @@ struct TerminalScreen: View {
             if let model, model.isLive { CircleMenu(icon: "more-horiz", label: "Terminal actions", items: menuItems(model)) } else { HeaderSpacer() }
         }
         .onAppear {
-            let m = model ?? TerminalSessionModel(workspace: workspace, machine: machine, macName: macName, hub: store.terminalHub)
+            let m = model ?? TerminalSessionModel(workspace: workspace.id, machine: machine, macName: macName, hub: store.terminalHub)
             m.host.onCtrl = { ctrl = $0 }
             model = m
             m.appear()

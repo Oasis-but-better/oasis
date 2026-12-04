@@ -82,31 +82,31 @@ final class GraphHub {
 }
 
 extension AppStore {
-    func loadGraph(_ ws: String, _ repo: String, cursor: String? = nil, fresh: Bool = false) {
+    func loadGraph(_ ws: WorkspaceRef, _ repo: String, cursor: String? = nil, fresh: Bool = false) {
         guard let live else { return }
-        let m = machine(of: ws)
-        let key = GraphHub.key(m, ws, repo)
+        let m = ws.machine
+        let key = GraphHub.key(m, ws.id, repo)
         if cursor != nil && graphHub.loading.contains(key) { return }
         graphHub.loading.insert(key)
-        live.read("repo.graph", .obj(["workspace": .string(ws), "repo": .string(repo), "cursor": cursor.map { .string($0) }, "fresh": fresh ? .bool(true) : nil]), machine: m) { [weak self] err in
+        live.read("repo.graph", .obj(["workspace": .string(ws.id), "repo": .string(repo), "cursor": cursor.map { .string($0) }, "fresh": fresh ? .bool(true) : nil]), machine: m) { [weak self] err in
             self?.graphHub.loading.remove(key); self?.graphHub.errors[key] = err
         }
     }
 
-    func loadCommit(_ ws: String, _ repo: String, _ sha: String) {
+    func loadCommit(_ ws: WorkspaceRef, _ repo: String, _ sha: String) {
         guard let live else { return }
-        let m = machine(of: ws)
-        live.read("repo.commit", .obj(["workspace": .string(ws), "repo": .string(repo), "sha": .string(sha)]), machine: m) { [weak self] err in
-            self?.graphHub.errors[GraphHub.key(m, ws, repo, sha)] = err
+        let m = ws.machine
+        live.read("repo.commit", .obj(["workspace": .string(ws.id), "repo": .string(repo), "sha": .string(sha)]), machine: m) { [weak self] err in
+            self?.graphHub.errors[GraphHub.key(m, ws.id, repo, sha)] = err
         }
     }
 
-    func graph(_ ws: String, _ repo: String) -> GraphPage? {
-        graphHub.graphs[GraphHub.key(machine(of: ws), ws, repo)]
+    func graph(_ ws: WorkspaceRef, _ repo: String) -> GraphPage? {
+        graphHub.graphs[GraphHub.key(ws.machine, ws.id, repo)]
     }
 
-    func commitDetail(_ ws: String, _ repo: String, _ sha: String) -> CommitDetailInfo? {
-        graphHub.commits[GraphHub.key(machine(of: ws), ws, repo, sha)]
+    func commitDetail(_ ws: WorkspaceRef, _ repo: String, _ sha: String) -> CommitDetailInfo? {
+        graphHub.commits[GraphHub.key(ws.machine, ws.id, repo, sha)]
     }
 }
 
@@ -219,10 +219,10 @@ struct RefChip: View {
 struct CommitGraphView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.push) private var push
-    let workspace: String
+    let workspace: WorkspaceRef
     let repo: String
 
-    private var key: String { GraphHub.key(store.machine(of: workspace), workspace, repo) }
+    private var key: String { GraphHub.key(workspace.machine, workspace.id, repo) }
 
     var body: some View {
         let page = store.graph(workspace, repo)
@@ -286,7 +286,7 @@ struct CommitGraphView: View {
 struct CommitDetailView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.push) private var push
-    let workspace: String
+    let workspace: WorkspaceRef
     let repo: String
     let sha: String
     @State private var open: Set<String> = []
@@ -321,7 +321,7 @@ struct CommitDetailView: View {
                     files(d)
                 } else {
                     Card(padding: 16) {
-                        if let err = store.graphHub.errors[GraphHub.key(store.machine(of: workspace), workspace, repo, sha)] { Text(err).font(.sans(15)).foregroundStyle(T.ink2) }
+                        if let err = store.graphHub.errors[GraphHub.key(workspace.machine, workspace.id, repo, sha)] { Text(err).font(.sans(15)).foregroundStyle(T.ink2) }
                         else { HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Reading the commit").font(.sans(15)).foregroundStyle(T.ink2) } }
                     }
                 }

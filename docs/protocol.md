@@ -72,7 +72,7 @@ The owner tags an agent in a workspace (`@Claude`, `@Antigravity`) and sends an 
 |---|---|---|
 | `thread` | thread id | `{ id, workspace, agent, title, status, done, unread, last: { sender, kind, preview, at }, worked_ms?, pr_url?, forwarded_from?, created_at, updated_at }` |
 | `message` | message id | `{ id, thread, seq, sender, kind, body, pr_url?, worked_ms?, synthesized, attachments: [{ id, sha256, name, mime, bytes, width?, height? }], created_at, read_at? }` |
-| `inbox_threads` (read) | `<workspace>\|<filter>\|<cursor or 0>` | `{ workspace, filter, threads: Thread[], next_cursor? }`, 50 per page, newest first |
+| `inbox_threads` (read) | `<workspace or empty>\|<filter>\|<cursor or 0>` | `{ workspace?, filter, threads: Thread[], next_cursor? }`, 50 per page, newest first |
 | `inbox_thread` (read) | thread id | `{ thread: Thread, messages: Message[] }` |
 | `inbox_session` (read) | thread id | `{ thread, agent, vendor_session?, folder, resume_command?, runs: [{ id, state, outcome?, exit_code?, denials, started_at?, ended_at?, log_path }] }` |
 | `inbox_search` (read) | `<workspace or empty>\|<query>\|<limit>` | `{ query, hits: [{ thread, workspace, title, message, sender, snippet, at }] }`, newest first |
@@ -96,7 +96,7 @@ The owner tags an agent in a workspace (`@Claude`, `@Antigravity`) and sends an 
 | `inbox.reopen` | No | `{ thread }`. Clears `done`. Starts nothing |
 | `inbox.forward` | No | `{ thread, agent, note? }` -> `{ thread }`. A new thread in the same workspace for another enabled agent, `forwarded_from` set, a fresh session with the old thread as the brief |
 | `inbox.read` | No | `{ thread }`. Marks all its messages read |
-| `inbox.threads` | No (read) | `{ workspace, filter: "all" \| "unread" \| "done", cursor? }` -> `inbox_threads` |
+| `inbox.threads` | No (read) | `{ workspace?, filter: "all" \| "unread" \| "done", cursor? }` -> `inbox_threads`. Without `workspace`: threads of every workspace on this Mac |
 | `inbox.thread` | No (read) | `{ thread }` -> `inbox_thread` |
 | `inbox.session` | No (read) | `{ thread }` -> `inbox_session`. `resume_command` is a line the owner can paste on the Mac to continue the session by hand |
 | `inbox.search` | No (read) | `{ workspace?, query, limit? }` -> `inbox_search`. Case-insensitive match over message bodies and thread titles; all workspaces when `workspace` is omitted. `query` 1 to 500 characters, `limit` 1 to 50 (default 20) |
@@ -121,6 +121,7 @@ The owner tags an agent in a workspace (`@Claude`, `@Antigravity`) and sends an 
 - **Listeners:** `127.0.0.1:7878` and the Mac's Tailscale IPv4 address (`port 7878`). Browsers (requests with `Origin`) are refused.
 - **Identity:** Connections on the Tailscale IP are checked via `tailscale whois --json`; only nodes belonging to the Mac's own Tailscale account (`Self.UserID`) are accepted without a pairing code.
 - **QR Deep Link:** `oasis setup` and `oasis pair` render a scannable QR code and URL `oasis://connect?host=<MagicDNS>` so the app's own scanner or the iPhone Camera opens Oasis and connects directly over the tailnet even when off local Wi-Fi.
+- **Workspace and thread links:** `oasis://workspace?mac=<machine id>&id=<workspace id>[&repo=<repo>]` opens the Workspace tab on that workspace. `oasis://thread?mac=<machine id>&id=<thread id>` opens the thread. An unpaired `mac` shows "That Mac is not paired"; a missing workspace or thread shows "Not found on <Mac>".
 - **Multi-Mac Discovery:** `snapshot.peers` lists other online macOS nodes on the same tailnet responding on port 7878; the app connects to them automatically.
 - **Terminal pairing:** The TUI pairs itself over loopback with a single-use code it writes to the store (`{"type":"pair","code":"…","device":"…"}`). No code is shown to the user; the app does not use this frame.
 

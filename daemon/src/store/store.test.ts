@@ -131,6 +131,21 @@ describe("afterCommit", () => {
   });
 });
 
+describe("migration 6: threads_updated_index", () => {
+  it("applies on a migration-5 database and adds the index", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { MIGRATIONS } = await import("./schema.ts");
+    store.close();
+    const db = new DatabaseSync(":memory:");
+    for (const m of MIGRATIONS.filter((x) => x.id <= 5)) db.exec(m.sql);
+    db.exec(MIGRATIONS.find((m) => m.id === 6)!.sql);
+    const idx = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'threads_updated'").all();
+    expect(idx).toHaveLength(1);
+    db.close();
+    store = new Store({ dataDir: dir, clock: fixedClock(), knownSecrets: () => [] });
+  });
+});
+
 describe("migration 5: full thread titles", () => {
   it("restores titles cut at 80 characters and leaves the rest alone", async () => {
     const { DatabaseSync } = await import("node:sqlite");

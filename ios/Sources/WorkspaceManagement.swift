@@ -13,7 +13,7 @@ struct WorkspaceSettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.push) private var push
     @Environment(Nav.self) private var nav
-    let id: String
+    let ref: WorkspaceRef
 
     @State private var addingRepo = false
     @State private var attachingGitHub = false
@@ -24,11 +24,11 @@ struct WorkspaceSettingsView: View {
     @State private var removing: String?
 
     var body: some View {
-        if let ws = store.workspace(id) {
+        if let ws = store.workspace(ref) {
             Page(spacing: 24) {
                 SectionLabel(text: "Location")
                 Card {
-                    Row(icon: "folder", title: "Folder on \(store.machineName(for: ws.id))", detail: ws.folder.abbreviatingHome) { EmptyView() }
+                    Row(icon: "folder", title: "Folder on \(store.machineLabel(ws.machine))", detail: ws.folder.abbreviatingHome) { EmptyView() }
                     Hairline()
                     Row(icon: "home-simple", title: "Workspace Home",
                         detail: (store.workspaceRoot(for: ws.machine) ?? "~/Workspaces").abbreviatingHome) { EmptyView() }
@@ -62,7 +62,7 @@ struct WorkspaceSettingsView: View {
 
             VStack(spacing: 10) {
                 Button {
-                    if store.reachable("Archive", on: store.machine(of: id)) { confirmArchive = true }
+                    if store.reachable("Archive", on: ref.machine) { confirmArchive = true }
                 } label: {
                     Card {
                         Row(icon: "archive", title: "Archive workspace",
@@ -79,20 +79,20 @@ struct WorkspaceSettingsView: View {
                 .padding(.top, 6)
             }
             .floatingHeader { BackButton() } center: { HeaderTitle(title: "Workspace settings", subtitle: ws.name) } trailing: { HeaderSpacer() }
-            .sheet(isPresented: $addingRepo) { AddRepoSheet(id: id) }
-            .sheet(isPresented: $attachingGitHub) { AttachGitHubSheet(workspaceID: id, path: nil) }
-            .sheet(isPresented: $deleting) { DeleteWorkspaceSheet(id: id) { nav.show(.home) } }
-            .archiveDialog(id: id, isPresented: $confirmArchive) { nav.show(.home) }
+            .sheet(isPresented: $addingRepo) { AddRepoSheet(ref: ref) }
+            .sheet(isPresented: $attachingGitHub) { AttachGitHubSheet(workspaceRef: ref, path: nil) }
+            .sheet(isPresented: $deleting) { DeleteWorkspaceSheet(ref: ref) { nav.show(.home) } }
+            .archiveDialog(ref: ref, isPresented: $confirmArchive) { nav.show(.home) }
             .alert("Local test command for \(editingCheck?.repoName ?? "")",
                    isPresented: Binding(get: { editingCheck != nil }, set: { if !$0 { editingCheck = nil } })) {
                 TextField("e.g. npm test or swift test", text: $checkDraft)
                 Button("Save") {
-                    if let repo = editingCheck { store.setCheck(for: repo, in: id, command: checkDraft) }
+                    if let repo = editingCheck { store.setCheck(for: repo, in: ref, command: checkDraft) }
                     editingCheck = nil
                 }
                 Button("Cancel", role: .cancel) { editingCheck = nil }
             } message: {
-                Text("Runs locally on \(store.machineName(for: id)) inside this repo — saves GitHub Actions minutes.")
+                Text("Runs locally on \(store.machineLabel(ref.machine)) inside this repo — saves GitHub Actions minutes.")
             }
             .confirmationDialog("Remove \(removing?.repoName ?? "") from \(ws.name)?",
                                 isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
@@ -101,7 +101,7 @@ struct WorkspaceSettingsView: View {
                     if let r = removing {
                         Task {
                             do {
-                                try await store.removeRepo(r, from: id)
+                                try await store.removeRepo(r, from: ref)
                                 store.flash("Removed \(r.repoName)")
                             } catch {
                                 store.flash(error.localizedDescription, error: true)
@@ -111,7 +111,7 @@ struct WorkspaceSettingsView: View {
                     removing = nil
                 }
             } message: {
-                Text("Removes the cloned folder inside the workspace on \(store.machineName(for: id)). The GitHub repo itself is untouched.")
+                Text("Removes the cloned folder inside the workspace on \(store.machineLabel(ref.machine)). The GitHub repo itself is untouched.")
             }
         } else {
             EmptyState(icon: "folder", title: "Not found", detail: "This workspace was deleted.")
@@ -142,7 +142,7 @@ struct WorkspaceSettingsView: View {
             if ws.isMultiRepo {
                 Menu {
                     Button(role: .destructive) {
-                        if store.reachable("Remove repo", on: store.machine(of: id)) { removing = repo }
+                        if store.reachable("Remove repo", on: ref.machine) { removing = repo }
                     } label: {
                         Label { Text("Remove repo") } icon: { MenuGlyph.image("trash", T.danger) }
                     }
@@ -159,26 +159,26 @@ struct WorkspaceSettingsView: View {
 // MARK: - Archive
 
 extension View {
-    func archiveDialog(id: String, isPresented: Binding<Bool>, done: @escaping () -> Void) -> some View {
-        modifier(ArchiveDialog(id: id, isPresented: isPresented, done: done))
+    func archiveDialog(ref: WorkspaceRef, isPresented: Binding<Bool>, done: @escaping () -> Void) -> some View {
+        modifier(ArchiveDialog(ref: ref, isPresented: isPresented, done: done))
     }
 }
 
 private struct ArchiveDialog: ViewModifier {
     @Environment(AppStore.self) private var store
-    let id: String
+    let ref: WorkspaceRef
     @Binding var isPresented: Bool
     var done: () -> Void
 
     func body(content: Content) -> some View {
-        content.confirmationDialog("Archive \(store.workspace(id)?.name ?? "")?", isPresented: $isPresented, titleVisibility: .visible) {
+        content.confirmationDialog("Archive \(store.workspace(ref)?.name ?? "")?", isPresented: $isPresented, titleVisibility: .visible) {
             Button("Archive") {
-                store.archive(id)
+                store.archive(ref)
                 store.flash("Workspace archived")
                 done()
             }
         } message: {
-            Text("It leaves the workspace list while its folder and files stay on \(store.machineName(for: id)).")
+            Text("It leaves the workspace list while its folder and files stay on \(store.machineLabel(ref.machine)).")
         }
     }
 }
@@ -194,7 +194,7 @@ struct ArchivedSheet: View {
                     ForEach(Array(store.archivedWorkspaces.enumerated()), id: \.element.id) { i, ws in
                         if i > 0 { Hairline(inset: 16) }
                         Row(icon: ws.hasGithubRepo ? "github" : "archive", title: ws.name, detail: ws.folder) {
-                            Button("Restore") { store.restore(ws.id) }
+                            Button("Restore") { store.restore(ws.ref) }
                             .buttonStyle(.oasis(.secondary, compact: true))
                         }
                     }
@@ -222,19 +222,19 @@ struct ArchivedSheet: View {
 struct DeleteWorkspaceSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    let id: String
+    let ref: WorkspaceRef
     var done: () -> Void
 
     @State private var force = false
     @State private var busy = false
     @State private var errorText: String?
 
-    private var machine: String { store.machine(of: id) }
-    private var inspectKey: String { "\(machine)|\(id)" }
+    private var machine: String { ref.machine }
+    private var inspectKey: String { "\(machine)|\(ref.id)" }
     private var inspect: WorkspaceInspectInfo? { store.workspaceInspects[inspectKey] }
 
     var body: some View {
-        let name = store.workspace(id)?.name ?? "workspace"
+        let name = store.workspace(ref)?.name ?? "workspace"
         let lossy = (inspect?.unpushed ?? []).filter(\.hasLoss)
         let blockedByLoss = !lossy.isEmpty && !force
 
@@ -242,7 +242,7 @@ struct DeleteWorkspaceSheet: View {
             Page(spacing: 20) {
                 if let inspect {
                     Text(inspect.managed
-                         ? "Removes this workspace from Oasis and deletes its managed folder on \(store.machineName(for: id))."
+                         ? "Removes this workspace from Oasis and deletes its managed folder on \(store.machineLabel(ref.machine))."
                          : "Removes this external folder from Oasis. Your files on disk at \(inspect.folder) stay intact.")
                         .font(.sans(15)).foregroundStyle(T.ink2)
 
@@ -278,7 +278,7 @@ struct DeleteWorkspaceSheet: View {
                 } else {
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small)
-                        Text("Checking git status on \(store.machineName(for: id))…").font(.sans(15)).foregroundStyle(T.ink2)
+                        Text("Checking git status on \(store.machineLabel(ref.machine))…").font(.sans(15)).foregroundStyle(T.ink2)
                     }
                     .padding(.vertical, 8)
                 }
@@ -300,10 +300,10 @@ struct DeleteWorkspaceSheet: View {
             } center: {
                 HeaderTitle(title: "Delete \(name)?")
             } trailing: {
-                RefreshButton { store.inspectWorkspace(id) }
+                RefreshButton { store.inspectWorkspace(ref) }
             }
         }
-        .task { store.inspectWorkspace(id) }
+        .task { store.inspectWorkspace(ref) }
         .presentationBackground(T.canvas)
     }
 
@@ -312,14 +312,14 @@ struct DeleteWorkspaceSheet: View {
         errorText = nil
         Task { @MainActor in
             do {
-                let res = try await store.deleteWorkspace(id, force: force)
+                let res = try await store.deleteWorkspace(ref, force: force)
                 busy = false
                 if res.deleted {
                     dismiss()
                     store.flash("Workspace deleted")
                     done()
                 } else {
-                    store.inspectWorkspace(id)
+                    store.inspectWorkspace(ref)
                     errorText = "Unpushed changes blocked delete. Enable “Delete anyway” above to remove."
                 }
             } catch {
@@ -337,7 +337,7 @@ struct AddRepoSheet: View {
 
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    let id: String
+    let ref: WorkspaceRef
 
     @State private var mode: Mode = .clone
     @State private var search = ""
@@ -346,7 +346,7 @@ struct AddRepoSheet: View {
     @State private var busySlug: String?
     @State private var errorText: String?
 
-    private var machine: String { store.machine(of: id) }
+    private var machine: String { ref.machine }
     private var handle: String? { store.githubLogin(for: machine) }
 
     private var newSlug: String {
@@ -358,7 +358,7 @@ struct AddRepoSheet: View {
     }
 
     var body: some View {
-        let have = Set(store.workspace(id)?.allRepos ?? [])
+        let have = Set(store.workspace(ref)?.allRepos ?? [])
         let all = store.githubReposByMachine[machine] ?? []
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
         let filtered = all.filter { !have.contains($0.id) && (q.isEmpty || $0.id.lowercased().contains(q)) }
@@ -448,7 +448,7 @@ struct AddRepoSheet: View {
         errorText = nil
         Task { @MainActor in
             do {
-                try await store.addRepo(slug, to: id, create: create, isPrivate: isPrivate)
+                try await store.addRepo(slug, to: ref, create: create, isPrivate: isPrivate)
                 busySlug = nil
                 dismiss()
                 store.flash("Added \(slug.repoName)")

@@ -308,7 +308,7 @@ describe("Shell lanes", () => {
     shot("shell-machine.txt", lastFrame());
     stdin.write("3");
     await wait();
-    expect(lastFrame()).toContain("Inbox · Pebble");
+    expect(lastFrame()).toContain("Inbox");
     shot("shell-inbox.txt", lastFrame());
     stdin.write("2");
     await wait();

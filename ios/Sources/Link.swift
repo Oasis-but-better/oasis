@@ -53,31 +53,29 @@ extension AppStore {
         return build.map { "\(appVersion) (\($0))" } ?? appVersion
     }
 
-    /// "Synced 2:41 PM", for screens that show the cached snapshot.
-    var syncedLabel: String { syncedLabel(of: selectedMachineID) }
-
     /// "Synced 8:40 AM" for one machine's cached snapshot.
     func syncedLabel(of machine: String) -> String {
         guard let d = liveSynced[machine] else { return "Not synced yet" }
         return "Synced \(d.formatted(date: .omitted, time: .shortened))"
     }
 
-    /// "6 days", "3 hours", "12 min": how long the first Mac's daemon has run, from `machine.started_at`.
-    var macUptime: String? {
-        guard let t = macStartedAt else { return nil }
+    /// "6 days", "3 hours", "12 min": how long one Mac's daemon has run, from `machine.started_at`.
+    func macUptime(forDaemon m: String) -> String? {
+        guard let t = macStartedAt(for: m) else { return nil }
         let s = max(0, Int(Date.now.timeIntervalSince(t)))
         if s >= 86_400 { let d = s / 86_400; return "\(d) \(d == 1 ? "day" : "days")" }
         if s >= 3600 { let h = s / 3600; return "\(h) \(h == 1 ? "hour" : "hours")" }
         return "\(max(1, s / 60)) min"
     }
 
-    /// The detail line under the first Mac in Profile and Mac settings.
-    var macDetail: String {
-        switch link {
-        case .live: macUptime.map { "Online · up \($0)" } ?? "Online"
-        case .reconnecting: "Reconnecting · synced \(lastSynced.formatted(date: .omitted, time: .shortened))"
-        case .unavailable: "Not answering · last seen \(lastSynced.formatted(date: .omitted, time: .shortened))"
-        case .offline: "This iPhone is offline"
+    /// The detail line under a Mac on its page.
+    func macDetail(for m: String) -> String {
+        let last = (liveSynced[m] ?? .distantPast).formatted(date: .omitted, time: .shortened)
+        switch link(of: m) {
+        case .live: return macUptime(forDaemon: m).map { "Online · up \($0)" } ?? "Online"
+        case .reconnecting: return "Reconnecting · synced \(last)"
+        case .unavailable: return "Not answering · last seen \(last)"
+        case .offline: return "This iPhone is offline"
         }
     }
 }
@@ -406,6 +404,13 @@ struct PlanLimitsSummary: View {
 struct PlanLimitsCard: View {
     @Environment(AppStore.self) private var store
 
+    /// The Macs that are not live, each with its last sync, since their quotas are cached readings.
+    private var staleNote: String? {
+        let away = store.machines.filter { store.link(of: $0.id) != .live }
+        guard !away.isEmpty else { return nil }
+        return away.map { store.multiMac ? "\($0.label): \(store.syncedLabel(of: $0.id))" : store.syncedLabel(of: $0.id) }.joined(separator: " · ")
+    }
+
     var body: some View {
         Card(padding: 16) {
             VStack(alignment: .leading, spacing: 0) {
@@ -413,8 +418,8 @@ struct PlanLimitsCard: View {
                     if i > 0 { Hairline(inset: 0).padding(.vertical, 16) }
                     PlanLimitsBlock(limits: l)
                 }
-                if store.link != .live && !store.usageGroups.isEmpty {
-                    Text(store.syncedLabel)
+                if !store.usageGroups.isEmpty, let note = staleNote {
+                    Text(note)
                         .font(.sans(13)).foregroundStyle(T.ink3).padding(.top, 14)
                 }
                 if store.usageGroups.isEmpty {

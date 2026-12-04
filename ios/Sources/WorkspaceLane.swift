@@ -21,13 +21,13 @@ struct WorkspaceFolderCard: View {
 
     var body: some View {
         Card {
-            Button { push(.files(workspace: ws.id, path: "")) } label: {
+            Button { push(.files(workspace: ws.ref, path: "")) } label: {
                 Row(icon: "folder", title: "Browse files", detail: ws.folder.abbreviatingHome, detailLines: nil) { Chevron() }
             }
             .buttonStyle(.plain)
             Hairline()
-            Button { push(.terminal(workspace: ws.id)) } label: {
-                Row(icon: "terminal", title: "Open terminal", detail: "A shell on \(store.machineName(for: ws.id))", detailLines: nil) { Chevron() }
+            Button { push(.terminal(workspace: ws.ref)) } label: {
+                Row(icon: "terminal", title: "Open terminal", detail: "A shell on \(store.machineLabel(ws.machine))", detailLines: nil) { Chevron() }
             }
             .buttonStyle(.plain)
             .needsMac("Terminal")

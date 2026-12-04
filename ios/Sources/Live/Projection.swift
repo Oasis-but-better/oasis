@@ -236,11 +236,11 @@ extension Mapper {
             readAt: j["read_at"]?.string.flatMap(Wire.date))
     }
 
-    static func thread(_ j: JSON) -> InboxThread? {
+    static func thread(_ j: JSON, machine: String) -> InboxThread? {
         guard let id = j["id"]?.string, let ws = j["workspace"]?.string, let agent = Provider(wire: j["agent"]?.string) else { return nil }
         let last = j["last"]
         return InboxThread(
-            id: id, workspace: ws, agent: agent, title: j["title"]?.string ?? "",
+            id: id, machine: machine, workspace: ws, agent: agent, title: j["title"]?.string ?? "",
             status: ThreadStatus(rawValue: j["status"]?.string ?? "") ?? .replied,
             done: j["done"]?.bool ?? false, unread: j["unread"]?.bool ?? false,
             lastSender: InboxMessage.Sender(rawValue: last?["sender"]?.string ?? "") ?? .agent,
@@ -252,18 +252,18 @@ extension Mapper {
             updatedAt: j["updated_at"]?.string.flatMap(Wire.date) ?? .now)
     }
 
-    static func inboxSearch(_ j: JSON) -> InboxSearchResult? {
+    static func inboxSearch(_ j: JSON, machine: String) -> InboxSearchResult? {
         guard let query = j["query"]?.string else { return nil }
         let hits = (j["hits"]?.array ?? []).compactMap { h -> InboxSearchHit? in
             guard let thread = h["thread"]?.string, let message = h["message"]?.string else { return nil }
-            return InboxSearchHit(thread: thread, workspace: h["workspace"]?.string ?? "", title: h["title"]?.string ?? "", message: message,
+            return InboxSearchHit(machine: machine, thread: thread, workspace: h["workspace"]?.string ?? "", title: h["title"]?.string ?? "", message: message,
                                   sender: InboxMessage.Sender(rawValue: h["sender"]?.string ?? "") ?? .agent,
                                   snippet: h["snippet"]?.string ?? "", at: h["at"]?.string.flatMap(Wire.date) ?? .now)
         }
         return InboxSearchResult(query: query, hits: hits)
     }
 
-    static func session(_ j: JSON) -> InboxSession? {
+    static func session(_ j: JSON, machine: String) -> InboxSession? {
         guard let t = j["thread"], let tid = t["id"]?.string ?? t.string else { return nil }
         let runs = (j["runs"]?.array ?? []).compactMap { r -> InboxSession.Run? in
             guard let id = r["id"]?.string else { return nil }
@@ -271,7 +271,7 @@ extension Mapper {
                                     denials: (r["denials"]?.array ?? []).compactMap(\.string),
                                     startedAt: r["started_at"]?.string.flatMap(Wire.date), endedAt: r["ended_at"]?.string.flatMap(Wire.date))
         }
-        return InboxSession(thread: tid, agent: Provider(wire: j["agent"]?.string) ?? .claude, vendorSession: j["vendor_session"]?.string,
+        return InboxSession(thread: tid, machine: machine, agent: Provider(wire: j["agent"]?.string) ?? .claude, vendorSession: j["vendor_session"]?.string,
                             folder: j["folder"]?.string ?? "", resumeCommand: j["resume_command"]?.string, runs: runs)
     }
 

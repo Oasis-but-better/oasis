@@ -223,7 +223,7 @@ final class LiveSync {
     private func applyOpened(_ key: String, _ value: JSON, machine: String) {
         if key.hasPrefix("repoov-") { store.repoHub.apply(overview: value, machine: machine) }
         if key.hasPrefix("repogh-") { applyGithubRepos(value, machine: machine) }
-        if key.hasPrefix("inbox_thread-") { store.inbox.apply(detail: value) }
+        if key.hasPrefix("inbox_thread-") { store.inbox.apply(detail: value, machine: machine) }
     }
 
     // MARK: Incoming frames
@@ -388,16 +388,16 @@ final class LiveSync {
             }
             return false
         case "inbox_thread":
-            store.inbox.apply(detail: value)
+            store.inbox.apply(detail: value, machine: m)
             return true
         case "message":
-            store.inbox.apply(message: value)
+            store.inbox.apply(message: value, machine: m)
             return false
         case "inbox_session":
-            store.inbox.apply(session: value)
+            store.inbox.apply(session: value, machine: m)
             return false
         case "inbox_search":
-            if let r = Mapper.inboxSearch(value) { store.inboxSearch[m] = r }
+            if let r = Mapper.inboxSearch(value, machine: m) { store.inboxSearch[m] = r }
             return false
         case "blob":
             store.blobs.apply(chunk: value, id: id)
@@ -613,7 +613,7 @@ final class LiveSync {
             if let d = s.machineStartedAt { startedAt[pm.id] = d }
             if let t = s.machineTailnet { tailnets[pm.id] = t }
             versions[pm.id] = s.machineVersion ?? pm.version
-            threads += (s.threads ?? [:]).values.compactMap(Mapper.thread)
+            threads += (s.threads ?? [:]).values.compactMap { Mapper.thread($0, machine: pm.id) }
             if owner == nil, let o = s.owner.flatMap(Mapper.owner) { owner = o }
             if let a = s.githubAccounts?.array { ghAccounts[pm.id] = a.compactMap(Mapper.githubAccount) }
             for d in (s.devices?.array ?? []).compactMap(Mapper.device) {

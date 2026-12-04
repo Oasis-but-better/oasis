@@ -245,6 +245,17 @@ describe("commands & reads", () => {
     const ids = c.ofType("state").map((x) => `${x.entity}:${x.id}`);
     expect(ids).toEqual(expect.arrayContaining(["repo_overview:w|a/b", "github_repos:global", "host_dir:~/Projects", "workspace_inspect:w"]));
   });
+
+  it("inbox.threads without a workspace reads under an empty workspace in the id", async () => {
+    await start({ reader: { read: async (cmd) => ({ cmd }) } });
+    const c = await hello(issueToken(store, "d"));
+    await c.waitType("snapshot");
+    c.send({ type: "command", id: "t1", cmd: "inbox.threads", args: { filter: "all" } });
+    c.send({ type: "command", id: "t2", cmd: "inbox.threads", args: { workspace: "w", filter: "done", cursor: "x|y" } });
+    await c.waitType("state", 2);
+    const ids = c.ofType("state").map((x) => `${x.entity}:${x.id}`);
+    expect(ids).toEqual(expect.arrayContaining(["inbox_threads:|all|0", "inbox_threads:w|done|x|y"]));
+  });
 });
 
 describe("tailnet login", () => {

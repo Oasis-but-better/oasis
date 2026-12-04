@@ -72,7 +72,7 @@ function fake(threads: Thread[], messages: Record<string, Message[]> = {}) {
       }
       return { ok: true };
     },
-    readInboxThreads: (w: string, f: string) => client.command("inbox.threads", { workspace: w, filter: f }),
+    readInboxThreads: (w: string | undefined, f: string) => client.command("inbox.threads", { ...(w ? { workspace: w } : {}), filter: f }),
     readInboxThread: (t: string) => client.command("inbox.thread", { thread: t }),
     readInboxSession: (t: string) => client.command("inbox.session", { thread: t }),
     subscribe(fn: () => void) {
@@ -94,7 +94,7 @@ describe("inbox list", () => {
     th("a", { unread: 1, status: "replied" }),
     th("b", { status: "working", last: { sender: "owner", kind: "ask", preview: "Ask b", at: now } }),
     th("c", { done: true }),
-    th("x", { workspace: "other" }),
+    th("x", { workspace: "other", status: "replied" }),
   ];
 
   it("shows All (not done), the ask, the preview and an unread mark; filters cycle with f", async () => {
@@ -108,7 +108,9 @@ describe("inbox list", () => {
     expect(f).toContain("●");
     expect(f).toContain("Claude is on it");
     expect(f).not.toContain("Ask c");
-    expect(f).not.toContain("Ask x");
+    expect(f).toContain("Ask x"); // another workspace of this Mac
+    expect(f).toContain("Pebble");
+    expect(f).toContain("other"); // unknown workspace name falls back to the id
     app.stdin.write("f");
     await wait();
     f = app.lastFrame()!;
@@ -146,6 +148,7 @@ describe("compose", () => {
     client.state.workspaces = [{ ...ws, agents: { antigravity: { enabled: false } } }];
     const app = mount(client, <InboxLane client={client} workspace={client.state.workspaces[0]!} />);
     await wait();
+    expect(calls.find((c) => c.cmd === "inbox.threads")?.args).toEqual({ filter: "all" });
     app.stdin.write("@");
     await wait();
     const pick = app.lastFrame()!;
@@ -154,11 +157,41 @@ describe("compose", () => {
     expect(pick).not.toContain("@Antigravity");
     app.stdin.write(ENTER);
     await wait();
+    expect(app.lastFrame()).toContain("Workspace for @Claude");
+    app.stdin.write(ENTER); // the current workspace is preselected
+    await wait();
     app.stdin.write("fix the bug");
     await wait();
     app.stdin.write(ENTER);
     await wait();
     expect(calls.find((c) => c.cmd === "inbox.send")?.args).toEqual({ workspace: "pebble", agent: "claude-code", text: "fix the bug" });
+  });
+
+  it("the workspace step lists workspaces where the agent is on and sends to the picked one", async () => {
+    const { client, calls } = fake([]);
+    const other: Workspace = { id: "zeta", name: "Zeta", folder: "/tmp/zeta", archived: false, repos: [], agents: { "claude-code": { enabled: false } } };
+    const third: Workspace = { id: "yarn", name: "Yarn", folder: "/tmp/yarn", archived: false, repos: [] };
+    client.state.workspaces = [ws, other, third];
+    const app = mount(client);
+    await wait();
+    app.stdin.write("c");
+    await wait();
+    app.stdin.write(ENTER); // Claude
+    await wait();
+    const f = app.lastFrame()!;
+    shot("inbox-compose-workspace.txt", f);
+    expect(f).toContain("Pebble");
+    expect(f).toContain("Yarn");
+    expect(f).not.toContain("Zeta");
+    app.stdin.write(DOWN);
+    await wait();
+    app.stdin.write(ENTER);
+    await wait();
+    app.stdin.write("hello");
+    await wait();
+    app.stdin.write(ENTER);
+    await wait();
+    expect(calls.find((c) => c.cmd === "inbox.send")?.args).toEqual({ workspace: "yarn", agent: "claude-code", text: "hello" });
   });
 });
 

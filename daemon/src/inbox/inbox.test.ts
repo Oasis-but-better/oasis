@@ -36,7 +36,7 @@ describe("migration 4", () => {
   it("creates the inbox tables and records itself", () => {
     const tables = (store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name);
     for (const t of ["threads", "messages", "attachments", "runs"]) expect(tables).toContain(t);
-    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(5);
+    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(6);
   });
 
   it("rejects an unknown status or sender", () => {
@@ -130,6 +130,35 @@ describe("pages and filters", () => {
     expect(inbox.page("w1", "unread").threads.map((t) => t.id)).toEqual([b.id]);
     expect(inbox.page("w2", "all").threads).toEqual([]);
     expect(a.id).toBeTruthy();
+  });
+
+  it("without a workspace, pages threads of every workspace newest first for each filter", () => {
+    const a = mk("a");
+    clock.advance(1000);
+    const b2 = inbox.createThread({ workspace: "w2", agent: "claude-code", title: "b2" });
+    clock.advance(1000);
+    const c = mk("c");
+    inbox.addMessage({ thread: b2.id, sender: "agent", kind: "reply", body: "r" });
+    inbox.setDone(c.id, true);
+    expect(inbox.page(undefined, "all").threads.map((t) => t.title)).toEqual(["b2", "a"]);
+    expect(inbox.page(undefined, "done").threads.map((t) => t.title)).toEqual(["c"]);
+    expect(inbox.page(undefined, "unread").threads.map((t) => t.id)).toEqual([b2.id]);
+    expect(inbox.page(undefined, "all").workspace).toBeUndefined();
+    expect(inbox.page("w1", "all").workspace).toBe("w1");
+  });
+
+  it("without a workspace, the cursor walks 51 threads across two workspaces with no overlap", () => {
+    for (let i = 0; i < 51; i++) {
+      inbox.createThread({ workspace: i % 2 ? "w2" : "w1", agent: "claude-code", title: `t${i}` });
+      clock.advance(10);
+    }
+    const p1 = inbox.page(undefined, "all");
+    expect(p1.threads).toHaveLength(50);
+    expect(p1.threads[0]!.title).toBe("t50");
+    expect(p1.next_cursor).toBeTruthy();
+    const p2 = inbox.page(undefined, "all", p1.next_cursor);
+    expect(p2.threads.map((t) => t.title)).toEqual(["t0"]);
+    expect(p2.next_cursor).toBeUndefined();
   });
 
   it("pages 50 at a time with a cursor, newest first, no overlap", () => {
