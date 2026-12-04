@@ -194,10 +194,7 @@ struct ArchivedSheet: View {
                     ForEach(Array(store.archivedWorkspaces.enumerated()), id: \.element.id) { i, ws in
                         if i > 0 { Hairline(inset: 16) }
                         Row(icon: ws.hasGithubRepo ? "github" : "archive", title: ws.name, detail: ws.folder) {
-                            Button("Restore") {
-                                store.restore(ws.id)
-                                if store.archivedWorkspaces.isEmpty { dismiss() }
-                            }
+                            Button("Restore") { store.restore(ws.id) }
                             .buttonStyle(.oasis(.secondary, compact: true))
                         }
                     }
@@ -213,6 +210,8 @@ struct ArchivedSheet: View {
                 HeaderSpacer()
             }
         }
+        // Restore lands asynchronously: close once the last archived workspace is back.
+        .onChange(of: store.archivedWorkspaces.isEmpty) { _, empty in if empty { dismiss() } }
         .presentationDetents([.medium, .large])
         .presentationBackground(T.canvas)
     }

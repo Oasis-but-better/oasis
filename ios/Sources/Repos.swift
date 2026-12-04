@@ -707,7 +707,7 @@ private struct RepoDetail: View {
                         Icon("git-commit", size: 20).frame(width: 22)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(c.subject).font(.sans(15)).foregroundStyle(T.ink).lineLimit(2)
-                            Text([c.sha, c.author, c.date?.shortAgo].compactMap { $0 }.joined(separator: " · ")).font(.mono(12)).foregroundStyle(T.ink2).lineLimit(1)
+                            Text([c.sha, c.author, c.date?.shortAgo].compactMap { $0 }.joined(separator: " · ")).font(.mono(12)).foregroundStyle(T.ink2).fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer()
                     }
@@ -727,7 +727,7 @@ private struct BranchRow: View {
             Icon("git-branch", size: 20, color: branch.current ? T.accent : T.ink2).frame(width: 22)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(branch.name).font(.mono(13, .medium)).foregroundStyle(T.ink).lineLimit(1).truncationMode(.middle)
+                    Text(branch.name).font(.mono(13, .medium)).foregroundStyle(T.ink).fixedSize(horizontal: false, vertical: true)
                     if branch.isDefault { Tag(text: "default", color: T.accent) }
                     if branch.current && !branch.isDefault { Tag(text: "checked out", color: T.accent) }
                     switch branch.presence {
@@ -736,7 +736,7 @@ private struct BranchRow: View {
                     case .both: EmptyView()
                     }
                 }
-                if !branch.subject.isEmpty { Text(branch.subject).font(.sans(13)).foregroundStyle(T.ink2).lineLimit(1) }
+                if !branch.subject.isEmpty { Text(branch.subject).font(.sans(13)).foregroundStyle(T.ink2).fixedSize(horizontal: false, vertical: true) }
                 if let sync = syncText { Text(sync).font(.mono(11)).foregroundStyle(T.ink3) }
             }
             Spacer(minLength: 8)
