@@ -172,14 +172,15 @@ Receive, per repo:
    - `refs/heads/T` absent: `git branch T H`; if `refs/remotes/origin/T` exists, `git branch --set-upstream-to=origin/T T`.
    - `refs/heads/T` equals `H` or is an ancestor of `H`: fast-forward with `git update-ref refs/heads/T H <old>` (only while `T` is not checked out; if it is checked out, `git merge --ff-only H`).
    - Otherwise (diverged, or ahead of `H`): `handoff_branch_exists`.
-   - `git switch T`. A refusal (for example an ignored file on the target in the way) gives `handoff_checkout_failed` with git's first line.
+   - Pre-check before any repo changes: refuse with `handoff_checkout_failed` if `T` is checked out in another worktree, or if any path in `commit` or `H` clashes with an ignored file or folder on the target ("ignored here, in the handover", checking file/folder clashes, `core.ignorecase`, and NFC normalization, scoped to tree paths). Re-check `runActive` after all fetches, before any change.
+   - `git switch T`. A failure gives `handoff_checkout_failed` with git's first line.
 6. For `kind: "snapshot"`: `git read-tree -u --reset <commit>` (the tree is clean, so this only writes the snapshot), then `git reset -q` (index back to `HEAD`, working tree kept). Unborn source: `git switch --orphan T`, then the same two steps.
 7. `git push origin --delete <branch>` and `git update-ref -d refs/remotes/origin/<branch>`. A failure sets `carrier_deleted: false`.
 8. Emit a fresh `workspace_status` for the workspace.
 
 ### 4.4 Failure cases (one Vitest case each)
 
-No origin. Auth fail (an origin URL with a credential helper that exits 1). Detached HEAD on the source (works; `source_branch` absent). Unborn HEAD (works; no parent). Push rejected (pre-create the branch on the bare origin at another commit, and the `-2` name too). File over 50 MB (a test override of the limit). Run active. All clean. Dirty target, without and with `save_local`. Target branch exists at another commit. Target branch exists at the same commit (works). Fetch fails (origin removed on the target). Commit mismatch (the branch moved on origin between save and receive). Source branch exists on the target and is behind `base` (fast-forward works) or diverged (`handoff_branch_exists`). Carrier delete fails (`carrier_deleted: false`, receive still succeeds). Snapshot with a deleted file, a new file and an edit: target status equals source status.
+No origin. Auth fail (an origin URL with a credential helper that exits 1). Detached HEAD on the source (works; `source_branch` absent). Unborn HEAD (works; no parent). Push rejected (pre-create the branch on the bare origin at another commit, and the `-2` name too). File over 50 MB (a test override of the limit). Run active (before fetch and after fetch). All clean. Dirty target, without and with `save_local`. Target branch exists at another commit. Target branch exists at the same commit (works). Fetch fails (origin removed on the target). Commit mismatch (the branch moved on origin between save and receive). Source branch exists on the target and is behind `base` (fast-forward works) or diverged (`handoff_branch_exists`). Ignored file or folder clash on target (carrier tree, base tree, file/folder clash in both directions, `core.ignorecase`, NFD/NFC). Carrier delete fails (`carrier_deleted: false`, receive still succeeds). Snapshot with a deleted file, a new file and an edit: target status equals source status.
 
 ### 4.5 App orchestration (`ios/Sources/Handover.swift`)
 

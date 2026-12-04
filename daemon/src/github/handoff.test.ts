@@ -659,20 +659,61 @@ describe("handoff.receive", () => {
     expect(frozen(t)).toEqual(before);
   });
 
-  it("scale: ignored files outside the handover trees are not read", async () => {
+  it("handoff_checkout_failed: NFD tree path clashes with NFC ignored file on target", async () => {
+    const { s, t } = await saved({ edit: false });
+    const nfd = "e\u0301.env";
+    const nfc = "\u00e9.env";
+    sh(s, "config", "core.precomposeunicode", "false");
+    writeFileSync(join(s, nfd), "SOURCE=1\n");
+    const sv = await saveHandoff(src(), one(s));
+    expect(sh(s, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", sv.repos[0]!.commit).split("\n")).toContain(nfd);
+    sh(t, "config", "core.precomposeunicode", "true");
+    writeFileSync(join(t, ".git/info/exclude"), `${nfc}\n`);
+    writeFileSync(join(t, nfc), "TARGET=secret\n");
+    const before = frozen(t);
+    expect(await code(receiveHandoff(dst(), one(t), toReceive(sv)))).toMatch(/^handoff_checkout_failed: acme\/widgets: ignored here, in the handover: /);
+    expect(readFileSync(join(t, nfc), "utf8")).toBe("TARGET=secret\n");
+    expect(frozen(t)).toEqual(before);
+  });
+
+  it("scale: ls-files -o -i is always scoped with -- to tree paths", async () => {
     const { s, t } = await saved();
     const sv = await saveHandoff(src(), one(s));
-    writeFileSync(join(t, ".git/info/exclude"), "outside/\n");
-    mkdirSync(join(t, "outside/locked"), { recursive: true });
+    writeFileSync(join(t, ".git/info/exclude"), "*.log\n");
+    mkdirSync(join(t, "outside/nested"), { recursive: true });
     writeFileSync(join(t, "outside/a.log"), "ignored\n");
-    writeFileSync(join(t, "outside/locked/b.log"), "ignored\n");
-    chmodSync(join(t, "outside/locked"), 0o000);
+    writeFileSync(join(t, "outside/nested/b.log"), "ignored\n");
+
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    const bin = join(base, "bin");
+    const logFile = join(base, "git-ls-files.log");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "git"), `#!/bin/sh\nif [ "$1" = "ls-files" ]; then\n  printf '%s\\0' "$@"\n  printf '\\0'\nfi >> "${logFile}"\nexec "${realGit}" "$@"\n`);
+    chmodSync(join(bin, "git"), 0o755);
+
+    const origPath = process.env.PATH ?? "";
+    process.env.PATH = `${bin}:${origPath}`;
     try {
       const r = received(await receiveHandoff(dst(), one(t), toReceive(sv)));
       expect(r.repos[0]!.branch).toBe("feat/x");
       expect(st(t)).toBe(" M a.txt");
     } finally {
-      chmodSync(join(t, "outside/locked"), 0o755);
+      process.env.PATH = origPath;
+    }
+
+    const calls = readFileSync(logFile, "utf8")
+      .split("\0\0")
+      .filter((c) => c.length > 0)
+      .map((c) => c.split("\0").filter((a) => a.length > 0))
+      .filter((argv) => argv.includes("-o") && argv.includes("-i"));
+    expect(calls.length).toBeGreaterThan(0);
+    const treePaths = new Set(["README.md", "a.txt"]);
+    for (const argv of calls) {
+      const sep = argv.indexOf("--");
+      expect(sep).toBeGreaterThan(-1);
+      const specs = argv.slice(sep + 1).map((p) => p.replace(/^:\([^)]*\)/, ""));
+      expect(specs.length).toBeGreaterThan(0);
+      for (const p of specs) expect(treePaths.has(p)).toBe(true);
     }
   });
 

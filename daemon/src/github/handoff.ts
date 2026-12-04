@@ -319,7 +319,10 @@ async function ignoredClash(path: string, commits: string[]): Promise<string[]> 
 
   const ignoreCase = (await gTry(path, ["config", "--bool", "core.ignorecase"]))?.trim() === "true";
   const prefix = ignoreCase ? ":(icase,literal)" : ":(literal)";
-  const norm = (s: string) => (ignoreCase ? s.toLowerCase() : s);
+  const norm = (s: string) => {
+    const nfc = s.normalize("NFC");
+    return ignoreCase ? nfc.toLowerCase() : nfc;
+  };
 
   const dirPaths: string[] = [];
   const fileCheckPaths: string[] = [];
@@ -338,10 +341,22 @@ async function ignoredClash(path: string, commits: string[]): Promise<string[]> 
     }
   }
 
+  const MAX_BATCH_PATHS = 500;
+  const MAX_BATCH_BYTES = 64 * 1024;
   const ignored: string[] = [];
   const query = async (paths: string[], dirFlag: boolean) => {
-    for (let i = 0; i < paths.length; i += 500) {
-      const chunk = paths.slice(i, i + 500).map((p) => `${prefix}${p}`);
+    let i = 0;
+    while (i < paths.length) {
+      const chunk: string[] = [];
+      let bytes = 0;
+      while (i < paths.length && chunk.length < MAX_BATCH_PATHS) {
+        const arg = `${prefix}${paths[i]}`;
+        const argBytes = Buffer.byteLength(arg) + 1;
+        if (chunk.length > 0 && bytes + argBytes > MAX_BATCH_BYTES) break;
+        chunk.push(arg);
+        bytes += argBytes;
+        i++;
+      }
       const args = ["ls-files", "-o", "-i", "--exclude-standard", ...(dirFlag ? ["--directory"] : []), "-z", "--", ...chunk];
       for (const hit of zList(await g(path, args))) ignored.push(hit.replace(/\/+$/, ""));
     }
@@ -351,10 +366,11 @@ async function ignoredClash(path: string, commits: string[]): Promise<string[]> 
   if (ignored.length === 0) return [];
 
   const ignNorm = ignored.map(norm);
-  return treePaths.filter((t) => {
+  const matched = treePaths.filter((t) => {
     const nt = norm(t);
     return ignNorm.some((nc) => nt === nc || nt.startsWith(`${nc}/`) || nc.startsWith(`${nt}/`));
-  }).sort();
+  });
+  return (matched.length > 0 ? matched : [...new Set(ignored)]).sort();
 }
 
 /** The worktree other than `path` that has `refs/heads/<branch>` checked out, if any. */
