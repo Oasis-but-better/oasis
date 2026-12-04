@@ -11,7 +11,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 describe("bonjour", () => {
   it("registers _oasis._tcp with the tailnet name in TXT, one argv word each", () => {
     expect(registerArgs({ name: "MacBook Pro", port: 7878, id: "macbook-pro", host: "macbook-pro", dns: "macbook-pro.tail1.ts.net" })).toEqual([
-      "-R", "MacBook Pro", "_oasis._tcp", "local", "7878", "v=1", "id=macbook-pro", "host=macbook-pro", "dns=macbook-pro.tail1.ts.net",
+      "-R", "MacBook Pro", "_oasis._tcp", "local", "7878", "v=1", "id=macbook-pro", "host=macbook-pro", "dns=macbook-pro.tail1.ts.net", "port=7878",
     ]);
   });
 

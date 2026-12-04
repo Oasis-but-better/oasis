@@ -62,13 +62,13 @@ struct LivePairForm: View {
                     }
                     ForEach(Array(nearby.enumerated()), id: \.element.id) { i, mac in
                         if i > 0 { Hairline(inset: 16) }
-                        Button { model.host = mac.dns } label: {
-                            Row(icon: "sf.laptopcomputer", title: mac.name, detail: mac.host) {
-                                if model.host == mac.dns { Icon("check", size: 18, color: T.accent) }
+                        Button { model.host = mac.target } label: {
+                            Row(icon: "sf.laptopcomputer", title: mac.name, detail: mac.label) {
+                                if model.host == mac.target { Icon("check", size: 18, color: T.accent) }
                             }
                         }
                         .buttonStyle(.plain)
-                        .accessibilityAddTraits(model.host == mac.dns ? .isSelected : [])
+                        .accessibilityAddTraits(model.host == mac.target ? .isSelected : [])
                     }
                 }
             }
@@ -95,7 +95,7 @@ struct LivePairForm: View {
             .onAppear { browser.start() }
             .onDisappear { browser.stop() }
             // One Mac found and nothing typed: pick it, so Connect is one tap.
-            .onChange(of: nearby) { if model.host.isEmpty, nearby.count == 1, let m = nearby.first { model.host = m.dns } }
+            .onChange(of: nearby) { if model.host.isEmpty, nearby.count == 1, let m = nearby.first { model.host = m.target } }
             .sheet(isPresented: $scanning) {
                 QRScanSheet { host in
                     scanning = false

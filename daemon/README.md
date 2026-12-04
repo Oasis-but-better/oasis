@@ -5,8 +5,10 @@ The Mac backend (`oasis`). It manages local project workspaces, clones/creates G
 ## Install & Run
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Oasis-but-better/oasis/main/install.sh | bash
+brew install node gh && gh auth login   # the repo is private: gh signs git in
+gh repo clone Oasis-but-better/oasis ~/.oasis/source && ~/.oasis/source/install.sh
 oasis
+oasis pair                              # QR code for the iPhone app
 ```
 
 Available CLI commands (`daemon/src/cli/main.ts`):

@@ -563,6 +563,8 @@ final class AppStore {
 
     func connect(name host: String, token: String? = nil, completeOnboarding: Bool = true) async throws -> PairedMachine {
         let m = try await ensureLive().connect(name: host, token: token)
+        // The Mac just joined becomes the selected one, so onboarding checks and the lanes show it.
+        selectedMachineRaw = m.id
         if completeOnboarding { onboarded = true }
         return m
     }
@@ -574,7 +576,6 @@ final class AppStore {
         Task { @MainActor in
             do {
                 let m = try await connect(name: host)
-                selectedMachineRaw = m.id
                 flash("Connected to \(m.name ?? m.id)")
             } catch {
                 flash(error.localizedDescription, error: true)

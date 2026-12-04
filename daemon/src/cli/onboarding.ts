@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import type { CheckResult } from "./checks.ts";
 import { blockingFailures, runChecks } from "./checks.ts";
 import type { CliContext } from "./context.ts";
-import { daemonRunning, startDaemon, stopDaemon } from "./daemonctl.ts";
+import { daemonRunning, portOf, startDaemon, stopDaemon } from "./daemonctl.ts";
 import { autostartOn } from "./launchd.ts";
 import { tailnetStep } from "./tailnetStep.ts";
 import { missingSkills, SKILLS_SETUP_HINT } from "../skills/skills.ts";
@@ -66,7 +66,7 @@ export async function runOnboarding(ctx: CliContext): Promise<boolean> {
   io.say();
   io.say("4/4  Tailscale (connect from iPhone)");
   for (;;) {
-    const t = await tailnetStep(runner);
+    const t = await tailnetStep(runner, portOf(ctx));
     for (const l of t.lines) io.say(`     ${l}`);
     if (t.qr) {
       io.say();

@@ -3,7 +3,7 @@
 import { listDevices, revokeDevice } from "../server/pairing.ts";
 import { Store } from "../store/index.ts";
 import type { CliContext } from "./context.ts";
-import { daemonRunning } from "./daemonctl.ts";
+import { daemonRunning, portOf } from "./daemonctl.ts";
 import { tailnetStep } from "./tailnetStep.ts";
 
 function withStore<T>(ctx: CliContext, fn: (s: Store) => T): T {
@@ -16,7 +16,7 @@ function withStore<T>(ctx: CliContext, fn: (s: Store) => T): T {
 }
 
 export async function pairLink(ctx: CliContext): Promise<{ connectUrl?: string }> {
-  const tail = await tailnetStep(ctx.runner);
+  const tail = await tailnetStep(ctx.runner, portOf(ctx));
   if (tail.ok && tail.connectUrl) {
     ctx.io.say(`Tailscale link: ${tail.connectUrl}`);
     if (tail.qr) {

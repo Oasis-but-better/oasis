@@ -4,9 +4,9 @@ How the iPhone reaches each paired Mac, discovers Macs on and off local Wi-Fi, c
 
 ## Connection & Discovery
 
-- **Tailscale identity is the login.** Every Mac and iPhone signed in to the same Tailscale account can connect directly at `ws://<MagicDNS>:7878`. Nothing is exposed to the public internet.
+- **Tailscale identity is the login.** Every Mac and iPhone signed in to the same Tailscale account can connect directly at `ws://<MagicDNS>:7878`. A daemon on another port (`OASIS_PORT`) puts the port in its `oasis pair` link: `oasis://connect?host=<MagicDNS>%3A<port>`. Nothing is exposed to the public internet.
 - **Off-Wi-Fi discovery (QR & Deep Link):** `oasis setup` and `oasis pair` display `oasis://connect?host=<full-MagicDNS>` alongside a scannable Unicode QR code. Scanning it in Oasis (Connect a Mac, Scan QR code) or with the iPhone Camera opens the link: the Camera launches the Oasis app via its `oasis://` URL scheme and connects immediately over Tailscale without typing hostnames.
-- **On-Wi-Fi discovery (Bonjour):** Each daemon advertises `_oasis._tcp` locally (`dns-sd -R`) with `dns`, `host`, and `id` TXT records so same-Wi-Fi Macs appear automatically in the Connect screen.
+- **On-Wi-Fi discovery (Bonjour):** Each daemon advertises `_oasis._tcp` locally (`dns-sd -R`) with `dns`, `host`, `id`, and `port` TXT records so same-Wi-Fi Macs appear automatically in the Connect screen. The app connects to `dns`, adding `:port` when it is not 7878, and the row shows the port too.
 - **Multi-Mac pool:** Connecting to one Mac surfaces all other online Oasis Macs on the same tailnet via `snapshot.peers`, and per-Mac state (`workspaceRoot`, `githubLogin`, `readiness`, `workerClis`, `tools`, `planLimits`) is stored independently per machine ID.
 - **Push notifications:** Disabled/removed for now so no paid Apple Developer entitlement is required.
 

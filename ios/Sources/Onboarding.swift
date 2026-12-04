@@ -119,15 +119,15 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 26) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Oasis").font(.serif(46)).foregroundStyle(T.ink)
-                Text("A workspace and Mac manager for your iPhone. Everything stays on your Mac — nothing runs through a server.")
+                Text("Give your coding agents work from your iPhone. They run on your Mac, and nothing goes through a server.")
                     .font(.sans(16)).foregroundStyle(T.ink2).lineSpacing(3)
             }
             Card {
-                howRow("folder", "Organize workspaces", "Clone existing GitHub repos, create new ones, or register local folders.")
+                howRow("mail", "Ask an agent", "Tag Claude or Antigravity in the Inbox. You get one reply when the work is done.")
                 Hairline()
-                howRow("github", "Inspect repos & PRs", "Browse branches, diffs, commit graphs, checks, and files directly from your Mac.")
+                howRow("folder", "Workspaces and repos", "Clone GitHub repos or add local folders. Browse branches, pull requests and files.")
                 Hairline()
-                howRow("stats-up-square", "Monitor Mac readiness & CLIs", "Verify git, gh, Xcode, Tailscale, Claude Code, Antigravity, and Codex quotas.")
+                howRow("stats-up-square", "Your Mac at a glance", "See whether git, gh, Tailscale and the agent CLIs are ready, and how much quota is left.")
             }
             HStack(spacing: 10) {
                 Icon("shield-check", size: 18)
@@ -141,18 +141,22 @@ struct OnboardingView: View {
     private var mac: some View {
         VStack(alignment: .leading, spacing: 20) {
             title("Set up your Mac", "Do this once on each Mac you want to manage.")
-            numbered(1, "On your Mac, install the Oasis CLI and daemon:")
-            CodeBlock(text: "curl -fsSL https://raw.githubusercontent.com/Oasis-but-better/oasis/main/install.sh | bash", copyable: true)
+            numbered(1, "On your Mac, install Node and the GitHub CLI, then sign in to GitHub:")
+            CodeBlock(text: "brew install node gh && gh auth login", copyable: true).padding(.leading, 38)
+            numbered(2, "Install Oasis:")
+            CodeBlock(text: "gh repo clone Oasis-but-better/oasis ~/.oasis/source && ~/.oasis/source/install.sh", copyable: true)
                 .padding(.leading, 38)
-            numbered(2, "Run oasis to complete Mac setup and start the daemon in the background:")
+            numbered(3, "Finish setup and start Oasis in the background:")
             CodeBlock(text: "oasis", copyable: true).padding(.leading, 38)
-            numbered(3, "Make sure Tailscale is enabled on both your Mac and this iPhone.")
+            numbered(4, "Show the QR code for this iPhone:")
+            CodeBlock(text: "oasis pair", copyable: true).padding(.leading, 38)
+            numbered(5, "Turn on Tailscale on your Mac and this iPhone, with the same account.")
         }
     }
 
     private var connectView: some View {
         VStack(alignment: .leading, spacing: 22) {
-            title("Connect your Mac", "Scan the QR code from oasis pair, or pick or type its Tailscale name below.")
+            title("Connect your Mac", "Scan the QR code from oasis pair, or pick or type the Mac's Tailscale name.")
             LivePairForm(model: connectModel, connect: connect)
         }
     }
@@ -169,12 +173,12 @@ struct OnboardingView: View {
                     mark(synced ? true : nil)
                 }
                 Hairline()
-                Row(icon: "folder", title: "Workspace Home", detail: store.workspaceRoot ?? "~/Workspaces") {
+                Row(icon: "folder", title: "Workspace home", detail: store.workspaceRoot?.abbreviatingHome ?? "~/Workspaces") {
                     mark(store.workspaceRoot != nil ? true : nil)
                 }
-                ForEach(store.macTools) { t in
+                ForEach(orderedTools) { t in
                     Hairline()
-                    Row(icon: toolIcon(t.name), title: t.name, detail: t.installed ? (t.version ?? "Installed") : "Not installed") {
+                    Row(icon: toolIcon(t.name), title: t.name, detail: toolDetail(t)) {
                         mark(t.installed, optional: t.name == "xcodebuild")
                     }
                 }
@@ -188,6 +192,17 @@ struct OnboardingView: View {
             Text("Fix any missing items on your Mac with oasis, then tap refresh.")
                 .font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4)
         }
+    }
+
+    /// Required tools first; xcodebuild is optional and goes last.
+    private var orderedTools: [MacTool] {
+        let order = ["git", "gh", "tailscale"]
+        return store.macTools.sorted { (order.firstIndex(of: $0.name) ?? order.count) < (order.firstIndex(of: $1.name) ?? order.count) }
+    }
+
+    private func toolDetail(_ t: MacTool) -> String {
+        let state = t.installed ? (t.version ?? "Installed") : "Not installed"
+        return t.name == "xcodebuild" ? "\(state) · optional, for iOS builds" : state
     }
 
     private func toolIcon(_ name: String) -> String {
@@ -228,7 +243,7 @@ struct OnboardingView: View {
             Icon("check-circle", size: 56, color: T.success)
                 .padding(.bottom, 4)
             Text("You’re set.").font(.serif(40)).foregroundStyle(T.ink)
-            Text("\(store.selectedMachine?.label ?? "Your Mac") is connected. Create a workspace from GitHub repos, a new repo, or a local folder.")
+            Text("\(store.selectedMachine?.label ?? "Your Mac") is connected. Ask an agent from the Inbox, or create a workspace.")
                 .font(.sans(16)).foregroundStyle(T.ink2).lineSpacing(3)
                 .multilineTextAlignment(.center)
         }

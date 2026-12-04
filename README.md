@@ -25,8 +25,10 @@ A workspace manager for macOS with a local terminal UI (`oasis`) and an iPhone a
 ## Install & setup
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Oasis-but-better/oasis/main/install.sh | bash
+brew install node gh && gh auth login   # the repo is private: gh signs git in
+gh repo clone Oasis-but-better/oasis ~/.oasis/source && ~/.oasis/source/install.sh
 oasis
+oasis pair                              # QR code for the iPhone app
 ```
 
 1. **Startup requirements:** `Node >= 25` and `git`.
