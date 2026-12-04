@@ -83,6 +83,8 @@ export function ThreadView({ client, workspace, threadId, onBack }: { client: Da
     <Box flexDirection="column">
       <Text bold>{thread.title}</Text>
       <Text dimColor>{name} · {thread.status}{thread.done ? " · done" : ""}{thread.forwarded_from ? " · forwarded" : ""}</Text>
+      {thread.handoff_from ? <Text dimColor>Handed over from {thread.handoff_from.machine}</Text> : null}
+      {thread.handoff_to ? <Text dimColor>Handed over to {thread.handoff_to.machine}</Text> : null}
       <Box flexDirection="column" marginTop={1}>
         {messages.length === 0 ? <Text dimColor>Loading messages…</Text> : null}
         {messages.map((m) => <MessageView key={m.id} m={m} agent={thread.agent} />)}

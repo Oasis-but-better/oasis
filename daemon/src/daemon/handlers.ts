@@ -5,6 +5,7 @@ import type { Runner } from "../cli/runner.ts";
 import type { Clock, CommandContext, CommandHandler } from "../core/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { GitHub } from "../github/gh.ts";
+import { readWorkspaceStatus } from "../github/handoff.ts";
 import type { RepoReader } from "../github/overview.ts";
 import { SETTINGS_ID } from "../github/handlers.ts";
 import type { ReadCommandName, ReadCommandReader } from "../server/index.ts";
@@ -142,6 +143,12 @@ export function createReader(deps: {
         case "inbox.session": return need(deps.inbox).session(args as CommandArgs<"inbox.session">);
         case "inbox.search": return need(deps.inbox).search(args as CommandArgs<"inbox.search">);
         case "blob.read": return need(deps.inbox).blob(args as CommandArgs<"blob.read">);
+        case "workspace.status": {
+          const { workspace } = args as CommandArgs<"workspace.status">;
+          const ws = store.get<Workspace>("workspaces", workspace);
+          if (!ws) throw new Error(`unknown_workspace: ${workspace}`);
+          return readWorkspaceStatus(ws, deps.clock);
+        }
         case "workspace.inspect": {
           const { workspace } = args as CommandArgs<"workspace.inspect">;
           const ws = store.get<Workspace>("workspaces", workspace);

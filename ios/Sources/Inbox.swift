@@ -54,6 +54,10 @@ struct InboxThread: Identifiable, Hashable {
     var forwardedFrom: String?
     var createdAt: Date
     var updatedAt: Date
+    /// Set on a thread started by a handover: the thread on the source Mac.
+    var handoffFrom: HandoffLink?
+    /// Set on the source thread once it was handed over: the new thread on the other Mac.
+    var handoffTo: HandoffLink?
 
     var isWorking: Bool { status == .working || status == .queued }
     var ref: ThreadRef { ThreadRef(machine: machine, id: id) }

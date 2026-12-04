@@ -4,12 +4,14 @@
 
 import { spawn } from "node:child_process";
 import type {
-  CommandArgs, CommandName, EntityName, GhPrDetail, MergeMethod, Repo, RepoCheckResult, RepoOverview, Settings, Workspace,
+  CommandArgs, CommandName, EntityName, GhPrDetail, HandoffReceiveResult, HandoffSaved, MergeMethod, Repo, RepoCheckResult, RepoOverview,
+  Settings, Workspace, WorkspaceStatus,
 } from "../contract/index.ts";
 import { systemClock, type Clock, type CommandContext, type CommandHandler } from "../core/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { GitHub } from "./gh.ts";
 import { git, hasRemote, listWorktrees } from "./git.ts";
+import { HandoffError, readWorkspaceStatus, receiveHandoff, saveHandoff, type HandoffEnv } from "./handoff.ts";
 import type { RepoReader } from "./overview.ts";
 
 export const SETTINGS_ID = "global";
@@ -261,4 +263,70 @@ export function createRepoAndPrHandlers(deps: RepoAndPrHandlerDeps): CommandHand
   };
 
   return [fetchRepo, pullRepo, checkoutBranch, runCheck, mergePr, closePr] as unknown as CommandHandler<CommandName, never>[];
+}
+
+export interface HandoffHandlerDeps {
+  /** A run of a thread in the workspace is `queued` or `running`. */
+  runActive(workspace: string): boolean;
+  machine(): { id: string; name: string };
+  clock?: Clock;
+  /** Test override of the 50 MB file limit. */
+  maxFileBytes?: number;
+}
+
+/** `handoff.save` and `handoff.receive`. The git work runs in `prepare`; `apply` answers and emits `workspace_status`. */
+export function createHandoffHandlers(deps: HandoffHandlerDeps): CommandHandler<CommandName, never>[] {
+  const clock = deps.clock ?? systemClock;
+  // One handover action per workspace at a time.
+  const tails = new Map<string, Promise<unknown>>();
+  const serial = <T>(workspace: string, fn: () => Promise<T>): Promise<T> => {
+    const run = (tails.get(workspace) ?? Promise.resolve()).catch(() => undefined).then(fn);
+    tails.set(workspace, run);
+    return run.finally(() => {
+      if (tails.get(workspace) === run) tails.delete(workspace);
+    });
+  };
+  const wsOf = (ctx: Ctx, id: string): Workspace => {
+    const ws = ctx.store.get<Workspace>("workspaces", id);
+    if (!ws) throw new HandoffError("unknown_workspace", id);
+    return ws;
+  };
+  const envOf = (ctx: Ctx): HandoffEnv => ({
+    dataDir: ctx.store.dataDir, machine: deps.machine(), clock,
+    ...(deps.maxFileBytes ? { maxFileBytes: deps.maxFileBytes } : {}),
+  });
+  /** Errors leave the daemon redacted and on one line. */
+  const scrubbed = async <T>(ctx: Ctx, fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (e) {
+      const text = ctx.store.scrub(e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").trim();
+      throw new Error(text);
+    }
+  };
+
+  const save: CommandHandler<"handoff.save", HandoffSaved> = {
+    cmd: "handoff.save",
+    prepare: (args: CommandArgs<"handoff.save">, ctx) =>
+      scrubbed(ctx, () => serial(args.workspace, () => saveHandoff({ ...envOf(ctx), runActive: deps.runActive }, wsOf(ctx, args.workspace), args.repos))),
+    apply: (_tx, _args, handoff) => ({ handoff }),
+  };
+
+  const receive: CommandHandler<"handoff.receive", { result: HandoffReceiveResult; status?: WorkspaceStatus }> = {
+    cmd: "handoff.receive",
+    prepare: (args: CommandArgs<"handoff.receive">, ctx) =>
+      scrubbed(ctx, () => serial(args.workspace, async () => {
+        const ws = wsOf(ctx, args.workspace);
+        const result = await receiveHandoff(envOf(ctx), ws, {
+          branch: args.branch, repos: args.repos, ...(args.save_local ? { save_local: true } : {}),
+        });
+        return result.received ? { result, status: await readWorkspaceStatus(ws, clock) } : { result };
+      })),
+    apply(tx, args, p, ctx) {
+      if (p.status) emitState(tx, ctx, "workspace_status", args.workspace, p.status);
+      return p.result;
+    },
+  };
+
+  return [save, receive] as unknown as CommandHandler<CommandName, never>[];
 }

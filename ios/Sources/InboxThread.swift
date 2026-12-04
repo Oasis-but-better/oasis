@@ -33,6 +33,7 @@ struct InboxThreadView: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
+                    if let from = t.handoffFrom { handoffLine("Handed over from \(store.machineLabel(from.machine))", to: from) }
                     ForEach(messages) { m in
                         MessageView(message: m, thread: t, machine: machine) { att in
                             let imgs = m.attachments.filter(\.isImage)
@@ -44,6 +45,7 @@ struct InboxThreadView: View {
                         WorkingLine(text: "\(t.agent.shortName) is on it. You get one reply when it is done.")
                             .padding(.top, 4).id("working")
                     }
+                    if let to = t.handoffTo { handoffLine("Handed over to \(store.machineLabel(to.machine))", to: to) }
                     if messages.isEmpty && store.inbox.errors[id.key] == nil && !t.isWorking {
                         ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
                     }
@@ -93,6 +95,26 @@ struct InboxThreadView: View {
         .fullScreenCover(item: $viewer) { ImageViewer(item: $0) }
         .sheet(isPresented: $forwarding) { forwardSheet(t) }
         .sheet(isPresented: $showSession) { SessionSheet(thread: t) }
+    }
+
+    /// "Handed over from <Mac>" / "Handed over to <Mac>": opens the thread on the other Mac.
+    private func handoffLine(_ title: String, to link: HandoffLink) -> some View {
+        Button {
+            store.loadInboxThread(link.ref)
+            push(.thread(link.ref))
+        } label: {
+            HStack(spacing: 8) {
+                Icon("laptop", size: 18, color: T.ink2)
+                Text(title).font(.sans(14, .medium)).foregroundStyle(T.ink)
+                Chevron()
+            }
+            .padding(.horizontal, 14).frame(height: 38)
+            .background(T.card, in: Capsule())
+            .overlay(Capsule().strokeBorder(T.hairline, lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+        .accessibilityLabel("\(title). Opens the thread")
     }
 
     private func menu(_ t: InboxThread) -> [MenuItem] {

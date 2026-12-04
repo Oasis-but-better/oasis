@@ -85,3 +85,40 @@ describe("workspace and github commands", () => {
     expect(frame("workspace.open_app", { provider: "codex" }).ok).toBe(false);
   });
 });
+
+describe("handover commands", () => {
+  const frame = (cmd: string, args: unknown) => parseClientFrame({ type: "command", id: "1", cmd, args });
+  const sha = "a".repeat(40);
+  const repo = { repo: "acme/app", commit: sha, base: "b".repeat(40), source_branch: "feat/x", kind: "snapshot" };
+
+  it("workspace.status and handoff.save", () => {
+    expect(frame("workspace.status", { workspace: "w" }).ok).toBe(true);
+    expect(frame("workspace.status", {}).ok).toBe(false);
+    expect(frame("handoff.save", { workspace: "w" }).ok).toBe(true);
+    expect(frame("handoff.save", { workspace: "w", repos: ["acme/app"] }).ok).toBe(true);
+    expect(frame("handoff.save", { workspace: "w", repos: [5] }).ok).toBe(false);
+  });
+
+  it("handoff.receive checks the branch, the commits and the kind", () => {
+    const args = { workspace: "w", branch: "oasis/handoff/w-20261204-101500Z", repos: [repo] };
+    expect(frame("handoff.receive", args).ok).toBe(true);
+    expect(frame("handoff.receive", { ...args, save_local: true }).ok).toBe(true);
+    expect(frame("handoff.receive", { ...args, repos: [{ repo: "acme/app", commit: sha, kind: "head" }] }).ok).toBe(true);
+    expect(frame("handoff.receive", { ...args, branch: "main" }).ok).toBe(false);
+    expect(frame("handoff.receive", { ...args, branch: "oasis/handoff/../x" }).ok).toBe(false);
+    expect(frame("handoff.receive", { ...args, repos: [] }).ok).toBe(false);
+    expect(frame("handoff.receive", { ...args, repos: [{ ...repo, commit: "nothex" }] }).ok).toBe(false);
+    expect(frame("handoff.receive", { ...args, repos: [{ ...repo, kind: "other" }] }).ok).toBe(false);
+    expect(frame("handoff.receive", { ...args, repos: [{ ...repo, source_branch: "-evil" }] }).ok).toBe(false);
+  });
+
+  it("inbox.handoff_note, inbox.handed_over and inbox.send handoff_from", () => {
+    expect(frame("inbox.handoff_note", { thread: "t", to: "Mac mini" }).ok).toBe(true);
+    expect(frame("inbox.handoff_note", { thread: "t", to: "" }).ok).toBe(false);
+    expect(frame("inbox.handed_over", { thread: "t", to: { machine: "mini", thread: "n" } }).ok).toBe(true);
+    expect(frame("inbox.handed_over", { thread: "t", to: { machine: "mini" } }).ok).toBe(false);
+    expect(frame("inbox.send", { workspace: "w", agent: "claude-code", text: "hi", handoff_from: { machine: "studio", thread: "s" } }).ok).toBe(true);
+    expect(frame("inbox.send", { workspace: "w", agent: "claude-code", text: "hi", handoff_from: { machine: "studio" } }).ok).toBe(false);
+    expect(frame("inbox.send", { workspace: "w", agent: "claude-code", text: "hi" }).ok).toBe(true);
+  });
+});

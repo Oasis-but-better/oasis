@@ -50,6 +50,17 @@ The inbox is where the iPhone hands work to an agent. `src/inbox/` holds threads
 - **Fake agents:** `OASIS_FAKE_AGENTS=1` makes both agents a node script (`src/agents/fake.ts`) that calls the real MCP server. Put a tag in the ask: `[fake:question]`, `[fake:reply-images]`, `[fake:silent-exit]`, `[fake:exit2]`, `[fake:fail]`, `[fake:slow]`, `[fake:linger]`, `[fake:denial]`, `[fake:search]`.
 - **Spike findings** (agy pipe versus PTY, flags, fixtures): [../docs/spike-d0-findings.md](../docs/spike-d0-findings.md).
 
+## Handover
+
+`src/github/handoff.ts` moves a workspace's work to another Mac through GitHub (the commands are in [protocol](../docs/protocol.md#handover); the app orchestrates, daemons never talk to each other).
+
+- **Save** (`handoff.save`): per repo, builds the working tree as a tree object in a temporary index (`GIT_INDEX_FILE` under `<data>/handoff/<uuid>`, removed in `finally`), commits it with `git commit-tree` (parent = `HEAD`) and pushes it to `origin` as `oasis/handoff/<workspace>-<UTC time>`. The real index, tree, `HEAD` and local branches are never touched, and the remote-tracking ref the push creates is deleted. Untracked files go in; files ignored by `.gitignore`, `.git/info/exclude` or `core.excludesFile` never do. A file over 50 MB stops the save. Refused while a run of the workspace is `queued` or `running`.
+- **Receive** (`handoff.receive`): checks every repo first (dirty tree, fetch, commit match, target branch). A dirty repo answers `{ received: false, dirty }`; with `save_local` it is saved first as a local branch `oasis/saved/<workspace>-<time>` plus a stash, never pushed, never `reset --hard` or `clean`. Then the work lands on the source's branch name at the source's `base`; a snapshot comes back as uncommitted changes (`git read-tree -u --reset <commit>`, then `git reset -q`). The carrier branch is deleted on origin last; a failed delete only sets `carrier_deleted: false`.
+- **Status** (`workspace.status`): local `git status --porcelain=v2 --branch`, no fetch, no `gh`. Also emitted after a successful receive.
+- Every git call is an argv array with `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and `GIT_OPTIONAL_LOCKS=0`; push and fetch time out after 300 s. Errors leave the daemon as `<code>: <redacted one-line detail>`.
+- Threads carry `handoff_from` and `handoff_to` (migration 7). The TUI thread view shows one line, "Handed over from <machine>" or "Handed over to <machine>". Starting a handover is not in the TUI.
+- Tests: `src/github/handoff.test.ts` (temp repos and a local bare origin), `src/inbox/handoff.e2e.test.ts` (two daemons, one origin).
+
 ## Dev daemon
 
 The branch daemon runs beside the installed one and never writes `~/.oasis`.

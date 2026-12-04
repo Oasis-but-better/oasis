@@ -224,6 +224,7 @@ final class LiveSync {
         if key.hasPrefix("repoov-") { store.repoHub.apply(overview: value, machine: machine) }
         if key.hasPrefix("repogh-") { applyGithubRepos(value, machine: machine) }
         if key.hasPrefix("inbox_thread-") { store.inbox.apply(detail: value, machine: machine) }
+        if key.hasPrefix("workspace_status-") { store.apply(workspaceStatus: value, machine: machine) }
     }
 
     // MARK: Incoming frames
@@ -397,6 +398,9 @@ final class LiveSync {
             return false
         case "inbox_thread":
             store.inbox.apply(detail: value, machine: m)
+            return true
+        case "workspace_status":
+            store.apply(workspaceStatus: value, machine: m)
             return true
         case "message":
             store.inbox.apply(message: value, machine: m)

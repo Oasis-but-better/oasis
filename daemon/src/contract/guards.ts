@@ -49,6 +49,12 @@ const bodyText: V = (x) => str(x) && x.trim().length > 0 && x.length <= 100_000;
 /** A GitHub username: 1 to 39 letters, digits or single hyphens, no leading or trailing hyphen. Also allows the `_` of enterprise managed users. */
 export const GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])|_(?=[A-Za-z0-9])){0,38}$/;
 const githubLogin: V = (x) => str(x) && GITHUB_LOGIN_RE.test(x);
+const gitSha: V = (x) => str(x) && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(x);
+/** A branch name is checked by git itself; here only the shape that could pass as an option. */
+const branchName: V = (x) => str(x) && x.length > 0 && x.length <= 255 && !x.startsWith("-");
+const handoffBranch: V = (x) => str(x) && /^oasis\/handoff\/[A-Za-z0-9._-]{1,120}$/.test(x) && !x.includes("..");
+const handoffRepo = shape({ repo: idText, commit: gitSha, base: opt(gitSha), source_branch: opt(branchName), kind: oneOf("snapshot", "head") });
+const handoffRef = shape({ machine: idText, thread: idText });
 const pathList = opt((x) => Array.isArray(x) && x.length <= 100 && x.every(str));
 
 const commandArgs: Record<Command["cmd"], V> = {
@@ -100,7 +106,17 @@ const commandArgs: Record<Command["cmd"], V> = {
   "repo.graph": shape({ workspace: str, repo: str, cursor: opt(str), fresh: opt(bool) }),
   "repo.commit": shape({ workspace: str, repo: str, sha: str }),
   "device.revoke": shape({ device: str }),
-  "inbox.send": shape({ workspace: idText, agent: agentName, text: bodyText }),
+  "workspace.status": shape({ workspace: idText }),
+  "handoff.save": shape({ workspace: idText, repos: opt((x) => Array.isArray(x) && x.length <= 100 && x.every(idText)) }),
+  "handoff.receive": shape({
+    workspace: idText,
+    branch: handoffBranch,
+    repos: (x) => Array.isArray(x) && x.length >= 1 && x.length <= 100 && x.every(handoffRepo),
+    save_local: opt(bool),
+  }),
+  "inbox.send": shape({ workspace: idText, agent: agentName, text: bodyText, handoff_from: opt(handoffRef) }),
+  "inbox.handoff_note": shape({ thread: idText, to: (x) => str(x) && x.trim().length > 0 && x.length <= 80 }),
+  "inbox.handed_over": shape({ thread: idText, to: handoffRef }),
   "inbox.reply": shape({ thread: idText, text: bodyText, fresh: opt(bool) }),
   "inbox.done": shape({ thread: idText }),
   "inbox.reopen": shape({ thread: idText }),

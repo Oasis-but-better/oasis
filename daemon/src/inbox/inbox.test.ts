@@ -36,7 +36,7 @@ describe("migration 4", () => {
   it("creates the inbox tables and records itself", () => {
     const tables = (store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name);
     for (const t of ["threads", "messages", "attachments", "runs"]) expect(tables).toContain(t);
-    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(6);
+    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(7);
   });
 
   it("rejects an unknown status or sender", () => {
@@ -105,6 +105,29 @@ describe("threads and messages", () => {
     expect(m.attachments[0]).toMatchObject({ sha256: "a".repeat(64), width: 16, height: 12 });
     expect(inbox.blobReferenced("a".repeat(64))).toBe(true);
     expect(inbox.blobReferenced("b".repeat(64))).toBe(false);
+  });
+
+  it("round-trips handoff_from and handoff_to; a thread without them shows neither", () => {
+    const plain = mk("plain");
+    expect(inbox.view(plain.id)).not.toHaveProperty("handoff_from");
+    expect(inbox.view(plain.id)).not.toHaveProperty("handoff_to");
+    const t = inbox.createThread({ workspace: "w1", agent: "claude-code", title: "from there", handoffFrom: { machine: "studio", thread: "src-1" } });
+    expect(inbox.view(t.id).handoff_from).toEqual({ machine: "studio", thread: "src-1" });
+    inbox.setHandoffTo(t.id, { machine: "mini", thread: "dst-9" });
+    expect(inbox.view(t.id).handoff_to).toEqual({ machine: "mini", thread: "dst-9" });
+    expect(inbox.page("w1", "all").threads.find((x) => x.id === t.id)?.handoff_from?.machine).toBe("studio");
+  });
+
+  it("hasActiveRun is true for a queued or running run of the workspace only", () => {
+    const t = mk("a", "w1");
+    expect(inbox.hasActiveRun("w1")).toBe(false);
+    const r = inbox.createRun(t.id, "claude-code");
+    expect(inbox.hasActiveRun("w1")).toBe(true);
+    expect(inbox.hasActiveRun("w2")).toBe(false);
+    inbox.startRun(r.id, { pid: 1, tokenHash: "x", logPath: "/x" });
+    expect(inbox.hasActiveRun("w1")).toBe(true);
+    inbox.endRun(r.id, "replied", 0);
+    expect(inbox.hasActiveRun("w1")).toBe(false);
   });
 
   it("emits thread and message frames after publish", () => {

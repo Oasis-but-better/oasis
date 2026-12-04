@@ -179,4 +179,13 @@ WHERE title LIKE '%…'
 CREATE INDEX threads_updated ON threads (updated_at, id);
 `,
   },
+  {
+    id: 7,
+    name: "thread_handoff",
+    // JSON { machine, thread }; NULL for threads that were not part of a handover.
+    sql: `
+ALTER TABLE threads ADD COLUMN handoff_from TEXT;
+ALTER TABLE threads ADD COLUMN handoff_to TEXT;
+`,
+  },
 ];

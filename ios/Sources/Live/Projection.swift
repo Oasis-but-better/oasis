@@ -249,7 +249,8 @@ extension Mapper {
             lastAt: last?["at"]?.string.flatMap(Wire.date) ?? j["updated_at"]?.string.flatMap(Wire.date) ?? .now,
             workedMs: j["worked_ms"]?.int, prURL: j["pr_url"]?.string, forwardedFrom: j["forwarded_from"]?.string,
             createdAt: j["created_at"]?.string.flatMap(Wire.date) ?? .now,
-            updatedAt: j["updated_at"]?.string.flatMap(Wire.date) ?? .now)
+            updatedAt: j["updated_at"]?.string.flatMap(Wire.date) ?? .now,
+            handoffFrom: handoffLink(j["handoff_from"]), handoffTo: handoffLink(j["handoff_to"]))
     }
 
     static func inboxSearch(_ j: JSON, machine: String) -> InboxSearchResult? {

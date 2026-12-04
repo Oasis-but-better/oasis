@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import type {
-  Attachment, InboxAgent, InboxFilter, InboxRunRow, InboxSession, InboxThreadView, InboxThreadsPage, Message, MessageKind, MessageSender,
+  Attachment, HandoffRef, InboxAgent, InboxFilter, InboxRunRow, InboxSession, InboxThreadView, InboxThreadsPage, Message, MessageKind, MessageSender,
   RunOutcome, SearchHit, Thread, ThreadStatus,
 } from "../contract/index.ts";
 import { INBOX_PAGE, SNAPSHOT_THREADS_MAX } from "../contract/index.ts";
@@ -19,9 +19,21 @@ export interface ThreadRow {
   status: ThreadStatus;
   done_at: string | null;
   forwarded_from: string | null;
+  handoff_from: string | null;
+  handoff_to: string | null;
   created_at: string;
   updated_at: string;
 }
+
+const parseRef = (json: string | null): HandoffRef | undefined => {
+  if (!json) return undefined;
+  try {
+    const r = JSON.parse(json) as Partial<HandoffRef>;
+    return typeof r.machine === "string" && typeof r.thread === "string" ? { machine: r.machine, thread: r.thread } : undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 export interface RunRow {
   id: string;
@@ -89,12 +101,15 @@ export class InboxStore {
     return this.db.prepare("SELECT * FROM threads WHERE id = ?").get(id) as unknown as ThreadRow | undefined;
   }
 
-  createThread(input: { workspace: string; agent: InboxAgent; title: string; forwardedFrom?: string; session?: string }): ThreadRow {
+  createThread(input: { workspace: string; agent: InboxAgent; title: string; forwardedFrom?: string; session?: string; handoffFrom?: HandoffRef }): ThreadRow {
     const now = this.now();
     const id = randomUUID();
     this.db
-      .prepare("INSERT INTO threads (id, workspace, agent, title, session, status, forwarded_from, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?)")
-      .run(id, input.workspace, input.agent, this.store.scrub(input.title), input.session ?? null, input.forwardedFrom ?? null, now, now);
+      .prepare("INSERT INTO threads (id, workspace, agent, title, session, status, forwarded_from, handoff_from, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)")
+      .run(
+        id, input.workspace, input.agent, this.store.scrub(input.title), input.session ?? null, input.forwardedFrom ?? null,
+        input.handoffFrom ? JSON.stringify({ machine: input.handoffFrom.machine, thread: input.handoffFrom.thread }) : null, now, now,
+      );
     return this.thread(id)!;
   }
 
@@ -108,6 +123,17 @@ export class InboxStore {
 
   setDone(thread: string, done: boolean): void {
     this.db.prepare("UPDATE threads SET done_at = ?, updated_at = ? WHERE id = ?").run(done ? this.now() : null, this.now(), thread);
+  }
+
+  setHandoffTo(thread: string, to: HandoffRef): void {
+    this.db.prepare("UPDATE threads SET handoff_to = ?, updated_at = ? WHERE id = ?").run(JSON.stringify({ machine: to.machine, thread: to.thread }), this.now(), thread);
+  }
+
+  /** A run of a thread in this workspace is `queued` or `running`. */
+  hasActiveRun(workspace: string): boolean {
+    return this.db
+      .prepare("SELECT 1 FROM runs r JOIN threads t ON t.id = r.thread WHERE t.workspace = ? AND r.state IN ('queued','running') LIMIT 1")
+      .get(workspace) !== undefined;
   }
 
   /** The thread as the app sees it. */
@@ -142,6 +168,8 @@ export class InboxStore {
       ...(agentMsg ? { worked_ms: agentMsg.worked_ms } : {}),
       ...(pr ? { pr_url: pr.pr_url } : {}),
       ...(t.forwarded_from ? { forwarded_from: t.forwarded_from } : {}),
+      ...(parseRef(t.handoff_from) ? { handoff_from: parseRef(t.handoff_from)! } : {}),
+      ...(parseRef(t.handoff_to) ? { handoff_to: parseRef(t.handoff_to)! } : {}),
       created_at: t.created_at,
       updated_at: t.updated_at,
     };

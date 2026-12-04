@@ -10,7 +10,7 @@ import { ACTIVE_PROVIDERS } from "../contract/index.ts";
 import { createBus, systemClock, type BusTopics, type Clock } from "../core/index.ts";
 import type { Bus } from "../core/index.ts";
 import type { Runner as GhRunner } from "../github/exec.ts";
-import { SETTINGS_ID, createRepoAndPrHandlers, execRunner, GitHub, RepoReader } from "../github/index.ts";
+import { SETTINGS_ID, createHandoffHandlers, createRepoAndPrHandlers, execRunner, GitHub, RepoReader } from "../github/index.ts";
 import { createServer, createTailnet, type MachineInfo, type OasisServer, type Tailnet } from "../server/index.ts";
 import { Store } from "../store/index.ts";
 import { binResolver, createAdapters, mcpLaunchCommand, Runner as AgentRunner, type RunnerOptions, type Spawner } from "../agents/index.ts";
@@ -314,6 +314,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       inbox, blobs, runner: agents,
       installed: (a) => opts.fakeAgents === true || workerClis.find((c) => c.provider === a)?.installed === true,
     }));
+
+    all.push(...createHandoffHandlers({ runActive: (w) => inbox.hasActiveRun(w), machine: () => opts.machine, clock }));
 
     const server = createServer({
       store,

@@ -46,8 +46,17 @@ enum InboxFixtures {
         if two {
             store.workspaces.append(Workspace(id: "pebble", name: "pebble", repo: "pebble/pebble-swift", folder: "/Users/hiten/Workspaces/pebble", machine: secondMachineID,
                                               repos: ["pebble/pebble-swift"]))
+            // The same repo as `oasis` on the first Mac: the two link ("On several Macs", the chip row, Hand over).
+            store.workspaces.append(Workspace(id: "oasis", name: "oasis", repo: "Oasis-but-better/oasis", folder: "/Users/hiten/Workspaces/oasis", machine: secondMachineID,
+                                              repos: ["Oasis-but-better/oasis"]))
             store.machineWorkerClis[secondMachineID] = store.machineWorkerClis[machineID]
             list += secondMacThreads
+            // `-fixtureOffline 1`: the second Mac does not answer, so its chip shows a grey dot and the hand over is off.
+            if UserDefaults.standard.bool(forKey: "fixtureOffline") { store.liveLinks[secondMachineID] = .unavailable }
+            store.workspaceStatuses[WorkspaceRef(machine: machineID, id: "oasis")] = WorkspaceStatus(
+                machine: machineID, workspace: "oasis", repos: [RepoGitStatus(repo: "Oasis-but-better/oasis", branch: "feat/handover", ahead: 2, behind: 0, changed: 3, untracked: 1)], readAt: .now)
+            store.workspaceStatuses[WorkspaceRef(machine: secondMachineID, id: "oasis")] = WorkspaceStatus(
+                machine: secondMachineID, workspace: "oasis", repos: [RepoGitStatus(repo: "Oasis-but-better/oasis", branch: "main", ahead: 0, behind: 4)], readAt: .now)
         }
         store.inbox.setThreads(list.map(\.0))
         for (t, msgs) in list { store.inbox.messages[t.ref] = msgs }
@@ -260,5 +269,59 @@ enum InboxFixtures {
     }
 
     @MainActor static weak var current: AppStore?
+}
+#endif
+
+#if DEBUG
+/// `-handoverFixture <mode>` with `-inboxFixtures 1 -fixtureMacs 2`: the handover runs on local data.
+/// Modes: (none) each step takes about a second; `slow` four seconds; `dirty` the target asks to save its work;
+/// `fail` the check out fails; `noteFail` the note never arrives.
+@MainActor
+final class FixtureHandoverBackend: HandoverBackend {
+    unowned let store: AppStore
+    private let mode = UserDefaults.standard.string(forKey: "handoverFixture") ?? ""
+    init(store: AppStore) { self.store = store }
+
+    func isLive(_ machine: String) -> Bool { store.link(of: machine) == .live }
+
+    func command(_ cmd: String, _ args: JSON, machine: String, timeout: Double) async throws -> JSON? {
+        try await Task.sleep(for: .seconds(mode == "slow" ? 4 : 0.9))
+        switch cmd {
+        case "handoff.save":
+            let id = args["workspace"]?.string ?? ""
+            let repos = (store.workspace(WorkspaceRef(machine: machine, id: id))?.allRepos ?? []).map { r in
+                JSON.obj(["repo": .string(r), "commit": .string("a41c9e2f1d0b"), "base": .string("c2e8f40b3a11"), "source_branch": .string("feat/handover"), "kind": .string("snapshot")])
+            }
+            return .obj(["handoff": .obj(["workspace": .string(id), "branch": .string("oasis/handoff/\(id)-20261204-101500Z"), "created_at": .string("2026-12-04T10:15:00Z"),
+                                           "repos": .array(repos), "skipped": .array([])])])
+        case "handoff.receive":
+            let repos = args["repos"]?.array ?? []
+            if mode == "dirty", args["save_local"] == nil {
+                return .obj(["received": .bool(false), "dirty": .array(repos.map { .obj(["repo": $0["repo"], "branch": .string("main"), "changed": .number(2), "untracked": .number(1)]) })])
+            }
+            if mode == "fail" { throw ConnectError.daemon("handoff_checkout_failed: Your local changes to the following files would be overwritten by checkout: ios/Sources/App.swift") }
+            return .obj(["received": .bool(true), "carrier_deleted": .bool(true),
+                         "repos": .array(repos.map { .obj(["repo": $0["repo"], "branch": $0["source_branch"] ?? .string("feat/handover"), "commit": $0["commit"]]) })])
+        case "inbox.send":
+            let ws = WorkspaceRef(machine: machine, id: args["workspace"]?.string ?? "")
+            let agent = Provider(wire: args["agent"]?.string) ?? .claude
+            let ref = InboxFixtures.send(workspace: ws, agent: agent, text: args["text"]?.string ?? "", in: store)
+            if let from = Mapper.handoffLink(args["handoff_from"]) { store.inbox.threads[ref]?.handoffFrom = from }
+            return .obj(["thread": .obj(["id": .string(ref.id)])])
+        default:
+            return .obj([:])
+        }
+    }
+
+    func awaitNote(_ thread: ThreadRef, timeout: Double) async throws -> String {
+        try await Task.sleep(for: .seconds(mode == "slow" ? 4 : 1.2))
+        if mode == "noteFail" { throw HandoverError.noteTimeout }
+        return "## Done\nThe handover branch code is in place.\n\n## Open\nThe link chips need a pass on small phones.\n\n## Next steps\nRun the two-Mac check."
+    }
+
+    func didHandOver(source: ThreadRef, to: ThreadRef) {
+        store.inbox.threads[source]?.done = true
+        store.inbox.threads[source]?.handoffTo = HandoffLink(machine: to.machine, thread: to.id)
+    }
 }
 #endif

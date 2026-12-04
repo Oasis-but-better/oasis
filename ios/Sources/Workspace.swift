@@ -1,8 +1,10 @@
 import SwiftUI
 
 /// A sheet the Workspace lane's header menu opens.
-enum WorkspaceSheet: Identifiable {
+enum WorkspaceSheet: Identifiable, Hashable {
     case delete, attach, archive
+    /// Hand this workspace over to its twin on another Mac (the target).
+    case handover(WorkspaceRef)
     var id: Self { self }
 }
 
@@ -19,6 +21,7 @@ struct WorkspaceReposTab: View {
             RepoView(ws: ws, picked: $selectedRepo)
                 .refreshable {
                     for r in ws.allRepos where r != "local" { store.loadRepoOverview(ws.ref, r, fresh: true) }
+                    if let group = store.linkGroup(of: ws.ref) { store.loadWorkspaceStatuses(group) }
                     store.loadFolder(ws.ref, "", hidden: false)
                 }
         } else {
@@ -66,6 +69,7 @@ extension View {
                 case .delete: DeleteWorkspaceSheet(ref: ws.ref, done: onGone)
                 case .attach: AttachGitHubSheet(workspaceRef: ws.ref, path: nil)
                 case .archive: EmptyView()
+                case .handover(let target): HandoverSheet(source: ws.ref, target: target)
                 }
             }
             .archiveDialog(ref: ws.ref, isPresented: Binding(get: { sheet.wrappedValue == .archive },
@@ -96,6 +100,14 @@ func workspaceMenuItems(_ ws: Workspace, store: AppStore, push: @escaping (Route
         })
     }
     items.append(MenuItem(title: "Workspace settings", icon: "settings") { push(.workspaceSettings(ws.ref)) })
+    // A linked workspace can move to its twin on each other Mac, when both Macs are live.
+    if let group = store.linkGroup(of: ws.ref) {
+        for other in group.members where other != ws.ref {
+            let away = store.notConnected(ws.machine, other.machine)
+            items.append(MenuItem(title: "Hand over to \(store.machineLabel(other.machine))", icon: "laptop",
+                                  detail: away.map { "\($0) is not connected" }, disabled: away != nil) { sheet(.handover(other)) })
+        }
+    }
     if !ws.hasGithubRepo {
         items.append(MenuItem(title: "Attach GitHub repo", icon: "github") {
             if store.reachable("Attach GitHub repo", on: ws.machine) { sheet(.attach) }
