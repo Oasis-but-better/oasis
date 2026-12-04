@@ -81,7 +81,7 @@ func workspaceMenuItems(_ ws: Workspace, store: AppStore, push: @escaping (Route
     // Files and the terminal live on the workspace page; Archive and Delete in Workspace settings.
     var items: [MenuItem] = []
     let clis = store.workerClis(for: ws.machine)
-    for p in Provider.allCases where clis[p]?.appName != nil {
+    for p in Provider.taggable where clis[p]?.appName != nil { // Only the agents Oasis runs: no Codex.
         items.append(MenuItem(title: "Open in \(p.shortName)", icon: p.icon) {
             guard store.reachable("Open \(p.shortName)", on: ws.machine) else { return }
             Task {
