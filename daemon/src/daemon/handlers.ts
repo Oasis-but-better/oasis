@@ -9,6 +9,7 @@ import type { RepoReader } from "../github/overview.ts";
 import { SETTINGS_ID } from "../github/handlers.ts";
 import type { ReadCommandName, ReadCommandReader } from "../server/index.ts";
 import type { Store } from "../store/index.ts";
+import type { GithubAuth } from "./githubAuth.ts";
 import type { createInboxReader } from "../inbox/handlers.ts";
 import type { FileReader } from "../workspace/files.ts";
 import type { WorkspaceManager } from "../workspace/manager.ts";
@@ -87,6 +88,40 @@ export function createMachineHandlers(runner: Runner): AnyHandler[] {
     apply: () => ({ ok: true }),
   };
   return [displayOff] as unknown as AnyHandler[];
+}
+
+/** The Mac's gh accounts: device-flow login (acks the one-time code and URL), cancel, switch, sign out. */
+export function createGithubAuthHandlers(auth: GithubAuth): AnyHandler[] {
+  const login: CommandHandler<"github.login", { code: string; url: string }> = {
+    cmd: "github.login",
+    prepare: () => auth.login(),
+    apply: (_tx, _a, p) => p,
+  };
+  const cancel: CommandHandler<"github.login_cancel", undefined> = {
+    cmd: "github.login_cancel",
+    async prepare() {
+      auth.cancel();
+      return undefined;
+    },
+    apply: () => ({ ok: true }),
+  };
+  const switchTo: CommandHandler<"github.switch", undefined> = {
+    cmd: "github.switch",
+    async prepare(args) {
+      await auth.switchTo(args.login);
+      return undefined;
+    },
+    apply: () => ({ ok: true }),
+  };
+  const logout: CommandHandler<"github.logout", undefined> = {
+    cmd: "github.logout",
+    async prepare(args) {
+      await auth.logout(args.login);
+      return undefined;
+    },
+    apply: () => ({ ok: true }),
+  };
+  return [login, cancel, switchTo, logout] as unknown as AnyHandler[];
 }
 
 function need<T>(x: T | undefined): T {

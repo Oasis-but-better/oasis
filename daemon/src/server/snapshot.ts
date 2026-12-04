@@ -1,7 +1,7 @@
 // Builds the `snapshot` frame from the store's state tables.
 
 import type {
-  KeepAwakeState, MachineStatus, PairedDevice, PlanLimit, ReadinessCheck, Repo, Settings, SnapshotFrame, TailnetDevice, TailnetOwner, TailnetPeerInfo, ToolStatus, Thread, WorkerCliStatus, Workspace,
+  GithubAccount, KeepAwakeState, MachineStatus, PairedDevice, PlanLimit, ReadinessCheck, Repo, Settings, SnapshotFrame, TailnetDevice, TailnetOwner, TailnetPeerInfo, ToolStatus, Thread, WorkerCliStatus, Workspace,
 } from "../contract/index.ts";
 import { WORKER_PROVIDERS, isActiveProvider } from "../contract/index.ts";
 import type { Store } from "../store/index.ts";
@@ -38,6 +38,7 @@ function cleanSettings(s: Settings): Settings {
 export interface SnapshotExtras {
   owner?: TailnetOwner;
   devices?: TailnetDevice[];
+  githubAccounts?: GithubAccount[];
 }
 
 /** Non-revoked tokens by device name. Agent run tokens and hashes are left out. */
@@ -86,6 +87,7 @@ export function buildSnapshot(
     ...(keepAwake?.() ? { keep_awake: keepAwake() } : {}),
     ...(machineStatus?.() ? { machine_status: machineStatus() } : {}),
     ...(githubLogin ? { github_login: githubLogin } : {}),
+    ...(extras.githubAccounts ? { github_accounts: extras.githubAccounts } : {}),
     peers,
     ...(extras.owner ? { owner: extras.owner } : {}),
     ...(extras.devices ? { devices: extras.devices } : {}),

@@ -5,7 +5,8 @@ import { createGithubLogin, LOGIN_TTL_MS } from "./githubLogin.ts";
 
 const fake = (r: RunResult) => {
   const calls: (readonly string[])[] = [];
-  const runner: Runner = { async run(_c, args) { calls.push(args); return r; } };
+  // Only `gh api user` calls are counted: the accounts read is tested in githubAuth.test.ts.
+  const runner: Runner = { async run(_c, args) { if (args[0] === "api") calls.push(args); return r; } };
   return { runner, calls };
 };
 
