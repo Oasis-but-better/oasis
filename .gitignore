@@ -14,8 +14,3 @@ DerivedData/
 
 # Agent worktrees
 .claude/worktrees/
-
-# Oasis Next (three-lane app, side by side with ios/)
-ios-next/build/
-ios-next/OasisNext.xcodeproj/xcuserdata/
-ios-next/OasisNext.xcodeproj/project.xcworkspace/xcuserdata/

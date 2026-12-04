@@ -1,6 +1,6 @@
 # Oasis iOS app
 
-The SwiftUI iPhone app for managing workspaces and developer readiness on paired Macs over Tailscale.
+The one Oasis iPhone app: Inbox, Workspace and Settings. Bundle `dev.oasis.app`, display name "Oasis", URL scheme `oasis`. It replaced the earlier `ios/` app and the side-by-side "Oasis Next" build (`dev.oasis.next`).
 
 ## Run
 
@@ -17,13 +17,19 @@ cd ios && xcodegen generate
 xcodebuild -project Oasis.xcodeproj -scheme Oasis -destination 'generic/platform=iOS Simulator' -derivedDataPath build build -quiet
 ```
 
+Tests: `xcodebuild test -project Oasis.xcodeproj -scheme Oasis -destination 'platform=iOS Simulator,name=<iPhone>' -quiet` runs `OasisTests`. `scripts/verify.sh --full` does the same.
+
+Against the dev daemon (`scripts/dev-daemon.sh run`, port 7879): `xcrun simctl launch <sim> dev.oasis.app -connectHost 127.0.0.1:7879 -connectToken "$(cat ~/.oasis-dev/dev-token)"`.
+
+DEBUG fixtures: launch with `-inboxFixtures 1` and the app runs on typed threads from the prototype, with no daemon (`Sources/InboxFixtures.swift`, PNGs in `DebugResources/Fixtures`, copied into Debug builds only). Start screens: `-start lane:inbox|workspace|settings` (Inbox is the default), `tab:git`, `inbox:<workspace>`, `thread:<id>`.
+
 Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 
 ## Design
 
 - **Fonts:** Plus Jakarta Sans, DM Mono, and Bitter (display serif for greetings and empty states).
 - **Palette:** Warm paper light mode (`#F9F5E8` canvas, `#1565C0` marine accent) and neutral-cool charcoal dark mode (`#161614` canvas, `#FFF09E` butter accent). Pastel red destructive actions (`#BC5246` / `#E89A8F`).
-- **Navigation:** Floating Liquid Glass header circles + slide-out sidebar (no tab bar). Supports Dynamic Type `.xSmall ... .accessibility2`.
+- **Navigation:** Floating Liquid Glass header circles and a native bottom tab bar for Inbox, Workspace and Settings, one navigation stack per tab; the selected tab fades in (no sidebar). Supports Dynamic Type `.xSmall ... .accessibility2`.
 - **Deep Link:** Registers the `oasis://` URL scheme (`oasis://connect?host=<MagicDNS>`) so scanning (in the app's Connect screen, or with the Camera) the QR code printed by `oasis setup` or `oasis pair` launches Oasis and pairs directly over Tailscale.
 
 ## Files
@@ -34,14 +40,26 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 | `Sources/Theme.swift` | Light and cool dark color tokens, fonts, Iconoir `Icon` |
 | `Sources/Components.swift` | Floating glass header, cards, rows, buttons, sheets, segmented controls |
 | `Sources/Model.swift` | Observable `AppStore`, per-machine state maps, workspace/repo models, deep link handler |
-| `Sources/App.swift` | App entry, slide-out sidebar, navigation stack, toast banner |
+| `Sources/App.swift` | App entry, `Nav` (lane, workspace, pushed routes), navigation stack, toast banner |
+| `Sources/Lanes.swift` | Inbox, Workspace and Settings tabs; header with workspace pill (offline dot); switcher sheet grouped by Mac with New workspace and Archived |
+| `Sources/WorkspaceLane.swift` | Workspace lane sub-tabs: Repos, Git, Files, Terminal, Agents |
+| `Sources/Agents.swift` | Taggable agents (avatar, role, per-workspace flags) and the Agents section |
+| `Sources/Inbox.swift` | Thread and message models, `InboxHub`, `inbox.*` commands, the Inbox list |
+| `Sources/InboxThread.swift` | Thread view, session details, forward picker |
+| `Sources/Composer.swift` | New-job bar with the `@` agent picker; reply bar |
+| `Sources/MarkdownView.swift` | Markdown blocks as views, image resolver, PR link chip |
+| `Sources/ImageViewer.swift` | Full-screen image viewer with zoom, paging and swipe-down close |
+| `Sources/InboxFixtures.swift` | DEBUG-only fixtures for `-inboxFixtures 1` |
+| `Sources/Live/Blobs.swift` | `blob.read` in chunks, disk cache by sha256 |
+| `Tests/` | `OasisTests`: Markdown parser, inbox projection, tab navigation |
 | `Sources/Onboarding.swift` | Multi-step Mac setup & Tailscale connect flow |
-| `Sources/Home.swift` | Greeting, Workspace Home indicator, setup card, active workspace list |
+| `Sources/Home.swift` | `MacSetupCard`: the selected Mac's open setup checks, at the top of Settings |
 | `Sources/Greeting.swift` | Dynamic time/weekday greeting copy |
-| `Sources/ProfileSettings.swift` | Profile, CLI quotas summary, connected Macs, appearance, GitHub merge settings, per-Mac settings |
+| `Sources/Haptics.swift` | Haptic taps and alerts, off when Settings turns Haptics off |
+| `Sources/ProfileSettings.swift` | Settings tab (Tailscale profile, Machines, quotas, inline GitHub, signed-in devices, appearance, haptics, About, sign-out) and the per-Mac page |
 | `Sources/MacReadiness.swift` | Power panel (battery, keep awake, display off), Mac status, Mac Setup readiness checks, Daemon address row |
 | `Sources/Link.swift` | Link state banner, quota meters per provider account across Macs (`PlanLimitsCard`, `UsageSheet`; `AppStore.usageGroups`), `needsMac` modifier |
-| `Sources/Machines.swift` | Connected Macs list card, `MachinePane` switcher, revoke/forget actions |
+| `Sources/Machines.swift` | Link state, Mac detail line, `macsNeedingAttention` (Settings badge), revoke/forget |
 | `Sources/NewWorkspace.swift` | Multi-select GitHub repo picker (`github.repos`), New Repo builder, live Mac `HostFolderPicker` (`fs.browse`), and live creation progress |
 | `Sources/Workspace.swift` | Workspace root view (`RepoView` + `AttachGitHubSheet` for linking local folders to GitHub) |
 | `Sources/WorkspaceManagement.swift` | Workspace settings (rename, folder path, check commands, `AddRepoSheet`, archive, safe `DeleteWorkspaceSheet` with `workspace.inspect`) |

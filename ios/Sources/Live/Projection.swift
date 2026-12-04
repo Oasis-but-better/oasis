@@ -46,7 +46,10 @@ enum Mapper {
             machine: machine,
             repos: repos.isEmpty ? [primary] : repos,
             archived: j["archived"]?.bool ?? false,
-            checks: checks
+            checks: checks,
+            agentFlags: agentFlags(j["agents"]),
+            preapprovedChecks: j["preapproved"]?["checks"]?.bool ?? true,
+            preapprovedPushPR: j["preapproved"]?["push_pr"]?.bool ?? true
         )
     }
 
@@ -86,6 +89,24 @@ enum Mapper {
                   let detail = c["detail"]?.string else { return nil }
             return ReadinessCheck(id: id, title: title, status: s, detail: detail, hint: c["hint"]?.string)
         }
+    }
+
+    static func owner(_ j: JSON) -> TailnetOwner? {
+        guard let login = j["login"]?.string, !login.isEmpty else { return nil }
+        let name = j["name"]?.string ?? ""
+        return TailnetOwner(login: login, name: name.isEmpty ? login : name, avatarURL: j["avatar_url"]?.string.flatMap(URL.init(string:)))
+    }
+
+    static func githubAccount(_ j: JSON) -> GithubAccount? {
+        guard let login = j["login"]?.string, !login.isEmpty else { return nil }
+        return GithubAccount(login: login, active: j["active"]?.bool ?? false)
+    }
+
+    static func device(_ j: JSON) -> TailnetDevice? {
+        guard let id = j["id"]?.string, let name = j["name"]?.string else { return nil }
+        return TailnetDevice(id: id, name: name, os: j["os"]?.string ?? "", online: j["online"]?.bool ?? false,
+                             lastSeen: j["last_seen"]?.string.flatMap(Wire.date), isSelf: j["self"]?.bool ?? false,
+                             oasis: j["oasis"]?.bool ?? false, connected: j["connected"]?.bool ?? false)
     }
 
     static func keepAwake(_ j: JSON) -> KeepAwakeState? {
@@ -187,5 +208,63 @@ enum Mapper {
             unpushed: (j["unpushed"]?.array ?? []).compactMap(unpushedWork),
             readAt: j["read_at"]?.string.flatMap(Wire.date)
         )
+    }
+}
+
+// Inbox entities (docs/protocol.md "Inbox") to models.
+
+extension Mapper {
+    static func attachment(_ j: JSON) -> InboxAttachment? {
+        guard let id = j["id"]?.string, let sha = j["sha256"]?.string else { return nil }
+        return InboxAttachment(id: id, sha256: sha, name: j["name"]?.string ?? "file", mime: j["mime"]?.string ?? "application/octet-stream",
+                               bytes: j["bytes"]?.int ?? 0, width: j["width"]?.int, height: j["height"]?.int)
+    }
+
+    static func message(_ j: JSON) -> InboxMessage? {
+        guard let id = j["id"]?.string, let thread = j["thread"]?.string else { return nil }
+        return InboxMessage(
+            id: id, thread: thread, seq: j["seq"]?.int ?? 0,
+            sender: InboxMessage.Sender(rawValue: j["sender"]?.string ?? "") ?? .agent,
+            kind: InboxMessage.Kind(rawValue: j["kind"]?.string ?? "") ?? .reply,
+            body: j["body"]?.string ?? "", prURL: j["pr_url"]?.string, workedMs: j["worked_ms"]?.int,
+            synthesized: j["synthesized"]?.bool ?? ((j["synthesized"]?.int ?? 0) != 0),
+            attachments: (j["attachments"]?.array ?? []).compactMap(attachment),
+            createdAt: j["created_at"]?.string.flatMap(Wire.date) ?? .now,
+            readAt: j["read_at"]?.string.flatMap(Wire.date))
+    }
+
+    static func thread(_ j: JSON) -> InboxThread? {
+        guard let id = j["id"]?.string, let ws = j["workspace"]?.string, let agent = Provider(wire: j["agent"]?.string) else { return nil }
+        let last = j["last"]
+        return InboxThread(
+            id: id, workspace: ws, agent: agent, title: j["title"]?.string ?? "",
+            status: ThreadStatus(rawValue: j["status"]?.string ?? "") ?? .replied,
+            done: j["done"]?.bool ?? false, unread: j["unread"]?.bool ?? false,
+            lastSender: InboxMessage.Sender(rawValue: last?["sender"]?.string ?? "") ?? .agent,
+            lastKind: InboxMessage.Kind(rawValue: last?["kind"]?.string ?? "") ?? .reply,
+            preview: last?["preview"]?.string ?? "",
+            lastAt: last?["at"]?.string.flatMap(Wire.date) ?? j["updated_at"]?.string.flatMap(Wire.date) ?? .now,
+            workedMs: j["worked_ms"]?.int, prURL: j["pr_url"]?.string, forwardedFrom: j["forwarded_from"]?.string,
+            createdAt: j["created_at"]?.string.flatMap(Wire.date) ?? .now,
+            updatedAt: j["updated_at"]?.string.flatMap(Wire.date) ?? .now)
+    }
+
+    static func session(_ j: JSON) -> InboxSession? {
+        guard let t = j["thread"], let tid = t["id"]?.string ?? t.string else { return nil }
+        let runs = (j["runs"]?.array ?? []).compactMap { r -> InboxSession.Run? in
+            guard let id = r["id"]?.string else { return nil }
+            return InboxSession.Run(id: id, state: r["state"]?.string ?? "", outcome: r["outcome"]?.string, exitCode: r["exit_code"]?.int,
+                                    denials: (r["denials"]?.array ?? []).compactMap(\.string),
+                                    startedAt: r["started_at"]?.string.flatMap(Wire.date), endedAt: r["ended_at"]?.string.flatMap(Wire.date))
+        }
+        return InboxSession(thread: tid, agent: Provider(wire: j["agent"]?.string) ?? .claude, vendorSession: j["vendor_session"]?.string,
+                            folder: j["folder"]?.string ?? "", resumeCommand: j["resume_command"]?.string, runs: runs)
+    }
+
+    /// Wire shape of `agents` on a workspace: `{ "claude-code": { "enabled": true }, ... }`.
+    static func agentFlags(_ j: JSON?) -> [String: Bool] {
+        (j?.object ?? [:]).reduce(into: [:]) { out, pair in
+            if let e = pair.value["enabled"]?.bool { out[pair.key] = e }
+        }
     }
 }

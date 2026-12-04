@@ -53,6 +53,8 @@ struct MachineState: Codable {
     var tools: [String: JSON] = [:]
     var settings: JSON = .null
     var readiness: JSON?
+    /// Inbox threads by id, as the snapshot and `thread` frames sent them. Optional: caches from before the inbox lack it.
+    var threads: [String: JSON]?
     var keepAwake: JSON?
     var machineStatus: JSON?
     var githubLogin: String?
@@ -60,6 +62,9 @@ struct MachineState: Codable {
     var machineStartedAt: Date?
     var machineTailnet: String?
     var machineVersion: String?
+    var owner: JSON?
+    var githubAccounts: JSON?
+    var devices: JSON?
     var syncedAt: Date?
 }
 
@@ -121,6 +126,26 @@ final class DiskCache: @unchecked Sendable {
         return out
     }
 
+    // MARK: Blobs
+
+    private var blobDir: URL {
+        let d = root.appendingPathComponent("blobs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+
+    private func blobURL(_ sha: String) -> URL {
+        blobDir.appendingPathComponent(String(sha.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_" }))
+    }
+
+    /// Attachment bytes by sha256. Content-addressed, so a stored copy is never stale.
+    func loadBlob(_ sha: String) -> Data? { try? Data(contentsOf: blobURL(sha)) }
+
+    func saveBlob(_ data: Data, sha: String) {
+        let url = blobURL(sha)
+        queue.async { try? data.write(to: url, options: .atomic) }
+    }
+
     // MARK: Outbox
 
     func loadOutbox() -> [OutCommand] {
@@ -166,6 +191,7 @@ final class DiskCache: @unchecked Sendable {
             func tier(_ u: URL) -> Int {
                 let n = u.lastPathComponent
                 if n.hasPrefix("opened-") { return 0 }
+                if u.deletingLastPathComponent().lastPathComponent == "blobs" { return 1 }
                 return 9
             }
             for f in files.filter({ tier($0.url) < 9 }).sorted(by: { (tier($0.url), $0.date) < (tier($1.url), $1.date) }) {

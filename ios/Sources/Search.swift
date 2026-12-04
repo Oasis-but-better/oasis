@@ -3,7 +3,6 @@ import SwiftUI
 struct SearchSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(Nav.self) private var nav
-    @Environment(\.push) private var push
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @FocusState private var focused: Bool
@@ -68,10 +67,9 @@ struct SearchSheet: View {
                                 if i > 0 { Hairline() }
                                 Button {
                                     dismiss()
+                                    if item.workspace.isMultiRepo { nav.initialRepos[item.workspace.id] = item.repo }
+                                    nav.wsTab = .repos
                                     nav.show(.workspace(item.workspace.id))
-                                    if item.workspace.isMultiRepo {
-                                        push(.repo(workspace: item.workspace.id, repo: item.repo))
-                                    }
                                 } label: {
                                     Row(icon: "github", title: item.repo, detail: item.workspace.name) { Chevron() }
                                 }

@@ -1,55 +1,26 @@
 import SwiftUI
 
-struct WorkspaceView: View {
-    @Environment(AppStore.self) private var store
-    @Environment(Nav.self) private var nav
-    @Environment(\.push) private var push
-    @Environment(\.openURL) private var openURL
-    let id: String
-    var initialRepo: String? = nil
+/// A sheet the Workspace lane's header menu opens.
+enum WorkspaceSheet: Identifiable {
+    case delete, attach, archive
+    var id: Self { self }
+}
 
-    @State private var selectedRepo: String?
-    @State private var confirmArchive = false
-    @State private var deleting = false
-    @State private var attachingGitHub = false
+/// The Repos tab: the workspace's GitHub repos, or the local-folder page when none is linked.
+struct WorkspaceReposTab: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.push) private var push
+    let ws: Workspace
+    @Binding var selectedRepo: String?
+    @Binding var sheet: WorkspaceSheet?
 
     var body: some View {
-        if let ws = store.workspace(id) {
-            workspaceContent(ws)
-                .background(T.canvas)
-                .onAppear {
-                    if selectedRepo == nil { selectedRepo = initialRepo ?? (ws.isMultiRepo ? nil : ws.allRepos.first) }
-                }
-                .refreshable {
-                    for r in ws.allRepos where r != "local" {
-                        store.loadRepoOverview(ws.id, r, fresh: true)
-                    }
-                    store.loadFolder(ws.id, "", hidden: false)
-                }
-                .floatingHeader {
-                    MenuButton()
-                } center: {
-                    HeaderTitle(title: ws.name, subtitle: store.machines.count > 1 ? store.machineName(for: ws.id) : nil)
-                } trailing: {
-                    HStack(spacing: 8) {
-                        CircleButton(icon: "folder", label: "Files") {
-                            push(.files(workspace: ws.id, path: ""))
-                        }
-                        CircleMenu(icon: "more-horiz", label: "Workspace actions", items: menuItems(ws))
-                    }
-                }
-                .sheet(isPresented: $deleting) { DeleteWorkspaceSheet(id: ws.id) { nav.show(.home) } }
-                .sheet(isPresented: $attachingGitHub) { AttachGitHubSheet(workspaceID: ws.id, path: nil) }
-                .archiveDialog(id: ws.id, isPresented: $confirmArchive) { nav.show(.home) }
-        } else {
-            EmptyState(icon: "folder", title: "Workspace not found", detail: "It may have been deleted or belongs to a disconnected Mac.")
-                .floatingHeader { MenuButton() } center: { EmptyView() } trailing: { HeaderSpacer() }
-        }
-    }
-
-    @ViewBuilder private func workspaceContent(_ ws: Workspace) -> some View {
         if ws.hasGithubRepo {
             RepoView(ws: ws, picked: $selectedRepo)
+                .refreshable {
+                    for r in ws.allRepos where r != "local" { store.loadRepoOverview(ws.id, r, fresh: true) }
+                    store.loadFolder(ws.id, "", hidden: false)
+                }
         } else {
             Page(spacing: 22) {
                 SectionLabel(text: "Local folder")
@@ -74,7 +45,7 @@ struct WorkspaceView: View {
                     Row(icon: "github", title: "No GitHub remote linked",
                         detail: "Create a new GitHub repository or attach an existing one and push this folder.") { EmptyView() }
                     Hairline()
-                    Button { attachingGitHub = true } label: {
+                    Button { sheet = .attach } label: {
                         Row(icon: "plus", title: "Attach GitHub repo", iconColor: T.accent, titleColor: T.accent) { Chevron() }
                     }
                     .buttonStyle(.plain)
@@ -84,55 +55,66 @@ struct WorkspaceView: View {
             }
         }
     }
+}
 
-    /// The agent apps installed on this workspace's Mac, in the order the app lists providers.
-    private func openableApps(_ ws: Workspace) -> [Provider] {
-        let clis = store.workerClis(for: ws.machine)
-        return Provider.allCases.filter { clis[$0]?.appName != nil }
-    }
-
-    private func openOnMacItems(_ ws: Workspace) -> [MenuItem] {
-        openableApps(ws).map { p in
-            MenuItem(title: "Open in \(p.shortName)", icon: p.icon) {
-                guard store.reachable("Open \(p.shortName)", on: ws.machine) else { return }
-                Task {
-                    do {
-                        let withFolder = try await store.openApp(ws.id, p)
-                        let mac = store.machineName(for: ws.id)
-                        store.flash(withFolder ? "Opened \(p.shortName) on \(mac)" : "Opened \(p.shortName) on \(mac). It cannot open a folder: pick \(ws.name) there")
-                    } catch {
-                        store.flash(error.localizedDescription, error: true)
-                    }
+extension View {
+    /// The sheets the Workspace lane's header menu opens, for one workspace.
+    func workspaceSheets(_ ws: Workspace, sheet: Binding<WorkspaceSheet?>, onGone: @escaping () -> Void) -> some View {
+        self
+            .sheet(item: sheet) { s in
+                switch s {
+                case .delete: DeleteWorkspaceSheet(id: ws.id, done: onGone)
+                case .attach: AttachGitHubSheet(workspaceID: ws.id, path: nil)
+                case .archive: EmptyView()
                 }
             }
-        }
+            .archiveDialog(id: ws.id, isPresented: Binding(get: { sheet.wrappedValue == .archive },
+                                                           set: { if !$0 && sheet.wrappedValue == .archive { sheet.wrappedValue = nil } }),
+                           done: onGone)
     }
+}
 
-    private func menuItems(_ ws: Workspace) -> [MenuItem] {
-        var items: [MenuItem] = [
-            MenuItem(title: "Browse files", icon: "folder") { push(.files(workspace: ws.id, path: "")) },
-            MenuItem(title: "Open terminal", icon: "terminal") { push(.terminal(workspace: ws.id)) },
-        ]
-        items += openOnMacItems(ws)
-        items.append(MenuItem(title: "Workspace settings", icon: "settings") { push(.workspaceSettings(ws.id)) })
-        if !ws.hasGithubRepo {
-            items.append(MenuItem(title: "Attach GitHub repo", icon: "github") {
-                if store.reachable("Attach GitHub repo", on: ws.machine) { attachingGitHub = true }
-            })
-        } else if let target = selectedRepo ?? (!ws.isMultiRepo ? ws.allRepos.first : nil),
-                  let url = store.repoOverview(ws.id, target)?.url ?? URL(string: "https://github.com/\(target)") {
-            items.append(MenuItem(title: ws.isMultiRepo ? "Open \(target.repoName) on GitHub" : "Open on GitHub", icon: "open-new-window") { openURL(url) })
-        } else if let url = URL(string: "https://github.com") {
-            items.append(MenuItem(title: "Open GitHub", icon: "open-new-window") { openURL(url) })
-        }
-        items.append(MenuItem(title: "Archive", icon: "archive") {
-            if store.reachable("Archive", on: ws.machine) { confirmArchive = true }
+/// The rows of the Workspace lane's "more" menu.
+@MainActor
+func workspaceMenuItems(_ ws: Workspace, store: AppStore, push: @escaping (Route) -> Void, openURL: OpenURLAction,
+                        repo: String?, sheet: @escaping (WorkspaceSheet) -> Void) -> [MenuItem] {
+    var items: [MenuItem] = [
+        MenuItem(title: "Browse files", icon: "folder") { push(.files(workspace: ws.id, path: "")) },
+        MenuItem(title: "Open terminal", icon: "terminal") { push(.terminal(workspace: ws.id)) },
+    ]
+    let clis = store.workerClis(for: ws.machine)
+    for p in Provider.allCases where clis[p]?.appName != nil {
+        items.append(MenuItem(title: "Open in \(p.shortName)", icon: p.icon) {
+            guard store.reachable("Open \(p.shortName)", on: ws.machine) else { return }
+            Task {
+                do {
+                    let withFolder = try await store.openApp(ws.id, p)
+                    let mac = store.machineName(for: ws.id)
+                    store.flash(withFolder ? "Opened \(p.shortName) on \(mac)" : "Opened \(p.shortName) on \(mac). It cannot open a folder: pick \(ws.name) there")
+                } catch {
+                    store.flash(error.localizedDescription, error: true)
+                }
+            }
         })
-        items.append(MenuItem(title: "Delete workspace", icon: "trash", destructive: true) {
-            if store.reachable("Delete", on: ws.machine) { deleting = true }
-        })
-        return items
     }
+    items.append(MenuItem(title: "Workspace settings", icon: "settings") { push(.workspaceSettings(ws.id)) })
+    if !ws.hasGithubRepo {
+        items.append(MenuItem(title: "Attach GitHub repo", icon: "github") {
+            if store.reachable("Attach GitHub repo", on: ws.machine) { sheet(.attach) }
+        })
+    } else if let target = repo ?? (!ws.isMultiRepo ? ws.allRepos.first : nil),
+              let url = store.repoOverview(ws.id, target)?.url ?? URL(string: "https://github.com/\(target)") {
+        items.append(MenuItem(title: ws.isMultiRepo ? "Open \(target.repoName) on GitHub" : "Open on GitHub", icon: "open-new-window") { openURL(url) })
+    } else if let url = URL(string: "https://github.com") {
+        items.append(MenuItem(title: "Open GitHub", icon: "open-new-window") { openURL(url) })
+    }
+    items.append(MenuItem(title: "Archive", icon: "archive") {
+        if store.reachable("Archive", on: ws.machine) { sheet(.archive) }
+    })
+    items.append(MenuItem(title: "Delete workspace", icon: "trash", destructive: true) {
+        if store.reachable("Delete", on: ws.machine) { sheet(.delete) }
+    })
+    return items
 }
 
 /// Attaches an existing or new GitHub repository to a local folder inside a workspace (`repo.attach_github`).
