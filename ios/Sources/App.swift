@@ -126,6 +126,15 @@ final class Nav {
         }
     }
 
+    /// Opens a thread in the Inbox lane of its workspace.
+    func openThread(_ id: String, workspace: String) {
+        withAnimation(.snappy(duration: 0.30, extraBounce: 0)) {
+            currentWorkspace = workspace
+            lane = .inbox
+            paths[.inbox] = [.thread(id)]
+        }
+    }
+
     func push(_ route: Route) {
         paths[lane, default: []].append(route)
     }

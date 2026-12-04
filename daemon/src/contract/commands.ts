@@ -71,6 +71,7 @@ export type Command =
   | { cmd: "inbox.threads"; args: { workspace: string; filter: InboxFilter; cursor?: string } }
   | { cmd: "inbox.thread"; args: { thread: string } }
   | { cmd: "inbox.session"; args: { thread: string } }
+  | { cmd: "inbox.search"; args: { workspace?: string; query: string; limit?: number } }
   | { cmd: "blob.read"; args: { sha256: string; offset?: number } }
   | { cmd: "agent.reply"; args: { markdown: string; attachments?: string[]; pr_url?: string } }
   | { cmd: "agent.ask"; args: { markdown: string; attachments?: string[] } }
@@ -93,7 +94,7 @@ export const COMMAND_NAMES = [
   "repo.overview", "repo.prs", "pr.view", "github.repos",
   "fs.browse", "fs.list", "fs.read",
   "repo.graph", "repo.commit",
-  "inbox.send", "inbox.reply", "inbox.done", "inbox.reopen", "inbox.forward", "inbox.read", "inbox.threads", "inbox.thread", "inbox.session", "blob.read",
+  "inbox.send", "inbox.reply", "inbox.done", "inbox.reopen", "inbox.forward", "inbox.read", "inbox.threads", "inbox.thread", "inbox.session", "inbox.search", "blob.read",
   "agent.reply", "agent.ask", "agent.search",
   "machine.display_off", "github.switch", "device.revoke", "refresh",
 ] as const satisfies readonly CommandName[];

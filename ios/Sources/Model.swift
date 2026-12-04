@@ -335,6 +335,8 @@ final class AppStore {
     var githubReposLoading: Set<String> = []
     var githubReposErrors: [String: String] = [:]
     var hostDirs: [String: HostDirInfo] = [:]
+    /// Latest `inbox_search` reply per machine id.
+    var inboxSearch: [String: InboxSearchResult] = [:]
     var hostDirErrors: [String: String] = [:]
     var workspaceInspects: [String: WorkspaceInspectInfo] = [:]
     var workspaceInspectErrors: [String: String] = [:]

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createBus } from "../core/bus.ts";
 import { fixedClock } from "../core/clock.ts";
 import type { BusTopics } from "../core/interfaces.ts";
+import { parseCommandFrame } from "../contract/guards.ts";
 import { Store } from "../store/index.ts";
 import { InboxStore } from "./store.ts";
 import { leadPreviewOf, previewOf, titleOf } from "./status.ts";
@@ -165,6 +166,36 @@ describe("search", () => {
     expect(hits[0]!.snippet).toContain("staging");
     expect(inbox.search("w1", "Deploy").length).toBeGreaterThan(0);
     expect(inbox.search("w1", "100%_")).toEqual([]);
+  });
+
+  it("searches every workspace when none is given, and carries the workspace", () => {
+    const a = mk("One");
+    inbox.addMessage({ thread: a.id, sender: "agent", kind: "reply", body: "Django migration done" });
+    const b = mk("Two", "w2");
+    inbox.addMessage({ thread: b.id, sender: "agent", kind: "reply", body: "django admin ready" });
+    const hits = inbox.search(undefined, "Django");
+    expect(hits.map((h) => h.workspace).sort()).toEqual(["w1", "w2"]);
+    expect(inbox.search("w2", "Django").map((h) => h.thread)).toEqual([b.id]);
+  });
+
+  it("escapes % and _ as literals", () => {
+    const a = mk("Rates");
+    inbox.addMessage({ thread: a.id, sender: "agent", kind: "reply", body: "growth was 100% in a_b" });
+    inbox.addMessage({ thread: a.id, sender: "agent", kind: "reply", body: "growth was 1000 in axb" });
+    expect(inbox.search(undefined, "100%")).toHaveLength(1);
+    expect(inbox.search(undefined, "a_b")).toHaveLength(1);
+    expect(inbox.search(undefined, "%")).toHaveLength(1);
+  });
+
+  it("guards inbox.search: empty and over-long queries are rejected", () => {
+    const frame = (args: unknown) => parseCommandFrame({ type: "command", id: "1", cmd: "inbox.search", args });
+    expect(frame({ query: "django" }).ok).toBe(true);
+    expect(frame({ query: "django", workspace: "w1", limit: 50 }).ok).toBe(true);
+    expect(frame({ query: "" }).ok).toBe(false);
+    expect(frame({ query: "   " }).ok).toBe(false);
+    expect(frame({ query: "x".repeat(501) }).ok).toBe(false);
+    expect(frame({ query: "x", limit: 51 }).ok).toBe(false);
+    expect(frame({ query: "x", limit: 0 }).ok).toBe(false);
   });
 });
 
