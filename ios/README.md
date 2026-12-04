@@ -21,7 +21,7 @@ Tests: `xcodebuild test -project Oasis.xcodeproj -scheme Oasis -destination 'pla
 
 Against the dev daemon (`scripts/dev-daemon.sh run`, port 7879): `xcrun simctl launch <sim> dev.oasis.app -connectHost 127.0.0.1:7879 -connectToken "$(cat ~/.oasis-dev/dev-token)"`.
 
-DEBUG fixtures: launch with `-inboxFixtures 1` and the app runs on typed threads from the prototype, with no daemon (`Sources/InboxFixtures.swift`, PNGs in `DebugResources/Fixtures`, copied into Debug builds only). Start screens: `-start lane:inbox|workspace|settings` (Inbox is the default), `tab:git`, `inbox:<workspace>`, `thread:<id>`.
+DEBUG fixtures: launch with `-inboxFixtures 1` and the app runs on typed threads from the prototype, with no daemon (`Sources/InboxFixtures.swift`, PNGs in `DebugResources/Fixtures`, copied into Debug builds only). Start screens: `-start lane:inbox|workspace|settings` (Inbox is the default), `tab:<anything>` (opens the Workspace tab), `repo:<workspace>|<owner/repo>`, `inbox:<workspace>`, `thread:<id>`.
 
 Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 
@@ -42,7 +42,7 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 | `Sources/Model.swift` | Observable `AppStore`, per-machine state maps, workspace/repo models, deep link handler |
 | `Sources/App.swift` | App entry, `Nav` (lane, workspace, pushed routes), navigation stack, toast banner |
 | `Sources/Lanes.swift` | Inbox, Workspace and Settings tabs; header with workspace pill (offline dot); switcher sheet grouped by Mac with New workspace and Archived |
-| `Sources/WorkspaceLane.swift` | Workspace lane sub-tabs: Repos, Git, Files, Terminal, Agents |
+| `Sources/WorkspaceLane.swift` | Workspace lane: repo chips (All, then each repo); All adds Browse files and Open terminal |
 | `Sources/Agents.swift` | Taggable agents (avatar, role, per-workspace flags) and the Agents section |
 | `Sources/Inbox.swift` | Thread and message models, `InboxHub`, `inbox.*` commands, the Inbox list |
 | `Sources/InboxThread.swift` | Thread view, session details, forward picker |

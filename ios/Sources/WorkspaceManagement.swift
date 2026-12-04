@@ -58,13 +58,15 @@ struct WorkspaceSettingsView: View {
                 }
             }
 
+            WorkspaceAgentsSection(ws: ws)
+
             VStack(spacing: 10) {
                 Button {
                     if store.reachable("Archive", on: store.machine(of: id)) { confirmArchive = true }
                 } label: {
                     Card {
                         Row(icon: "archive", title: "Archive workspace",
-                            detail: "Hides from Home; files stay on disk") { EmptyView() }
+                            detail: "Hides it from the workspace list. Files stay on the Mac", detailLines: nil) { EmptyView() }
                     }
                 }
                     .buttonStyle(.plain)
@@ -118,7 +120,8 @@ struct WorkspaceSettingsView: View {
     }
 
     private func repoRow(_ ws: Workspace, _ repo: String) -> some View {
-        let check = ws.checks[repo] ?? "Not set"
+        // The command itself can run to many lines; tapping the row shows and edits it.
+        let check = (ws.checks[repo]?.isEmpty == false) ? "Local test command set" : "No local test command"
         return HStack(spacing: 14) {
             Button {
                 checkDraft = ws.checks[repo] ?? ""
@@ -128,7 +131,7 @@ struct WorkspaceSettingsView: View {
                     Icon("github", size: 20).frame(width: 22)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(repo).font(.mono(14)).foregroundStyle(T.ink)
-                        Text("Tests: \(check)").font(.mono(12)).foregroundStyle(T.ink2).lineLimit(1)
+                        Text(check).font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2)
                     }
                     Spacer(minLength: 8)
                 }

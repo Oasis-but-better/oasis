@@ -78,10 +78,8 @@ extension View {
 @MainActor
 func workspaceMenuItems(_ ws: Workspace, store: AppStore, push: @escaping (Route) -> Void, openURL: OpenURLAction,
                         repo: String?, sheet: @escaping (WorkspaceSheet) -> Void) -> [MenuItem] {
-    var items: [MenuItem] = [
-        MenuItem(title: "Browse files", icon: "folder") { push(.files(workspace: ws.id, path: "")) },
-        MenuItem(title: "Open terminal", icon: "terminal") { push(.terminal(workspace: ws.id)) },
-    ]
+    // Files and the terminal live on the workspace page; Archive and Delete in Workspace settings.
+    var items: [MenuItem] = []
     let clis = store.workerClis(for: ws.machine)
     for p in Provider.allCases where clis[p]?.appName != nil {
         items.append(MenuItem(title: "Open in \(p.shortName)", icon: p.icon) {
@@ -108,12 +106,6 @@ func workspaceMenuItems(_ ws: Workspace, store: AppStore, push: @escaping (Route
     } else if let url = URL(string: "https://github.com") {
         items.append(MenuItem(title: "Open GitHub", icon: "open-new-window") { openURL(url) })
     }
-    items.append(MenuItem(title: "Archive", icon: "archive") {
-        if store.reachable("Archive", on: ws.machine) { sheet(.archive) }
-    })
-    items.append(MenuItem(title: "Delete workspace", icon: "trash", destructive: true) {
-        if store.reachable("Delete", on: ws.machine) { sheet(.delete) }
-    })
     return items
 }
 

@@ -68,7 +68,6 @@ struct SearchSheet: View {
                                 Button {
                                     dismiss()
                                     if item.workspace.isMultiRepo { nav.initialRepos[item.workspace.id] = item.repo }
-                                    nav.wsTab = .repos
                                     nav.show(.workspace(item.workspace.id))
                                 } label: {
                                     Row(icon: "github", title: item.repo, detail: item.workspace.name) { Chevron() }

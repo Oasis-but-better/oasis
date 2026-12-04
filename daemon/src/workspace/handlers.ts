@@ -107,6 +107,8 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager }): Co
     cmd: "workspace.delete",
     async prepare(args: CommandArgs<"workspace.delete">, ctx) {
       const ws = getWs((i) => ctx.store.get("workspaces", i), args.workspace);
+      // Only a managed folder is removed from disk, so only its local work can be lost.
+      if (ws.managed !== true) return { blocked: [] };
       const blocked = await manager.checkWork(ws.repos);
       return { blocked: args.force ? [] : blocked };
     },

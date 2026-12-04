@@ -108,8 +108,8 @@ describe("workspace & host browsing e2e", () => {
     const hostDir = client.states("host_dir")[0]!.value as { entries: { name: string; is_repo: boolean }[] };
     expect(hostDir.entries).toContainEqual(expect.objectContaining({ name: "pebble-repo", is_repo: true }));
 
-    expect(await client.cmd("workspace.delete", { workspace: "pebble" })).toMatchObject({ ok: true, result: { deleted: false } });
-    expect(await client.cmd("workspace.delete", { workspace: "pebble", force: true })).toMatchObject({ ok: true, result: { deleted: true } });
+    // An external folder is never removed from disk, so its local work does not block delete.
+    expect(await client.cmd("workspace.delete", { workspace: "pebble" })).toMatchObject({ ok: true, result: { deleted: true } });
     expect(existsSync(repo)).toBe(true);
   });
 

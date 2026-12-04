@@ -346,6 +346,7 @@ struct RepoView: View {
                         Button { withAnimation(.snappy) { picked = r } } label: { RepoSummaryRow(ws: ws, repo: r) }.buttonStyle(.plain)
                     }
                 }
+                WorkspaceFolderCard(ws: ws)
             }
         }
         .animation(.snappy, value: picked)
@@ -381,7 +382,7 @@ private struct RepoSummaryRow: View {
         let o = store.repoOverview(ws.id, repo)
         Row(icon: "github", title: repo.repoName,
             detail: o.map { ["\($0.counts?.open ?? $0.prs.count) open PRs", repoStatusLine($0.status)].joined(separator: "\n") }, detailLines: nil) {
-            if o == nil { ProgressView().controlSize(.small) }
+            if o == nil { ProgressView().controlSize(.small) } else { Chevron() }
         }
         .task { store.loadRepoOverview(ws.id, repo) }
     }
@@ -468,6 +469,15 @@ private struct RepoDetail: View {
             Button { push(.files(workspace: ws.id, path: ws.dir(of: repo))) } label: { Row(icon: "folder", title: "Browse files") { Chevron() } }.buttonStyle(.plain)
             Hairline()
             Button { push(.commitGraph(workspace: ws.id, repo: repo)) } label: { Row(icon: "git-merge", title: "Commit graph", detail: "Branches & commit history") { Chevron() } }.buttonStyle(.plain)
+            if !ws.isMultiRepo {
+                Hairline()
+                Button { push(.terminal(workspace: ws.id)) } label: {
+                    Row(icon: "terminal", title: "Open terminal", detail: "A shell on \(store.machineName(for: ws.id))", detailLines: nil) { Chevron() }
+                }
+                .buttonStyle(.plain)
+                .needsMac("Terminal")
+                .environment(\.machine, ws.machine)
+            }
         }
     }
 

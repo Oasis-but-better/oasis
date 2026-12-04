@@ -190,6 +190,8 @@ struct Workspace: Identifiable, Hashable {
     var repos: [String]
     var archived: Bool = false
     var checks: [String: String] = [:]
+    /// Each repo's absolute path on the Mac, from the daemon.
+    var repoPaths: [String: String] = [:]
     /// `agents` from the daemon, by wire name ("claude-code", "antigravity"). Missing: on when that CLI is installed.
     var agentFlags: [String: Bool] = [:]
     /// Brief instructions, not enforcement (spec section 4). Both default to on.
@@ -200,7 +202,14 @@ struct Workspace: Identifiable, Hashable {
     var isMultiRepo: Bool { allRepos.count > 1 }
     var hasGithubRepo: Bool { allRepos.contains { $0 != "local" && !$0.hasPrefix("local/") && $0.contains("/") } }
 
-    func dir(of r: String) -> String { (r == "local" || r.hasPrefix("local/")) ? "." : r.repoName }
+    /// The repo's folder relative to the workspace folder: "" (the root) when the workspace folder is the repo itself.
+    func dir(of r: String) -> String {
+        if let path = repoPaths[r] {
+            if path == folder { return "" }
+            if path.hasPrefix(folder + "/") { return String(path.dropFirst(folder.count + 1)) }
+        }
+        return (r == "local" || r.hasPrefix("local/")) ? "" : r.repoName
+    }
 }
 
 struct GitHubRepoInfo: Identifiable, Hashable {

@@ -67,14 +67,15 @@ extension AppStore {
 }
 
 /// The Agents section: who can be tagged in this inbox, and what they may do without asking.
-struct AgentsTab: View {
+/// Workspace settings: which agents can be tagged here and what they may do without asking.
+struct WorkspaceAgentsSection: View {
     @Environment(AppStore.self) private var store
     let ws: Workspace
 
     var body: some View {
-        Page(spacing: 22) {
+        VStack(alignment: .leading, spacing: 24) {
             VStack(alignment: .leading, spacing: 14) {
-                SectionLabel(text: "Agents you can tag in this inbox")
+                SectionLabel(text: "Agents you can tag")
                 Card {
                     ForEach(Array(Provider.taggable.enumerated()), id: \.element) { i, p in
                         if i > 0 { Hairline(inset: 66) }
