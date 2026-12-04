@@ -317,7 +317,7 @@ export function createHandoffHandlers(deps: HandoffHandlerDeps): CommandHandler<
     prepare: (args: CommandArgs<"handoff.receive">, ctx) =>
       scrubbed(ctx, () => serial(args.workspace, async () => {
         const ws = wsOf(ctx, args.workspace);
-        const result = await receiveHandoff(envOf(ctx), ws, {
+        const result = await receiveHandoff({ ...envOf(ctx), runActive: deps.runActive }, ws, {
           branch: args.branch, repos: args.repos, ...(args.save_local ? { save_local: true } : {}),
         });
         return result.received ? { result, status: await readWorkspaceStatus(ws, clock) } : { result };

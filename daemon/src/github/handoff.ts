@@ -3,7 +3,7 @@
 // puts it on the source's branch name, the uncommitted part left uncommitted. Argv arrays only, no shell.
 
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   HandoffDirtyRepo, HandoffReceiveResult, HandoffReceivedRepo, HandoffRepo, HandoffSaved, Repo, RepoLocalStatus, Workspace, WorkspaceStatus,
@@ -25,7 +25,7 @@ export class HandoffError extends Error {
   }
 }
 
-const oneLine = (s: string, max = 400): string => {
+const oneLine = (s: string, max = 1000): string => {
   const t = s.replace(/\s+/g, " ").trim();
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 };
@@ -245,6 +245,11 @@ export async function saveHandoff(deps: SaveDeps, ws: Workspace, only?: string[]
 
 // ---- Receive ----
 
+export interface ReceiveDeps extends SaveDeps {
+  /** Test hook: runs before a repo is changed in steps 5 and 6. */
+  beforeChange?(repo: string): void | Promise<void>;
+}
+
 export interface ReceiveArgs {
   branch: string;
   repos: HandoffRepo[];
@@ -266,7 +271,7 @@ const statusLines = async (path: string): Promise<string[]> =>
 
 const currentBranch = async (path: string): Promise<string | undefined> => (await gTry(path, ["symbolic-ref", "-q", "--short", "HEAD"]))?.trim() || undefined;
 
-export async function receiveHandoff(deps: HandoffEnv, ws: Workspace, args: ReceiveArgs): Promise<HandoffReceiveResult> {
+export async function receiveHandoff(deps: ReceiveDeps, ws: Workspace, args: ReceiveArgs): Promise<HandoffReceiveResult> {
   const fetched: string[] = [];
   try {
     return await receive(deps, ws, args, fetched);
@@ -276,7 +281,30 @@ export async function receiveHandoff(deps: HandoffEnv, ws: Workspace, args: Rece
   }
 }
 
-async function receive(deps: HandoffEnv, ws: Workspace, args: ReceiveArgs, fetched: string[]): Promise<HandoffReceiveResult> {
+/** Paths (NUL-separated output) as a list. */
+const zList = (raw: string): string[] => raw.split("\0").filter((l) => l.length > 0);
+
+const realOr = (p: string): string => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+};
+
+/** The worktree other than `path` that has `refs/heads/<branch>` checked out, if any. */
+async function otherWorktree(path: string, branch: string): Promise<string | undefined> {
+  const raw = (await gTry(path, ["worktree", "list", "--porcelain"])) ?? "";
+  const self = realOr(path);
+  for (const block of raw.split("\n\n")) {
+    const lines = block.split("\n");
+    const wt = lines.find((l) => l.startsWith("worktree "))?.slice(9);
+    if (wt && lines.includes(`branch refs/heads/${branch}`) && realOr(wt) !== self) return wt;
+  }
+  return undefined;
+}
+
+async function receive(deps: ReceiveDeps, ws: Workspace, args: ReceiveArgs, fetched: string[]): Promise<HandoffReceiveResult> {
   const now = deps.clock.now();
   const plans: Plan[] = [];
 
@@ -284,6 +312,10 @@ async function receive(deps: HandoffEnv, ws: Workspace, args: ReceiveArgs, fetch
   for (const want of args.repos) {
     const repo = ws.repos.find((r) => r.id === want.repo);
     if (!repo) throw new HandoffError("handoff_unknown_repo", want.repo);
+  }
+  if (deps.runActive(ws.id)) throw new HandoffError("handoff_run_active", `a run of ${ws.id} is queued or running`);
+  for (const want of args.repos) {
+    const repo = ws.repos.find((r) => r.id === want.repo)!;
     plans.push({ repo, want, dirty: await statusLines(repo.path), target: "", head: undefined, action: "create" });
   }
   const dirty: HandoffDirtyRepo[] = [];
@@ -326,10 +358,54 @@ async function receive(deps: HandoffEnv, ws: Workspace, args: ReceiveArgs, fetch
     } else {
       throw new HandoffError("handoff_branch_exists", `${p.repo.id}: ${p.target} is at another commit`);
     }
+    const elsewhere = await otherWorktree(path, p.target);
+    if (elsewhere) throw new HandoffError("handoff_checkout_failed", `${p.repo.id}: ${p.target} is checked out in ${elsewhere}`);
+    // Git overwrites an ignored file the carrier commit also has, with no way back. Refuse instead.
+    const ignored = new Set(zList(await g(path, ["ls-files", "-o", "-i", "--exclude-standard", "-z"])));
+    if (ignored.size > 0) {
+      const clash = zList(await g(path, ["ls-tree", "-r", "--name-only", "-z", p.want.commit])).filter((f) => ignored.has(f)).sort();
+      if (clash.length > 0) {
+        throw new HandoffError("handoff_checkout_failed", `${p.repo.id}: ignored here, in the handover: ${clash.slice(0, 10).join(", ")}${clash.length > 10 ? ` (+${clash.length - 10} more)` : ""}`);
+      }
+    }
   }
 
-  // 2. With `save_local`: a local branch (never pushed) and a stash hold the target's own work. No reset, no clean.
+  // Past here a failure rolls nothing back: the error lists the repos received and the saves made so far, and the
+  // carrier stays on origin.
   const saved = new Map<string, { branch: string; stash: string }>();
+  const out: HandoffReceivedRepo[] = [];
+  try {
+    await change(deps, ws, args, now, plans, saved, out);
+  } catch (e) {
+    const err = e instanceof HandoffError ? e : new HandoffError("handoff_checkout_failed", firstLine(errText(e)));
+    const done = [
+      ...(out.length > 0 ? [`received: ${out.map((r) => `${r.repo} on ${r.branch}`).join(", ")}`] : []),
+      ...(saved.size > 0 ? [`saved: ${[...saved].map(([id, s]) => `${id} as ${s.branch}${s.stash ? ` stash ${s.stash}` : ""}`).join(", ")}`] : []),
+    ];
+    if (done.length === 0) throw err;
+    throw new HandoffError(err.code, `${err.message.slice(err.code.length).replace(/^: /, "")} (${done.join("; ")}; carrier kept)`);
+  }
+
+  // 7. The work is here: take the carrier branch off origin. A failure is not an error.
+  let carrierDeleted = true;
+  for (const p of plans) {
+    const path = p.repo.path;
+    try {
+      await g(path, ["push", "origin", "--delete", args.branch], { timeoutMs: NET_TIMEOUT_MS });
+    } catch {
+      carrierDeleted = false;
+    }
+    await dropTracking(path, args.branch);
+  }
+  return { received: true, carrier_deleted: carrierDeleted, repos: out };
+}
+
+async function change(
+  deps: ReceiveDeps, ws: Workspace, args: ReceiveArgs, now: Date, plans: Plan[],
+  saved: Map<string, { branch: string; stash: string }>, out: HandoffReceivedRepo[],
+): Promise<void> {
+
+  // 2. With `save_local`: a local branch (never pushed) and a stash hold the target's own work. No reset, no clean.
   if (args.save_local) {
     for (const p of plans) {
       if (p.dirty.length === 0) continue;
@@ -347,6 +423,7 @@ async function receive(deps: HandoffEnv, ws: Workspace, args: ReceiveArgs, fetch
             throw new HandoffError("handoff_checkout_failed", `${p.repo.id}: ${name} exists`);
           }
         }
+        saved.set(p.repo.id, { branch: name, stash: "" });
         try {
           await g(path, ["stash", "push", "--include-untracked", "-m", `oasis: saved as ${name}`], { env: await identityEnv(path, deps.machine.id) });
         } catch (e) {
@@ -362,9 +439,9 @@ async function receive(deps: HandoffEnv, ws: Workspace, args: ReceiveArgs, fetch
   }
 
   // 5 and 6. Put the work on the source's branch name; the snapshot part comes back uncommitted.
-  const out: HandoffReceivedRepo[] = [];
   for (const p of plans) {
     const path = p.repo.path;
+    await deps.beforeChange?.(p.repo.id);
     const fail = (e: unknown) => new HandoffError("handoff_checkout_failed", `${p.repo.id}: ${firstLine(errText(e))}`);
     const cur = await currentBranch(path);
     if (p.action === "create") {
@@ -404,19 +481,6 @@ async function receive(deps: HandoffEnv, ws: Workspace, args: ReceiveArgs, fetch
     const s = saved.get(p.repo.id);
     out.push({ repo: p.repo.id, branch: p.target, commit: p.want.commit, ...(s ? { saved_branch: s.branch, ...(s.stash ? { stash: s.stash } : {}) } : {}) });
   }
-
-  // 7. The work is here: take the carrier branch off origin. A failure is not an error.
-  let carrierDeleted = true;
-  for (const p of plans) {
-    const path = p.repo.path;
-    try {
-      await g(path, ["push", "origin", "--delete", args.branch], { timeoutMs: NET_TIMEOUT_MS });
-    } catch {
-      carrierDeleted = false;
-    }
-    await dropTracking(path, args.branch);
-  }
-  return { received: true, carrier_deleted: carrierDeleted, repos: out };
 }
 
 // ---- Status ----

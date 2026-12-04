@@ -12,11 +12,15 @@ final class HandoverFlowTests: XCTestCase {
         var receives: [JSON] = []
         var noteResult: Result<String, Error> = .success("Done: all. Open: none. Next steps: test.")
         var handedOver: [(ThreadRef, ThreadRef)] = []
+        /// Seconds `awaitNote` sleeps first, like the app's polling (a cancel makes the sleep throw).
+        var noteDelay: Double = 0
+        var onCommand: ((String) -> Void)?
 
         var names: [String] { calls.map(\.cmd) }
         func isLive(_ machine: String) -> Bool { live.contains(machine) }
         func command(_ cmd: String, _ args: JSON, machine: String, timeout: Double) async throws -> JSON? {
             calls.append((cmd, args, machine))
+            onCommand?(cmd)
             if let msg = failing[cmd] { throw ConnectError.daemon("\(cmd): \(msg)") }
             switch cmd {
             case "handoff.save":
@@ -29,7 +33,10 @@ final class HandoverFlowTests: XCTestCase {
                 return .obj([:])
             }
         }
-        func awaitNote(_ thread: ThreadRef, timeout: Double) async throws -> String { try noteResult.get() }
+        func awaitNote(_ thread: ThreadRef, timeout: Double) async throws -> String {
+            if noteDelay > 0 { try await Task.sleep(for: .seconds(noteDelay)) }
+            return try noteResult.get()
+        }
         func didHandOver(source: ThreadRef, to: ThreadRef) { handedOver.append((source, to)) }
     }
 
@@ -193,6 +200,51 @@ final class HandoverFlowTests: XCTestCase {
         let out = await f.run()
         XCTAssertEqual(out, .failed(.note, "stopped"))
         XCTAssertEqual(fake.names, ["inbox.handoff_note"])
+    }
+
+    /// Waits (on the main actor) until `cond` holds.
+    private func until(_ cond: () -> Bool) async {
+        for _ in 0..<500 where !cond() { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(cond(), "timed out")
+    }
+
+    func testCancelDuringTheNoteWaitReturnsCancelledAndSavesNothing() async {
+        // The sheet's Close: cancel the task, then answer false.
+        let fake = Fake()
+        fake.noteDelay = 30
+        let f = flow(fake)
+        let task = Task { await f.run() }
+        await until { fake.names == ["inbox.handoff_note"] }
+        task.cancel()
+        f.answer(false)
+        let out = await task.value
+        XCTAssertEqual(out, .cancelled)
+        XCTAssertFalse(fake.names.contains("handoff.save"))
+        XCTAssertNil(f.prompt)
+    }
+
+    func testCancelWhileAPromptWaitsResumesIt() async {
+        let fake = Fake()
+        fake.noteResult = .failure(Boom())
+        let f = flow(fake)
+        let task = Task { await f.run() }
+        await until { f.prompt != nil }
+        task.cancel() // no answer: the cancel alone ends the wait
+        let out = await task.value
+        XCTAssertEqual(out, .cancelled)
+        XCTAssertEqual(fake.names, ["inbox.handoff_note"])
+    }
+
+    func testCancelAfterTheSaveSendsNoReceive() async {
+        let fake = Fake()
+        let f = flow(fake)
+        var task: Task<HandoverOutcome, Never>?
+        fake.onCommand = { if $0 == "handoff.save" { task?.cancel() } }
+        task = Task { await f.run() }
+        let out = await task!.value
+        XCTAssertEqual(out, .cancelled)
+        XCTAssertEqual(fake.names, ["inbox.handoff_note", "handoff.save"])
+        XCTAssertEqual(f.state(.checkout), .pending)
     }
 
     func testMarkingTheSourceFailingIsAWarningNotAFailure() async {

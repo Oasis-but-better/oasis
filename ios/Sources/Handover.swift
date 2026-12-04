@@ -200,10 +200,23 @@ final class HandoverFlow {
         answerContinuation = nil
     }
 
+    /// False at once when the run is cancelled; a cancel while it waits answers false.
     private func ask(_ p: HandoverPrompt) async -> Bool {
+        if Task.isCancelled { return false }
         if let autoAnswer { return autoAnswer(p) }
         prompt = p
-        return await withCheckedContinuation { answerContinuation = $0 }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { answerContinuation = $0 }
+        } onCancel: {
+            Task { @MainActor in self.answer(false) }
+        }
+    }
+
+    /// The run was cancelled (the sheet closed): the running step stops, no next step starts.
+    private func cancelled() -> HandoverOutcome {
+        for (s, v) in states where v == .running { states[s] = .failed("Cancelled") }
+        prompt = nil
+        return .cancelled
     }
 
     private func fail(_ step: HandoverStep, _ text: String) -> HandoverOutcome {
@@ -240,22 +253,29 @@ final class HandoverFlow {
             do {
                 _ = try await backend.command("inbox.handoff_note", .obj(["thread": .string(thread.id), "to": .string(r.targetLabel)]),
                                               machine: thread.machine, timeout: 30)
+                if Task.isCancelled { return cancelled() }
                 note = try await backend.awaitNote(thread, timeout: HandoverMath.noteTimeoutSeconds)
                 states[.note] = .done
             } catch {
+                if Task.isCancelled { return cancelled() }
                 let msg = text(error, "inbox.handoff_note")
-                if await ask(.noteFailed(msg)) { states[.note] = .skipped } else { return fail(.note, msg) }
+                let go = await ask(.noteFailed(msg))
+                if Task.isCancelled { return cancelled() }
+                if go { states[.note] = .skipped } else { return fail(.note, msg) }
             }
         }
 
         // 2. Save and push on the source.
+        if Task.isCancelled { return cancelled() }
         states[.save] = .running
         let saved: JSON?
         do {
             saved = try await backend.command("handoff.save", .obj(["workspace": .string(r.source.id)]), machine: r.source.machine, timeout: 600)
         } catch {
+            if Task.isCancelled { return cancelled() }
             return fail(.save, text(error, "handoff.save"))
         }
+        if Task.isCancelled { return cancelled() }
         guard let handoff = saved?["handoff"], let branch = handoff["branch"]?.string, let entries = handoff["repos"]?.array, !entries.isEmpty else {
             return fail(.save, "The Mac sent an unexpected reply")
         }
@@ -268,14 +288,17 @@ final class HandoverFlow {
         var saveLocal = false
         var received: [(repo: String, branch: String)] = []
         while true {
+            if Task.isCancelled { return cancelled() }
             let reply: JSON?
             do {
                 reply = try await backend.command("handoff.receive", .obj(["workspace": .string(r.target.id), "branch": .string(branch),
                                                                            "repos": .array(mapped.mapped), "save_local": saveLocal ? .bool(true) : nil]),
                                                   machine: r.target.machine, timeout: 600)
             } catch {
+                if Task.isCancelled { return cancelled() }
                 return fail(.checkout, text(error, "handoff.receive"))
             }
+            if Task.isCancelled { return cancelled() }
             if reply?["received"]?.bool == true {
                 carrierDeleted = reply?["carrier_deleted"]?.bool
                 received = (reply?["repos"]?.array ?? []).compactMap { e in
@@ -289,7 +312,9 @@ final class HandoverFlow {
                 guard let repo = d["repo"]?.string else { return nil }
                 return DirtyRepo(repo: repo, branch: d["branch"]?.string, changed: d["changed"]?.int ?? 0, untracked: d["untracked"]?.int ?? 0)
             }
-            if await ask(.dirty(mac: r.targetLabel, repos: dirty)) { saveLocal = true; continue }
+            let go = await ask(.dirty(mac: r.targetLabel, repos: dirty))
+            if Task.isCancelled { return cancelled() }
+            if go { saveLocal = true; continue }
             states[.checkout] = .failed("Cancelled. Nothing changed on \(r.targetLabel).")
             return .cancelled
         }
@@ -297,6 +322,7 @@ final class HandoverFlow {
         states[.checkout] = .done
 
         // 4. The new thread on the target, then mark the source thread handed over.
+        if Task.isCancelled { return cancelled() }
         states[.newThread] = .running
         let askBody = HandoverMath.askText(from: r.sourceLabel, repos: received, note: note)
         let sent: JSON?

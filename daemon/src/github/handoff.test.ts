@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { HandoffReceiveResult, HandoffSaved, Repo, Workspace } from "../contract/index.ts";
 import { fixedClock } from "../core/clock.ts";
-import { HandoffError, readWorkspaceStatus, receiveHandoff, saveHandoff, stamp, type HandoffEnv, type SaveDeps } from "./handoff.ts";
+import { HandoffError, readWorkspaceStatus, receiveHandoff, saveHandoff, stamp, type ReceiveDeps, type SaveDeps } from "./handoff.ts";
 import { commitFile, makeRemote, sh, tmp } from "./testkit.ts";
 
 let base: string;
@@ -21,11 +21,11 @@ afterEach(() => rmSync(base, { recursive: true, force: true }));
 
 const NOW = "2026-12-04T10:15:00.000Z";
 const CARRIER = "oasis/handoff/app-20261204-101500Z";
-const env = (id: string, name: string, over: Partial<SaveDeps> = {}): SaveDeps => ({
+const env = (id: string, name: string, over: Partial<ReceiveDeps> = {}): ReceiveDeps => ({
   dataDir: join(data, id), machine: { id, name }, clock: fixedClock(NOW), runActive: () => false, ...over,
 });
 const src = (over: Partial<SaveDeps> = {}) => env("studio", "Studio", over);
-const dst = (): HandoffEnv => env("mini", "Mini");
+const dst = (over: Partial<ReceiveDeps> = {}): ReceiveDeps => env("mini", "Mini", over);
 
 /** A workspace of one or more repos at `paths`, ids `acme/<name>`. */
 function workspace(paths: Record<string, string>): Workspace {
@@ -573,6 +573,69 @@ describe("handoff.receive", () => {
       expect(await code(receiveHandoff(dst(), one(t), toReceive(bad)))).toBe(`handoff_checkout_failed: acme/widgets: ${name} is not a branch name`);
     }
     expect(frozen(t)).toEqual(before);
+  });
+
+  it("handoff_run_active: a run on the target stops the receive before anything changes", async () => {
+    const { origin, t, saved: sv } = await saved();
+    const before = frozen(t);
+    const asked: string[] = [];
+    expect(await code(receiveHandoff(dst({ runActive: (w) => (asked.push(w), true) }), one(t), toReceive(sv)))).toMatch(/^handoff_run_active/);
+    expect(asked).toEqual(["app"]);
+    expect(frozen(t)).toEqual(before);
+    expect(lsRemote(origin)).toContain(`refs/heads/${CARRIER}`);
+  });
+
+  it("handoff_checkout_failed: a file the target ignores is in the handover; it is never overwritten", async () => {
+    const { origin, s, t } = await saved({ edit: false });
+    writeFileSync(join(s, ".env"), "SOURCE=1\n"); // not ignored on the source, so the snapshot has it
+    const sv = await saveHandoff(src(), one(s));
+    expect(sh(origin, "ls-tree", "-r", "--name-only", sv.repos[0]!.commit).split("\n")).toContain(".env");
+    writeFileSync(join(t, ".git/info/exclude"), ".env\n");
+    writeFileSync(join(t, ".env"), "TARGET=secret\n");
+    const before = frozen(t);
+    expect(await code(receiveHandoff(dst(), one(t), toReceive(sv)))).toBe("handoff_checkout_failed: acme/widgets: ignored here, in the handover: .env");
+    expect(readFileSync(join(t, ".env"), "utf8")).toBe("TARGET=secret\n");
+    expect(frozen(t)).toEqual(before);
+    expect(lsRemote(origin)).toContain(`refs/heads/${CARRIER}`);
+  });
+
+  it("handoff_checkout_failed: the target's branch is checked out in another worktree; nothing changes", async () => {
+    const { origin, t, saved: sv } = await saved();
+    const wt = join(base, "dst-wt");
+    sh(t, "worktree", "add", "-q", "-b", "feat/x", wt, "main");
+    const before = frozen(t);
+    const wtHead = sh(wt, "rev-parse", "HEAD");
+    expect(await code(receiveHandoff(dst(), one(t), toReceive(sv)))).toMatch(/^handoff_checkout_failed: acme\/widgets: feat\/x is checked out in .*dst-wt$/);
+    expect(frozen(t)).toEqual(before);
+    expect(sh(wt, "rev-parse", "HEAD")).toBe(wtHead);
+    expect(lsRemote(origin)).toContain(`refs/heads/${CARRIER}`);
+  });
+
+  it("a failure after a first repo was received names what was received and saved, and keeps the carrier", async () => {
+    const o1 = makeRemote(base, "widgets");
+    const o2 = makeRemote(base, "gadgets");
+    const s1 = clone(o1, "src1");
+    const s2 = clone(o2, "src2");
+    const t1 = clone(o1, "dst1");
+    const t2 = clone(o2, "dst2");
+    writeFileSync(join(s1, "w.txt"), "w\n");
+    writeFileSync(join(s2, "g.txt"), "g\n");
+    const sv = await saveHandoff(src(), workspace({ "acme/widgets": s1, "acme/gadgets": s2 }));
+    writeFileSync(join(t1, "mine1.txt"), "m\n");
+    writeFileSync(join(t2, "mine2.txt"), "m\n");
+    // The second repo breaks after every check passed and the first repo is on its branch.
+    const hook = (repo: string) => {
+      if (repo === "acme/gadgets") writeFileSync(join(t2, ".git", "index.lock"), "");
+    };
+    const msg = await code(receiveHandoff(dst({ beforeChange: hook }), workspace({ "acme/widgets": t1, "acme/gadgets": t2 }), toReceive(sv, { save_local: true })));
+    const saved1 = "oasis/saved/app-20261204-101500Z";
+    expect(msg).toMatch(/^handoff_checkout_failed: acme\/gadgets: /);
+    expect(msg).toContain("received: acme/widgets on main;");
+    expect(msg).toContain(`saved: acme/widgets as ${saved1} stash ${sh(t1, "rev-parse", "refs/stash")}, acme/gadgets as ${saved1} stash ${sh(t2, "rev-parse", "refs/stash")}`);
+    expect(msg).toMatch(/carrier kept\)$/);
+    expect(lsRemote(o1)).toContain(`refs/heads/${CARRIER}`);
+    expect(lsRemote(o2)).toContain(`refs/heads/${CARRIER}`);
+    expect(st(t1)).toBe("?? w.txt");
   });
 
   it("item 12a: a failed carrier delete is not an error", async () => {
