@@ -56,9 +56,8 @@ final class Nav {
         guard let arg = UserDefaults.standard.string(forKey: "start") else { return }
         switch arg {
         case "home": lane = .machine
-        case "settings": paths[.machine] = [.settingsHome]
-        case "profile": paths[.machine] = [.profile]
-        case "quotas": paths[.machine] = [.profile]; pendingQuotasLaunch = true
+        case "settings", "profile": lane = .settings
+        case "quotas": lane = .settings; pendingQuotasLaunch = true
         case let s where s.hasPrefix("lane:"):
             lane = Lane(rawValue: String(s.dropFirst(5))) ?? .machine
         case let s where s.hasPrefix("tab:"):
@@ -206,12 +205,13 @@ struct ScreenStack: View {
         @Bindable var nav = nav
         let ws = nav.currentWorkspace ?? store.activeWorkspaces.first?.id
         let machine = nav.lane == .machine ? store.selectedMachineID : store.machine(of: ws ?? "")
-        // The three lanes are a native tab bar. Each lane keeps its own navigation stack.
+        // The three lanes and Settings are a native tab bar. Each lane keeps its own navigation stack.
         TabView(selection: $nav.lane) {
             ForEach(Lane.allCases, id: \.self) { lane in
                 Tab(lane.title, image: lane.icon, value: lane) {
                     NavigationStack(path: nav.path(lane)) {
                         LanesView(lane: lane)
+                            .tabFadeIn(active: nav.lane == lane)
                             .navigationDestination(for: Route.self) { route in
                                 switch route {
                                 case .workspaceSettings(let id): WorkspaceSettingsView(id: id)
@@ -223,8 +223,6 @@ struct ScreenStack: View {
                                 case .commitGraph(let ws, let repo): CommitGraphView(workspace: ws, repo: repo)
                                 case .commit(let ws, let repo, let sha): CommitDetailView(workspace: ws, repo: repo, sha: sha)
                                 case .settings(let page): SettingsPageView(page: page)
-                                case .settingsHome: SettingsView()
-                                case .profile: ProfileView()
                                 case .thread(let id): InboxThreadView(id: id)
                                 }
                             }
@@ -237,4 +235,26 @@ struct ScreenStack: View {
         .environment(\.push) { nav.push($0) }
         .environment(\.machine, machine)
     }
+}
+
+/// A tab's content fades in when the tab is selected, so switching tabs is not a hard cut.
+private struct TabFadeIn: ViewModifier {
+    let active: Bool
+    @State private var shown = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(shown ? 1 : 0.2)
+            .scaleEffect(shown || reduceMotion ? 1 : 0.985)
+            .onChange(of: active) { _, now in
+                guard now else { return }
+                shown = false
+                withAnimation(.easeOut(duration: reduceMotion ? 0.12 : 0.25)) { shown = true }
+            }
+    }
+}
+
+extension View {
+    func tabFadeIn(active: Bool) -> some View { modifier(TabFadeIn(active: active)) }
 }

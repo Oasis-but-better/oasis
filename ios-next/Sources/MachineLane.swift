@@ -80,11 +80,6 @@ struct MachineLane: View {
                     Row(icon: "bell", title: "Push notifications", detail: "Off for now") {
                         Toggle("", isOn: .constant(false)).labelsHidden().disabled(true).tint(T.toggle)
                     }
-                    Hairline()
-                    Button { push(.profile) } label: {
-                        Row(icon: "user-circle", title: "Profile and quotas", detail: store.name.isEmpty ? "Name, agent usage, devices" : store.name) { Chevron() }
-                    }
-                    .buttonStyle(.plain)
                 }
             }
         }

@@ -1,6 +1,7 @@
 import SwiftUI
 
-struct ProfileView: View {
+/// The Settings tab: the owner's profile, quotas and devices, then app, Mac and GitHub settings.
+struct SettingsTab: View {
     @Environment(AppStore.self) private var store
     @Environment(Nav.self) private var nav
     @Environment(\.push) private var push
@@ -8,19 +9,25 @@ struct ProfileView: View {
     @State private var openQuotas = false
 
     var body: some View {
-        Page {
-            HStack(spacing: 16) {
-                Avatar(name: store.name.isEmpty ? "O" : store.name, size: 60)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(store.name.isEmpty ? "Your Mac" : store.name).font(.sans(22, .bold, relativeTo: .title2)).foregroundStyle(T.ink)
-                    if let handle = store.githubHandle {
-                        Text("@\(handle) on GitHub").font(.mono(13)).foregroundStyle(T.ink2)
+        @Bindable var store = store
+        Page(onRefresh: { await store.refreshLive() }) {
+            Button { editingProfile = true } label: {
+                Card(padding: 16) {
+                    HStack(spacing: 16) {
+                        Avatar(name: store.name.isEmpty ? "O" : store.name, size: 56)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(store.name.isEmpty ? "Add your name" : store.name).font(.sans(20, .bold, relativeTo: .title3)).foregroundStyle(T.ink)
+                            Text(store.githubHandle.map { "@\($0)" } ?? "GitHub not signed in")
+                                .font(.mono(13)).foregroundStyle(T.ink2).lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                        Spacer(minLength: 8)
+                        Chevron()
                     }
+                    .contentShape(Rectangle())
                 }
-                Spacer()
-                Button("Edit") { editingProfile = true }.buttonStyle(.oasis(.secondary, compact: true))
             }
-            .padding(.vertical, 6)
+            .buttonStyle(.plain)
+            .accessibilityHint("Edit profile")
 
             SectionLabel(text: "Agent quotas")
             PlanLimitsSummary(externalOpen: $openQuotas)
@@ -28,22 +35,41 @@ struct ProfileView: View {
             SectionLabel(text: "Devices")
             MachinesCard()
 
+            SectionLabel(text: "Appearance")
+            Segmented(options: Appearance.allCases.map { ($0, $0.rawValue) }, selection: $store.appearance)
             Card {
-                Button { push(.settingsHome) } label: {
-                    Row(icon: "settings", title: "Settings", detail: "Appearance, GitHub, Mac setup") { Chevron() }
+                Row(icon: "flash", title: "Haptics", detail: "Taps and alerts") {
+                    Toggle("", isOn: $store.haptics).labelsHidden().tint(T.toggle)
                 }
-                .buttonStyle(.plain)
             }
-        }
-        .floatingHeader { MenuButton() } center: { HeaderTitle(title: "Profile") } trailing: {
-            RefreshButton { await store.refreshLive() }
+
+            SectionLabel(text: "Mac and GitHub")
+            Card {
+                link(store.selectedMachine?.icon ?? "sf.laptopcomputer", "Mac",
+                     store.macOffline ? store.link.short.capitalized : (store.selectedMachine?.label ?? store.primaryMachineLabel), .mac)
+                Hairline()
+                link("github", "GitHub", store.mergeMethod.rawValue, .github)
+            }
+
+            SectionLabel(text: "Account")
+            Card {
+                link("help-circle", "About", store.appVersion, .about)
+                Hairline()
+                Button { store.signOut() } label: { Row(icon: "log-out", title: "Forget Macs and set up again") }
+                    .buttonStyle(.plain)
+            }
         }
         .sheet(isPresented: $editingProfile) { EditProfileSheet() }
         .onAppear {
-            if nav.consumeQuotasLaunch() {
-                openQuotas = true
-            }
+            if nav.consumeQuotasLaunch() { openQuotas = true }
         }
+    }
+
+    private func link(_ icon: String, _ title: String, _ value: String, _ page: SettingsPage) -> some View {
+        Button { push(.settings(page)) } label: {
+            Row(icon: icon, title: title) { ValueChevron(value: value) }
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -79,60 +105,7 @@ struct EditProfileSheet: View {
     }
 }
 
-// MARK: - Settings
-
-struct SettingsView: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.push) private var push
-    var pushed = false
-
-    var body: some View {
-        @Bindable var store = store
-        Page {
-            SectionLabel(text: "Appearance")
-            Segmented(options: Appearance.allCases.map { ($0, $0.rawValue) }, selection: $store.appearance)
-            Card {
-                Row(icon: "flash", title: "Haptics", detail: "Taps and alerts") {
-                    Toggle("", isOn: $store.haptics).labelsHidden().tint(T.toggle)
-                }
-            }
-
-            SectionLabel(text: "Machine")
-            Card {
-                link(store.selectedMachine?.icon ?? "sf.laptopcomputer", "Mac",
-                     store.macOffline ? store.link.short.capitalized : (store.selectedMachine?.label ?? store.primaryMachineLabel), .mac)
-            }
-
-            SectionLabel(text: "GitHub")
-            Card {
-                link("github", "GitHub", store.mergeMethod.rawValue, .github)
-            }
-
-            SectionLabel(text: "Account")
-            Card {
-                Button { store.signOut() } label: { Row(icon: "log-out", title: "Forget Macs and set up again") }
-                    .buttonStyle(.plain)
-            }
-            Card {
-                link("help-circle", "About", store.appVersion, .about)
-            }
-        }
-        .floatingHeader {
-            if pushed { BackButton() } else { MenuButton() }
-        } center: {
-            HeaderTitle(title: "Settings")
-        } trailing: {
-            RefreshButton { await store.refreshLive() }
-        }
-    }
-
-    private func link(_ icon: String, _ title: String, _ value: String, _ page: SettingsPage) -> some View {
-        Button { push(.settings(page)) } label: {
-            Row(icon: icon, title: title) { ValueChevron(value: value) }
-        }
-        .buttonStyle(.plain)
-    }
-}
+// MARK: - Settings pages
 
 struct SettingsPageView: View {
     @Environment(AppStore.self) private var store

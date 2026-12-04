@@ -1,9 +1,9 @@
 import SwiftUI
 
-// The three lanes: Machine, Workspace, Inbox, in a native bottom tab bar.
+// The three lanes (Machine, Workspace, Inbox) and Settings, in a native bottom tab bar.
 
 enum Lane: String, CaseIterable {
-    case machine, workspace, inbox
+    case machine, workspace, inbox, settings
     var title: String { rawValue.capitalized }
     /// Iconoir glyph for the tab bar.
     var icon: String {
@@ -11,6 +11,7 @@ enum Lane: String, CaseIterable {
         case .machine: "i-laptop"
         case .workspace: "i-folder"
         case .inbox: "i-mail"
+        case .settings: "i-settings"
         }
     }
 }
@@ -62,13 +63,19 @@ struct LanesView: View {
                 if let ws { WorkspaceLane(ws: ws, selectedRepo: $selectedRepo, sheet: $wsSheet) } else { noWorkspace }
             case .inbox:
                 if let ws { InboxView(ws: ws).id(ws.id) } else { noWorkspace }
+            case .settings:
+                SettingsTab()
             }
         }
         .background(T.canvas)
         .floatingHeader {
             HeaderSpacer()
         } center: {
-            if lane == .machine { machinePill } else { workspacePill }
+            switch lane {
+            case .machine: machinePill
+            case .settings: HeaderTitle(title: "Settings")
+            default: workspacePill
+            }
         } trailing: {
             trailing
         }
@@ -84,8 +91,8 @@ struct LanesView: View {
 
     @ViewBuilder private var trailing: some View {
         switch lane {
-        case .machine:
-            CircleButton(icon: "settings", label: "Settings") { push(.settingsHome) }
+        case .machine, .settings:
+            HeaderSpacer()
         case .workspace:
             HStack(spacing: 8) {
                 CircleButton(icon: "search", label: "Search") { showSearch = true }

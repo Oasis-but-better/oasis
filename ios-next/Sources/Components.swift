@@ -203,10 +203,6 @@ struct BackButton: View {
 }
 
 /// Every screen under the lanes is pushed, so the leading circle goes back.
-struct MenuButton: View {
-    var body: some View { BackButton() }
-}
-
 struct HeaderSpacer: View {
     var body: some View { Color.clear.frame(width: 44, height: 44) }
 }

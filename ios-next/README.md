@@ -27,7 +27,7 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 
 - **Fonts:** Plus Jakarta Sans, DM Mono, and Bitter (display serif for greetings and empty states).
 - **Palette:** Warm paper light mode (`#F9F5E8` canvas, `#1565C0` marine accent) and neutral-cool charcoal dark mode (`#161614` canvas, `#FFF09E` butter accent). Pastel red destructive actions (`#BC5246` / `#E89A8F`).
-- **Navigation:** Floating Liquid Glass header circles and a native bottom tab bar for the three lanes, one navigation stack per lane (no sidebar). Supports Dynamic Type `.xSmall ... .accessibility2`.
+- **Navigation:** Floating Liquid Glass header circles and a native bottom tab bar for the three lanes and Settings, one navigation stack per tab; the selected tab fades in (no sidebar). Supports Dynamic Type `.xSmall ... .accessibility2`.
 - **Deep Link:** Registers the `oasis://` URL scheme (`oasis://connect?host=<MagicDNS>`) so scanning (in the app's Connect screen, or with the Camera) the QR code printed by `oasis setup` or `oasis pair` launches Oasis and pairs directly over Tailscale.
 
 ## Files
@@ -54,7 +54,7 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 | `Sources/Onboarding.swift` | Multi-step Mac setup & Tailscale connect flow |
 | `Sources/Home.swift` | Greeting, Workspace Home indicator, setup card, active workspace list |
 | `Sources/Greeting.swift` | Dynamic time/weekday greeting copy |
-| `Sources/ProfileSettings.swift` | Profile, CLI quotas summary, connected Macs, appearance, GitHub merge settings, per-Mac settings |
+| `Sources/ProfileSettings.swift` | Settings tab (profile, CLI quotas summary, connected Macs, appearance, Mac and GitHub links), GitHub merge settings, per-Mac settings |
 | `Sources/MacReadiness.swift` | Power panel (battery, keep awake, display off), Mac status, Mac Setup readiness checks, Daemon address row |
 | `Sources/Link.swift` | Link state banner, quota meters per provider account across Macs (`PlanLimitsCard`, `UsageSheet`; `AppStore.usageGroups`), `needsMac` modifier |
 | `Sources/Machines.swift` | Connected Macs list card, `MachinePane` switcher, revoke/forget actions |

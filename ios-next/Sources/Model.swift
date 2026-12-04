@@ -17,8 +17,6 @@ enum Route: Hashable {
     case commitGraph(workspace: String, repo: String)
     case commit(workspace: String, repo: String, sha: String)
     case settings(SettingsPage)
-    case settingsHome
-    case profile
     case thread(String)
 }
 

@@ -193,9 +193,9 @@ Lane D and Lane I touch disjoint files. Lane I starts at once on fixtures, then 
 
 ### Lane I: iOS (`ios-next/` only)
 
-**Navigation:** a native bottom tab bar switches Machine, Workspace and Inbox; each lane keeps its own navigation stack. The Inbox composer rests on the tab bar and rides above the keyboard, which covers the tab bar. A pushed thread hides the tab bar. The header centre shows the current workspace; a tap opens a switcher sheet with unread counts. The slide-out sidebar goes; its items move to the Machine lane. Thread view is a pushed screen with back and a "more" glass circle.
+**Navigation:** a native bottom tab bar switches Machine, Workspace, Inbox and Settings; each tab keeps its own navigation stack, and the selected tab fades in. Settings holds the profile, agent quotas, devices, appearance, Mac and GitHub settings, About and sign-out. The Inbox composer rests on the tab bar and rides above the keyboard, which covers the tab bar. A pushed thread hides the tab bar. The header centre shows the current workspace; a tap opens a switcher sheet with unread counts. The slide-out sidebar goes; its items move to the Machine lane. Thread view is a pushed screen with back and a "more" glass circle.
 
-**Machine lane:** today's Home, MacReadiness, Machines, ProfileSettings content; agents installed and signed in (from `worker_clis`); GitHub; workspaces with unread counts; New workspace (today's NewWorkspace flow); push notifications row shown off.
+**Machine lane:** today's Home, MacReadiness and Machines content; agents installed and signed in (from `worker_clis`); GitHub; workspaces with unread counts; New workspace (today's NewWorkspace flow); push notifications row shown off.
 
 **Workspace lane:** today's Workspace, Repos, CommitGraph, Files and Terminal screens as sub-tabs, plus **Agents**: one toggle per agent ("Agents you can tag in this inbox") and the two pre-approved toggles. Both send `workspace.update`.
 
