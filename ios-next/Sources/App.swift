@@ -40,7 +40,9 @@ enum Screen: Equatable { case home, workspace(String) }
 @MainActor
 @Observable
 final class Nav {
-    var lane: Lane = .machine
+    var lane: Lane = .machine {
+        didSet { if oldValue != lane { Haptics.play(.selection) } }
+    }
     var wsTab: WorkspaceTab = .repos
     /// The workspace the Workspace and Inbox lanes show. Remembered between launches.
     var currentWorkspace: String? = UserDefaults.standard.string(forKey: "oasis.workspace") {

@@ -91,6 +91,24 @@ enum Mapper {
         }
     }
 
+    static func owner(_ j: JSON) -> TailnetOwner? {
+        guard let login = j["login"]?.string, !login.isEmpty else { return nil }
+        let name = j["name"]?.string ?? ""
+        return TailnetOwner(login: login, name: name.isEmpty ? login : name, avatarURL: j["avatar_url"]?.string.flatMap(URL.init(string:)))
+    }
+
+    static func device(_ j: JSON) -> TailnetDevice? {
+        guard let id = j["id"]?.string, let name = j["name"]?.string else { return nil }
+        return TailnetDevice(id: id, name: name, os: j["os"]?.string ?? "", online: j["online"]?.bool ?? false,
+                             lastSeen: j["last_seen"]?.string.flatMap(Wire.date), isSelf: j["self"]?.bool ?? false,
+                             oasis: j["oasis"]?.bool ?? false, connected: j["connected"]?.bool ?? false)
+    }
+
+    static func paired(_ j: JSON, machine: String) -> PairedDevice? {
+        guard let device = j["device"]?.string else { return nil }
+        return PairedDevice(device: device, createdAt: j["created_at"]?.string.flatMap(Wire.date), machine: machine)
+    }
+
     static func keepAwake(_ j: JSON) -> KeepAwakeState? {
         guard let held = j["held"]?.bool else { return nil }
         return KeepAwakeState(held: held, reason: j["reason"]?.string ?? "", onBattery: j["on_battery"]?.bool ?? false, until: j["until"]?.string.flatMap(Wire.date))

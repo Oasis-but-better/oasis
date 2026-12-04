@@ -48,48 +48,6 @@ extension EnvironmentValues {
 
 // MARK: - Machines list card
 
-struct MachinesCard: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.push) private var push
-    @State private var pairing = false
-    @State private var revoking: String?
-
-    var body: some View {
-        Card {
-            ForEach(store.machines) { m in
-                Button {
-                    store.selectedMachineRaw = m.id
-                    push(.settings(.mac))
-                } label: {
-                    Row(icon: m.icon, title: m.label, detail: store.detail(of: m)) {
-                        Chevron()
-                    }
-                }
-                .buttonStyle(.plain)
-                .contextMenu {
-                    Button(role: .destructive) { revoking = m.id } label: {
-                        Label("Forget this Mac", systemImage: "trash")
-                    }
-                }
-                Hairline()
-            }
-            Row(icon: "sf.iphone", title: "This iPhone", detail: UIDevice.current.name) { EmptyView() }
-            Hairline()
-            Button { pairing = true } label: {
-                Row(icon: "plus", title: "Connect another Mac", detail: "Tailscale name or QR code",
-                    iconColor: T.accent, titleColor: T.accent) { EmptyView() }
-            }
-            .buttonStyle(.plain)
-        }
-        .sheet(isPresented: $pairing) { LivePairSheet() }
-        .confirmSheet("Forget \(revoking ?? "")?", isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
-                      message: "This iPhone drops its cached workspaces for that Mac. Local folders stay untouched on the Mac.",
-                      confirm: "Forget") {
-            if let id = revoking { store.revoke(id) }
-        }
-    }
-}
-
 // MARK: - Machine pane
 
 struct MachinePane: View {

@@ -71,7 +71,7 @@ struct CircleButton: View {
     var action: () -> Void
 
     var body: some View {
-        Button(action: action) { CircleFace(icon: icon) }
+        Button { Haptics.play(.tap); action() } label: { CircleFace(icon: icon) }
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
             .accessibilityLabel(label)
@@ -185,7 +185,7 @@ private struct ConfirmSheet: View {
             Text(message).font(.sans(15)).foregroundStyle(T.ink2).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
             VStack(spacing: 10) {
-                Button(confirm) { dismiss(); action() }.buttonStyle(.oasis(.destructive))
+                Button(confirm) { Haptics.play(.warning); dismiss(); action() }.buttonStyle(.oasis(.destructive))
                 Button("Cancel") { dismiss() }.buttonStyle(.oasis(.quiet))
             }
             .environment(\.fullWidthButtons, true)
@@ -517,6 +517,7 @@ struct OasisButton: ButtonStyle {
             .background(bg, in: Capsule())
             .opacity(configuration.isPressed ? 0.75 : 1)
             .contentShape(Capsule())
+            .onChange(of: configuration.isPressed) { _, down in if down { Haptics.play(.tap) } }
     }
 
     // A disabled filled button drops its fill, so it never reads as ready to tap.
@@ -558,7 +559,10 @@ struct Segmented<V: Hashable>: View {
         HStack(spacing: 2) {
             ForEach(options, id: \.0) { option in
                 let on = option.0 == selection
-                Button { withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { selection = option.0 } } label: {
+                Button {
+                    if selection != option.0 { Haptics.play(.selection) }
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { selection = option.0 }
+                } label: {
                     Text(option.1)
                         .font(.sans(14, on ? .semibold : .medium, relativeTo: .subheadline))
                         .foregroundStyle(on ? T.ink : T.ink2)

@@ -54,7 +54,8 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 | `Sources/Onboarding.swift` | Multi-step Mac setup & Tailscale connect flow |
 | `Sources/Home.swift` | Greeting, Workspace Home indicator, setup card, active workspace list |
 | `Sources/Greeting.swift` | Dynamic time/weekday greeting copy |
-| `Sources/ProfileSettings.swift` | Settings tab (profile, CLI quotas summary, connected Macs, appearance, Mac and GitHub links), GitHub merge settings, per-Mac settings |
+| `Sources/Haptics.swift` | Haptic taps and alerts, off when Settings turns Haptics off |
+| `Sources/ProfileSettings.swift` | Settings tab (Tailscale profile, Machines, quotas, inline GitHub, signed-in devices, appearance, haptics, About, sign-out) and the per-Mac page |
 | `Sources/MacReadiness.swift` | Power panel (battery, keep awake, display off), Mac status, Mac Setup readiness checks, Daemon address row |
 | `Sources/Link.swift` | Link state banner, quota meters per provider account across Macs (`PlanLimitsCard`, `UsageSheet`; `AppStore.usageGroups`), `needsMac` modifier |
 | `Sources/Machines.swift` | Connected Macs list card, `MachinePane` switcher, revoke/forget actions |

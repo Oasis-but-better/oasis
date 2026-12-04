@@ -20,7 +20,7 @@ enum Route: Hashable {
     case thread(String)
 }
 
-enum SettingsPage: Hashable { case github, mac, about }
+enum SettingsPage: Hashable { case mac, about }
 
 enum Provider: String, CaseIterable, Identifiable {
     case claude, antigravity, codex
@@ -54,6 +54,42 @@ enum Provider: String, CaseIterable, Identifiable {
         }
     }
     var limitVendor: String { shortName }
+}
+
+/// The tailnet owner, from Tailscale on the Mac.
+struct TailnetOwner: Equatable {
+    var login: String
+    var name: String
+    var avatarURL: URL?
+    var firstName: String { name.split(separator: " ").first.map(String.init) ?? name }
+}
+
+/// A device on the owner's tailnet, as a Mac running Oasis sees it.
+struct TailnetDevice: Identifiable, Equatable {
+    let id: String
+    var name: String
+    var os: String
+    var online: Bool
+    var lastSeen: Date?
+    var isSelf: Bool
+    var oasis: Bool
+    var connected: Bool
+    var isPhone: Bool { ["ios", "ipados", "android"].contains(os.lowercased()) }
+    var icon: String {
+        switch os.lowercased() {
+        case "ios", "ipados", "android": "sf.iphone"
+        case "macos": "sf.laptopcomputer"
+        default: "network"
+        }
+    }
+}
+
+/// A device that paired with a code instead of Tailscale.
+struct PairedDevice: Identifiable, Equatable {
+    var id: String { machine + "|" + device }
+    let device: String
+    let createdAt: Date?
+    let machine: String
 }
 
 struct Machine: Identifiable, Equatable, Hashable {
@@ -269,6 +305,9 @@ final class AppStore {
     var machineKeepAwakeState: [String: KeepAwakeState] = [:]
     var machineStartedAt: [String: Date] = [:]
     var machineTailnet: [String: String] = [:]
+    var tailnetOwner: TailnetOwner?
+    var tailnetDevices: [TailnetDevice] = []
+    var pairedDevices: [PairedDevice] = []
     var machineVersion: [String: String] = [:]
 
     /// Live browse/discovery caches from the daemon.
@@ -287,8 +326,9 @@ final class AppStore {
     var userName = "" {
         didSet { if !applyingRemote, oldValue != userName { sendSetting(["user_name": .string(userName)]) } }
     }
+    /// The owner's name: the one set on the Mac, else the first name from Tailscale.
     var name: String {
-        get { userName }
+        get { userName.isEmpty ? (tailnetOwner?.firstName ?? "") : userName }
         set { userName = newValue.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
@@ -298,7 +338,9 @@ final class AppStore {
     }() {
         didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "oasis.appearance") }
     }
-    var haptics = true
+    var haptics = UserDefaults.standard.object(forKey: Haptics.key) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(haptics, forKey: Haptics.key) }
+    }
 
     var mergeMethod: MergeMethod = .squash {
         didSet { if !applyingRemote, oldValue != mergeMethod { sendSetting(["merge_method": .string(mergeMethod.wire)]) } }
@@ -473,6 +515,7 @@ final class AppStore {
     }
 
     func flash(_ text: String, error: Bool = false) {
+        Haptics.play(error ? .error : .success)
         withAnimation(.snappy) { toast = text; toastIsError = error }
         toastTask?.cancel()
         toastTask = Task { [weak self] in

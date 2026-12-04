@@ -1,107 +1,160 @@
 import SwiftUI
 
-/// The Settings tab: the owner's profile, quotas and devices, then app, Mac and GitHub settings.
+/// The Settings tab, in order of use: who you are, your Macs, agent quotas, GitHub,
+/// signed-in devices, the app, then About and sign-out.
 struct SettingsTab: View {
     @Environment(AppStore.self) private var store
     @Environment(Nav.self) private var nav
     @Environment(\.push) private var push
-    @State private var editingProfile = false
     @State private var openQuotas = false
+    @State private var pairing = false
+    @State private var confirmSignOut = false
 
     var body: some View {
         @Bindable var store = store
         Page(onRefresh: { await store.refreshLive() }) {
-            Button { editingProfile = true } label: {
-                Card(padding: 16) {
-                    HStack(spacing: 16) {
-                        Avatar(name: store.name.isEmpty ? "O" : store.name, size: 56)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(store.name.isEmpty ? "Add your name" : store.name).font(.sans(20, .bold, relativeTo: .title3)).foregroundStyle(T.ink)
-                            Text(store.githubHandle.map { "@\($0)" } ?? "GitHub not signed in")
-                                .font(.mono(13)).foregroundStyle(T.ink2).lineLimit(1).minimumScaleFactor(0.8)
+            ProfileHeader()
+
+            SectionLabel(text: "Machines")
+            Card {
+                ForEach(store.machines) { m in
+                    Button {
+                        store.selectedMachineRaw = m.id
+                        push(.settings(.mac))
+                    } label: {
+                        Row(icon: m.icon, title: m.label, detail: store.detail(of: m)) {
+                            HStack(spacing: 10) { StatusDot(color: store.link(of: m.id).color); Chevron() }
                         }
-                        Spacer(minLength: 8)
-                        Chevron()
                     }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    Hairline()
                 }
+                Button { pairing = true } label: {
+                    Row(icon: "plus", title: "Connect a Mac", detail: "Tailscale name or QR code",
+                        iconColor: T.accent, titleColor: T.accent) { EmptyView() }
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
-            .accessibilityHint("Edit profile")
 
             SectionLabel(text: "Agent quotas")
             PlanLimitsSummary(externalOpen: $openQuotas)
 
-            SectionLabel(text: "Devices")
-            MachinesCard()
-
-            SectionLabel(text: "Appearance")
-            Segmented(options: Appearance.allCases.map { ($0, $0.rawValue) }, selection: $store.appearance)
+            SectionLabel(text: "GitHub")
             Card {
-                Row(icon: "flash", title: "Haptics", detail: "Taps and alerts") {
-                    Toggle("", isOn: $store.haptics).labelsHidden().tint(T.toggle)
+                Row(icon: "github",
+                    title: store.githubHandle.map { "@\($0)" } ?? "Not signed in",
+                    detail: store.githubConnected
+                        ? "Signed in with gh"
+                        : "Run gh auth login on your Mac") {
+                    StatusDot(color: store.githubConnected ? T.success : T.warning)
+                }
+                Hairline()
+                Row(icon: "git-merge", title: "Merge with") { EmptyView() }
+                Segmented(options: MergeMethod.allCases.map { ($0, $0 == .merge ? "Merge" : $0.rawValue) }, selection: $store.mergeMethod)
+                    .padding(.horizontal, 16).padding(.bottom, 14).padding(.top, -4)
+                Hairline()
+                Row(icon: "git-branch", title: "Delete branch on merge") {
+                    Toggle("", isOn: $store.deleteBranch).labelsHidden().tint(T.toggle)
                 }
             }
 
-            SectionLabel(text: "Mac and GitHub")
+            SectionLabel(text: "Signed-in devices")
+            SignedInDevices()
+
+            SectionLabel(text: "App")
             Card {
-                link(store.selectedMachine?.icon ?? "sf.laptopcomputer", "Mac",
-                     store.macOffline ? store.link.short.capitalized : (store.selectedMachine?.label ?? store.primaryMachineLabel), .mac)
+                Row(icon: "half-moon", title: "Appearance") { EmptyView() }
+                Segmented(options: Appearance.allCases.map { ($0, $0.rawValue) }, selection: $store.appearance)
+                    .padding(.horizontal, 16).padding(.bottom, 14).padding(.top, -4)
                 Hairline()
-                link("github", "GitHub", store.mergeMethod.rawValue, .github)
+                Row(icon: "flash", title: "Haptics", detail: "Taps, tab changes and alerts") {
+                    Toggle("", isOn: $store.haptics).labelsHidden().tint(T.toggle)
+                }
+                Hairline()
+                Button { push(.settings(.about)) } label: {
+                    Row(icon: "help-circle", title: "About") { ValueChevron(value: store.appVersion) }
+                }
+                .buttonStyle(.plain)
             }
 
-            SectionLabel(text: "Account")
-            Card {
-                link("help-circle", "About", store.appVersion, .about)
-                Hairline()
-                Button { store.signOut() } label: { Row(icon: "log-out", title: "Forget Macs and set up again") }
-                    .buttonStyle(.plain)
-            }
+            DangerRow(icon: "log-out", title: "Sign out") { confirmSignOut = true }
+                .padding(.top, 8)
         }
-        .sheet(isPresented: $editingProfile) { EditProfileSheet() }
+        .sheet(isPresented: $pairing) { LivePairSheet() }
+        .confirmSheet("Sign out of Oasis?", isPresented: $confirmSignOut,
+                      message: "This iPhone forgets every Mac and its cached workspaces. Nothing changes on the Macs.",
+                      confirm: "Sign out") { store.signOut() }
         .onAppear {
             if nav.consumeQuotasLaunch() { openQuotas = true }
         }
     }
+}
 
-    private func link(_ icon: String, _ title: String, _ value: String, _ page: SettingsPage) -> some View {
-        Button { push(.settings(page)) } label: {
-            Row(icon: icon, title: title) { ValueChevron(value: value) }
+/// The owner, from Tailscale: photo, name and login. Falls back to the name set on the Mac.
+private struct ProfileHeader: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let owner = store.tailnetOwner
+        let name = owner?.name ?? (store.name.isEmpty ? "Oasis" : store.name)
+        HStack(spacing: 16) {
+            ZStack {
+                Avatar(name: name, size: 56)
+                if let url = owner?.avatarURL {
+                    AsyncImage(url: url) { img in img.resizable().scaledToFill() } placeholder: { Color.clear }
+                        .frame(width: 56, height: 56).clipShape(Circle())
+                }
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(name).font(.sans(20, .bold, relativeTo: .title3)).foregroundStyle(T.ink).lineLimit(1)
+                Text(owner?.login ?? "Tailscale not read yet")
+                    .font(.sans(14, relativeTo: .subheadline)).foregroundStyle(T.ink2).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            Spacer(minLength: 0)
         }
-        .buttonStyle(.plain)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
     }
 }
 
-struct EditProfileSheet: View {
+/// Every device signed in to the owner's tailnet, plus devices paired with a code.
+private struct SignedInDevices: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
 
     var body: some View {
-        NavigationStack {
-            Page {
-                Avatar(name: name.isEmpty ? "?" : name, size: 64).frame(maxWidth: .infinity)
-                SectionLabel(text: "Name")
-                TextField("Your name", text: $name)
-                    .font(.sans(17))
-                    .padding(16)
-                    .background(T.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
-                Text("Shown in your Home greeting. Saved on your Mac.")
-                    .font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4)
+        let devices = store.tailnetDevices
+        let paired = store.pairedDevices
+        Card {
+            if devices.isEmpty && paired.isEmpty {
+                Row(icon: "network", title: "No devices yet", detail: "The Mac lists your tailnet once Tailscale runs") { EmptyView() }
             }
-            .floatingHeader(inSheet: true) {
-                CircleButton(icon: "xmark", label: "Cancel") { dismiss() }
-            } center: {
-                HeaderTitle(title: "Edit profile")
-            } trailing: {
-                CircleButton(icon: "check", label: "Save") { store.name = name; dismiss() }
+            ForEach(Array(devices.enumerated()), id: \.element.id) { i, d in
+                if i > 0 { Hairline() }
+                Row(icon: d.icon, title: d.name, detail: detail(d)) {
+                    if d.connected { Tag(text: "Using Oasis", color: T.success) }
+                    else if d.oasis { Tag(text: "Runs Oasis", color: T.accent) }
+                    else { StatusDot(color: d.online ? T.success : T.ink3) }
+                }
+            }
+            let groups = Dictionary(grouping: paired, by: \.device).sorted { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }
+            ForEach(Array(groups.enumerated()), id: \.element.key) { i, g in
+                if i > 0 || !devices.isEmpty { Hairline() }
+                let latest = g.value.compactMap(\.createdAt).max()
+                Row(icon: "key", title: g.key == "terminal" ? "Terminal on the Mac" : g.key,
+                    detail: ["Paired with a code", g.value.count > 1 ? "\(g.value.count) sessions" : nil,
+                             latest.map { $0.formatted(.dateTime.month(.abbreviated).day()) }].compactMap { $0 }.joined(separator: " · ")) { EmptyView() }
             }
         }
-        .onAppear { name = store.name }
-        .presentationDetents([.medium])
-        .presentationBackground(T.canvas)
+    }
+
+    private func detail(_ d: TailnetDevice) -> String {
+        let os = d.os.lowercased() == "macos" ? "macOS" : d.os.lowercased() == "ios" ? "iOS" : d.os
+        let state: String
+        if d.isSelf { state = "This Mac" }
+        else if d.online { state = "Online" }
+        else if let seen = d.lastSeen { state = "Last seen " + seen.formatted(.relative(presentation: .named)) }
+        else { state = "Offline" }
+        return [os, state].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 
@@ -112,13 +165,12 @@ struct SettingsPageView: View {
     let page: SettingsPage
 
     var body: some View {
-        Page(onRefresh: page == .mac || page == .github ? { await store.refreshLive() } : nil) { content }
+        Page(onRefresh: page == .mac ? { await store.refreshLive() } : nil) { content }
             .floatingHeader { BackButton() } center: { HeaderTitle(title: title) } trailing: { HeaderSpacer() }
     }
 
     private var title: String {
         switch page {
-        case .github: "GitHub"
         case .mac: store.selectedMachine?.label ?? "Mac"
         case .about: "About"
         }
@@ -127,24 +179,6 @@ struct SettingsPageView: View {
     @ViewBuilder private var content: some View {
         @Bindable var store = store
         switch page {
-        case .github:
-            Card {
-                Row(icon: "github",
-                    title: store.githubHandle.map { "@\($0)" } ?? "GitHub",
-                    detail: store.githubConnected
-                        ? "Signed in with gh on \(store.selectedMachine?.label ?? store.primaryMachineLabel)"
-                        : "Run gh auth login on your Mac") {
-                    StatusDot(color: store.githubConnected ? T.success : T.warning)
-                }
-            }
-            SectionLabel(text: "Merge with")
-            Segmented(options: MergeMethod.allCases.map { ($0, $0 == .merge ? "Merge" : $0.rawValue) }, selection: $store.mergeMethod)
-            Card {
-                Row(icon: nil, title: "Delete the branch after merge") {
-                    Toggle("", isOn: $store.deleteBranch).labelsHidden().tint(T.toggle)
-                }
-            }
-
         case .mac:
             MacSettings()
 

@@ -72,7 +72,7 @@ struct MachineLane: View {
             VStack(alignment: .leading, spacing: 18) {
                 SectionLabel(text: "Accounts and notifications")
                 Card {
-                    Button { push(.settings(.github)) } label: {
+                    Button { nav.lane = .settings } label: {
                         Row(icon: "github", title: "GitHub", detail: store.githubHandle.map { "Signed in as @\($0)" } ?? "Not signed in on the Mac") { Chevron() }
                     }
                     .buttonStyle(.plain)
