@@ -1,0 +1,245 @@
+#if DEBUG
+import Foundation
+import UIKit
+
+/// Launch arg `-inboxFixtures 1`: the prototype's workspaces and threads as typed values, so every screen runs
+/// without a daemon. DEBUG only; it never ships in Release. Commands act on local data (`InboxHub.fixtureMode`).
+enum InboxFixtures {
+    static let machineID = "mac-mini"
+
+    private static func ago(_ minutes: Double) -> Date { Date.now.addingTimeInterval(-minutes * 60) }
+    private static func iso(_ minutes: Double) -> String { ISO8601DateFormatter().string(from: ago(minutes)) }
+
+    // MARK: Install
+
+    @MainActor
+    static func install(in store: AppStore) {
+        store.onboarded = true
+        store.inbox.fixtureMode = true
+        current = store
+        store.userName = "Hiten"
+        store.machines = [Machine(id: machineID, model: "Mac mini", icon: "sf.macmini", address: "mac-mini.tail1234.ts.net", paired: "Nov 20", version: "0.1", name: "Mac mini")]
+        store.selectedMachineRaw = machineID
+        store.liveLinks = [machineID: .live]
+        store.liveSynced = [machineID: .now]
+        store.machineStartedAt = [machineID: ago(60 * 24 * 12)]
+        store.machineGithubLogins = [machineID: "pebble-dev"]
+        store.machineWorkspaceRoots = [machineID: "/Users/hiten/Workspaces"]
+        store.machineWorkerClis = [machineID: [
+            .claude: WorkerCli(installed: true, version: "2.4", signedIn: true, account: nil, plan: "Max", hint: nil),
+            .antigravity: WorkerCli(installed: true, version: "1.9", signedIn: true, account: nil, plan: nil, hint: nil),
+        ]]
+        store.workspaces = [
+            Workspace(id: "pebble", name: "pebble", repo: "pebble/pebble-swift", folder: "/Users/hiten/Workspaces/pebble", machine: machineID,
+                      repos: ["pebble/pebble-backend", "pebble/pebble-swift"]),
+            Workspace(id: "oasis", name: "oasis", repo: "Oasis-but-better/oasis", folder: "/Users/hiten/Workspaces/oasis", machine: machineID,
+                      repos: ["Oasis-but-better/oasis"]),
+            Workspace(id: "japan-trip", name: "japan-trip", repo: "local", folder: "/Users/hiten/Workspaces/japan-trip", machine: machineID,
+                      repos: ["local"], agentFlags: ["antigravity": false]),
+        ]
+        let list = threads
+        store.inbox.setThreads(list.map(\.0))
+        for (t, msgs) in list { store.inbox.messages[t.id] = msgs }
+        store.inbox.sessions["p2"] = InboxSession(
+            thread: "p2", agent: .antigravity, vendorSession: "7c1d9a52-0e3b-4f8e-9a4c-2b6d51e0f3aa", folder: "/Users/hiten/Workspaces/pebble",
+            resumeCommand: "cd ~/Workspaces/pebble && agy --resume 7c1d9a52-0e3b-4f8e-9a4c-2b6d51e0f3aa",
+            runs: [.init(id: "run-1", state: "ended", outcome: "replied", exitCode: 0, denials: [], startedAt: ago(60 * 24 * 2 + 14), endedAt: ago(60 * 24 * 2))])
+        seedHubs(store)
+        store.live = nil
+    }
+
+    @MainActor
+    private static func seedHubs(_ store: AppStore) {
+        let m = machineID
+        func js(_ s: String) -> JSON { JSON.parse(s) ?? .null }
+        for (repo, branch, ahead, unstaged) in [("pebble/pebble-swift", "feat/streak-fix", 1, 3), ("pebble/pebble-backend", "main", 0, 0)] {
+            store.repoHub.apply(overview: js("""
+            {"workspace":"pebble","repo":"\(repo)","default_branch":"main","github":true,"url":"https://github.com/\(repo)",
+             "status":{"branch":"\(branch)","upstream":"origin/\(branch)","ahead":\(ahead),"behind":\(branch == "main" ? 2 : 0),"staged":0,"unstaged":\(unstaged),"untracked":0,"conflicted":0},
+             "prs":[{"number":42,"title":"Fix streak day boundary","author":"you","state":"open","draft":false,"branch":"feat/streak-fix","updated_at":"\(iso(30))","checks":"success"}],
+             "counts":{"open":1,"merged":12,"closed":2},
+             "branches":[{"name":"main","subject":"Merge PR #40: onboarding copy","date":"\(iso(60 * 48))","ahead":0,"behind":0,"presence":"both","is_default":true,"current":\(branch == "main")},
+                         {"name":"feat/streak-fix","subject":"Fix streak day boundary","date":"\(iso(60 * 26))","ahead":2,"behind":0,"presence":"both","is_default":false,"current":\(branch != "main"),"pr":42}],
+             "commits":[{"sha":"a41c9e2f1","subject":"Fix streak day boundary","author":"Antigravity","date":"\(iso(60 * 26))"},
+                        {"sha":"77d0b13aa","subject":"Add time-zone tests","author":"Antigravity","date":"\(iso(60 * 26 + 8))"},
+                        {"sha":"c2e8f40b3","subject":"Merge PR #40: onboarding copy","author":"you","date":"\(iso(60 * 48))"},
+                        {"sha":"5be12aa90","subject":"Onboarding copy pass","author":"Claude","date":"\(iso(60 * 72))"},
+                        {"sha":"0f9a7d1c4","subject":"Bump deps","author":"you","date":"\(iso(60 * 96))"}],
+             "commits_from":"main","default_behind":0,"read_at":"\(iso(1))"}
+            """), machine: m)
+        }
+        store.repoHub.apply(overview: js("""
+        {"workspace":"oasis","repo":"Oasis-but-better/oasis","default_branch":"main","github":true,"url":"https://github.com/Oasis-but-better/oasis",
+         "status":{"branch":"main","upstream":"origin/main","ahead":0,"behind":0,"staged":0,"unstaged":1,"untracked":0,"conflicted":0},
+         "prs":[],"counts":{"open":0,"merged":9,"closed":1},"branches":[{"name":"main","subject":"Daemon: workspace sync","date":"\(iso(60 * 48))","ahead":0,"behind":0,"presence":"both","is_default":true,"current":true}],
+         "commits":[{"sha":"3bff87c10","subject":"Daemon: workspace sync","author":"you","date":"\(iso(60 * 48))"},{"sha":"91aa0d2e7","subject":"iOS: files view","author":"Claude","date":"\(iso(60 * 72))"}],
+         "commits_from":"main","default_behind":0,"read_at":"\(iso(1))"}
+        """), machine: m)
+        store.fileHub.apply(dir: js("""
+        {"workspace":"pebble","path":"","entries":[{"name":"pebble-backend","kind":"dir","repo":"pebble/pebble-backend"},{"name":"pebble-swift","kind":"dir","repo":"pebble/pebble-swift","git":"modified"},
+         {"name":"MEMORY.md","kind":"file","size":2048,"modified":"\(iso(60 * 5))"},{"name":"AGENTS.md","kind":"file","size":1310,"modified":"\(iso(60 * 80))"}],"read_at":"\(iso(1))"}
+        """), machine: m)
+        store.fileHub.apply(dir: js("""
+        {"workspace":"oasis","path":"","entries":[{"name":"daemon","kind":"dir"},{"name":"ios","kind":"dir"},{"name":"docs","kind":"dir"},{"name":"AGENTS.md","kind":"file","size":2100,"modified":"\(iso(60 * 3))"}],"read_at":"\(iso(1))"}
+        """), machine: m)
+        store.fileHub.apply(dir: js("""
+        {"workspace":"japan-trip","path":"","entries":[{"name":"notes","kind":"dir"},{"name":"MEMORY.md","kind":"file","size":900}],"read_at":"\(iso(1))"}
+        """), machine: m)
+        store.graphHub.apply(page: js("""
+        {"workspace":"pebble","repo":"pebble/pebble-swift","head":"feat/streak-fix","commits":[
+         {"sha":"a41c9e2f1","parents":["77d0b13aa"],"subject":"Fix streak day boundary","author":"Antigravity","date":"\(iso(60 * 26))","refs":["feat/streak-fix"]},
+         {"sha":"77d0b13aa","parents":["c2e8f40b3"],"subject":"Add time-zone tests","author":"Antigravity","date":"\(iso(60 * 26 + 8))","refs":[]},
+         {"sha":"c2e8f40b3","parents":["5be12aa90"],"subject":"Merge PR #40: onboarding copy","author":"you","date":"\(iso(60 * 48))","refs":["main"]},
+         {"sha":"5be12aa90","parents":["0f9a7d1c4"],"subject":"Onboarding copy pass","author":"Claude","date":"\(iso(60 * 72))","refs":[]},
+         {"sha":"0f9a7d1c4","parents":[],"subject":"Bump deps","author":"you","date":"\(iso(60 * 96))","refs":[]}]}
+        """), id: "pebble|pebble/pebble-swift|0", machine: m)
+    }
+
+    // MARK: Threads (transcribed from oasis-prototype-v3.html)
+
+    static func plain(_ s: String) -> String {
+        var t = s.replacingOccurrences(of: #"!\[[^\]]*\]\([^)]*\)"#, with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"\[( |x)\] "#, with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"[#*`|>]"#, with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"-{3,}"#, with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        return String(t.prefix(140))
+    }
+
+    private static func img(_ key: String, _ name: String, w: Int = 603, h: Int = 1311) -> InboxAttachment {
+        InboxAttachment(id: "att-\(key)", sha256: "fixture-\(key)", name: name, mime: "image/png", bytes: 120_000, width: w, height: h)
+    }
+
+    private static func owner(_ thread: String, _ seq: Int, _ body: String, at minutes: Double) -> InboxMessage {
+        InboxMessage(id: "\(thread)-m\(seq)", thread: thread, seq: seq, sender: .owner, kind: .ask, body: body, prURL: nil, workedMs: nil,
+                     synthesized: false, attachments: [], createdAt: ago(minutes), readAt: ago(minutes))
+    }
+
+    private static func agent(_ thread: String, _ seq: Int, _ body: String, worked min: Int, at minutes: Double, question: Bool = false,
+                              unread: Bool = false, pr: String? = nil, images: [InboxAttachment] = []) -> InboxMessage {
+        InboxMessage(id: "\(thread)-m\(seq)", thread: thread, seq: seq, sender: .agent, kind: question ? .question : .reply, body: body, prURL: pr,
+                     workedMs: min * 60_000, synthesized: false, attachments: images, createdAt: ago(minutes), readAt: unread ? nil : ago(minutes))
+    }
+
+    private static func thread(_ id: String, _ ws: String, _ agent: Provider, status: ThreadStatus, last: InboxMessage, first: InboxMessage, unread: Bool,
+                               done: Bool = false) -> InboxThread {
+        InboxThread(id: id, workspace: ws, agent: agent, title: first.body.split(separator: "\n").first.map(String.init) ?? first.body, status: status,
+                    done: done, unread: unread, lastSender: last.sender, lastKind: last.kind, preview: plain(last.body), lastAt: last.createdAt,
+                    workedMs: last.workedMs, prURL: last.prURL, forwardedFrom: nil, createdAt: first.createdAt, updatedAt: last.createdAt)
+    }
+
+    static var threads: [(InboxThread, [InboxMessage])] {
+        var out: [(InboxThread, [InboxMessage])] = []
+
+        let p1a = owner("p1", 1, "Add Sign in with Apple to the iOS app. Match what the backend already supports.", at: 62)
+        let p1b = agent("p1", 2, "I read the backend auth. It supports **Sign in with Apple** and **email codes**.\n\nWhich do you want first?\n\n1. **Apple only.** Smaller, ships this week.\n2. **Both.** About two more days, and a mail template to write.",
+                        worked: 6, at: 26, question: true, unread: true)
+        out.append((thread("p1", "pebble", .claude, status: .question, last: p1b, first: p1a, unread: true), [p1a, p1b]))
+
+        let p2a = owner("p2", 1, "Streaks reset at UTC midnight, not local midnight. Fix it.", at: 60 * 26 + 20)
+        let p2body = """
+        ## Fixed: streak reset
+        Streaks now reset at the user's **local** midnight.
+
+        ### Changes
+        - [x] Day boundary uses the user's time zone
+        - [x] Tests: across midnight, and across a time-zone change
+        - [ ] Backend check, not needed: it stores UTC
+
+        ### Checks
+        | Check | Result |
+        |---|---|
+        | verify.sh --full | PASS |
+        | Unit tests | 128 of 128 |
+        | Simulator | streak kept at 23:59 |
+
+        ```swift
+        let day = calendar.startOfDay(for: now) // user's time zone
+        ```
+
+        ### Evidence
+        ![Home, streak kept](oasis-blob:fixture-home)
+        ![Workspace view](oasis-blob:fixture-workspace)
+        ![Repo view](oasis-blob:fixture-repo)
+
+        The same screenshots are in the pull request.
+        """
+        let p2b = agent("p2", 2, p2body, worked: 14, at: 60 * 26, pr: "https://github.com/pebble/pebble-swift/pull/42",
+                        images: [img("home", "home-streak-kept.png"), img("workspace", "workspace-view.png"), img("repo", "repo-view.png"), img("files", "files-view.png")])
+        out.append((thread("p2", "pebble", .antigravity, status: .replied, last: p2b, first: p2a, unread: false), [p2a, p2b]))
+
+        let p3a = owner("p3", 1, "Review PR #42 before I merge it.", at: 4)
+        out.append((thread("p3", "pebble", .claude, status: .working, last: p3a, first: p3a, unread: false), [p3a]))
+
+        let o1a = owner("o1", 1, "Update the ws dependency to the latest patch.", at: 140)
+        let o1b = agent("o1", 2, "I need to run `npm install` in `daemon/`. It changes `package-lock.json`.\n\nIs that okay?", worked: 2, at: 133, question: true, unread: true)
+        out.append((thread("o1", "oasis", .antigravity, status: .question, last: o1b, first: o1a, unread: true), [o1a, o1b]))
+
+        let o2a = owner("o2", 1, "Write the M1 spec for the mail model.", at: 60 * 30)
+        let o2b = agent("o2", 2, "## Milestone 1 spec\nThe spec is in `docs/spec-m1-mail.md`.\n\n- 7 lanes, test lane first\n- 10 open questions at the end\n\n> Tell me when to start lane 0.", worked: 25, at: 60 * 29)
+        out.append((thread("o2", "oasis", .claude, status: .replied, last: o2b, first: o2a, unread: false, done: true), [o2a, o2b]))
+
+        let j1a = owner("j1", 1, "Find five ryokans in Kyoto for late March. Quiet, with an onsen.", at: 60 * 50)
+        let j1b = agent("j1", 2, "## Kyoto ryokans, late March\n| Name | Area | Per night | Walk |\n|---|---|---|---|\n| Yoshida-sanso | Higashiyama | ¥58,000 | 15 min |\n| **Seikoro** | Gojo | ¥46,000 | 6 min |\n| Hiiragiya | Nakagyo | ¥72,000 | 8 min |\n| Matsui Honkan | Nakagyo | ¥31,000 | 5 min |\n| Kinmata | Shijo | ¥39,000 | 4 min |\n\nMy pick is **Seikoro**: good value, close to the station.\n\nNotes are in `notes/kyoto.md`.",
+                        worked: 9, at: 60 * 49, unread: true)
+        out.append((thread("j1", "japan-trip", .claude, status: .replied, last: j1b, first: j1a, unread: true), [j1a, j1b]))
+        return out
+    }
+
+    // MARK: Blobs
+
+    static func blobData(_ sha: String) -> Data? {
+        guard sha.hasPrefix("fixture-") else { return nil }
+        let key = String(sha.dropFirst("fixture-".count))
+        let file = ["home": "01-home", "workspace": "03-workspace-pebble", "repo": "04-workspace-repo", "files": "05-files"][key] ?? key
+        guard let url = Bundle.main.url(forResource: file, withExtension: "png", subdirectory: "Fixtures") else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    // MARK: Commands on local data
+
+    @MainActor
+    static func send(workspace: String, agent: Provider, text: String, in store: AppStore) -> String {
+        let id = "n\(Int(Date.now.timeIntervalSince1970))"
+        let ask = owner(id, 1, text, at: 0)
+        store.inbox.messages[id] = [ask]
+        store.inbox.threads[id] = thread(id, workspace, agent, status: .working, last: ask, first: ask, unread: false)
+        answer(id, after: 5)
+        return id
+    }
+
+    @MainActor
+    static func reply(thread id: String, text: String, in store: AppStore) {
+        guard var t = store.inbox.threads[id] else { return }
+        let seq = (store.inbox.messages[id]?.last?.seq ?? 0) + 1
+        let m = owner(id, seq, text, at: 0)
+        store.inbox.messages[id, default: []].append(m)
+        t.done = false; t.status = .working; t.lastSender = .owner; t.lastKind = .ask; t.preview = plain(text); t.updatedAt = .now; t.lastAt = .now
+        store.inbox.threads[id] = t
+        answer(id, after: 4)
+    }
+
+    @MainActor
+    static func forward(thread id: String, to agent: Provider, note: String?, in store: AppStore) -> String {
+        guard let old = store.inbox.threads[id] else { return id }
+        return send(workspace: old.workspace, agent: agent, text: old.title, in: store)
+    }
+
+    @MainActor
+    private static func answer(_ id: String, after seconds: Double) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard let store = Self.current, var t = store.inbox.threads[id] else { return }
+            let seq = (store.inbox.messages[id]?.last?.seq ?? 0) + 1
+            let body = "## Done\n\(t.title.trimmingCharacters(in: CharacterSet(charactersIn: "."))): built and checked.\n\n### Changes\n- [x] New code on branch `feat/task-\(seq)`\n- [x] verify.sh --full: **PASS**"
+            let m = agent(id, seq, body, worked: 4, at: 0, unread: true)
+            store.inbox.messages[id, default: []].append(m)
+            t.status = .replied; t.unread = true; t.lastSender = .agent; t.lastKind = .reply; t.preview = plain(body); t.updatedAt = .now; t.lastAt = .now
+            store.inbox.threads[id] = t
+        }
+    }
+
+    @MainActor static weak var current: AppStore?
+}
+#endif

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import type {
   AckFrame, ClientFrame, CommandArgs, CommandName, KeepAwakeState, Machine, PlanLimit,
-  ReadinessCheck, RepoOverview, ServerFrame, Settings, ToolStatus, WorkerCliStatus, Workspace, WorkspaceInspect,
+  FsChunk, FsDir, InboxFilter, InboxSession, InboxThreadView, InboxThreadsPage, Message, ReadinessCheck, Thread, RepoGraphPage, RepoOverview, ServerFrame, Settings, ToolStatus, WorkerCliStatus, Workspace, WorkspaceInspect,
 } from "../contract/index.ts";
 
 export interface Ack {
@@ -30,6 +30,14 @@ export interface ClientState {
   githubLogin?: string;
   repoOverviews: Record<string, RepoOverview>;
   workspaceInspects: Record<string, WorkspaceInspect>;
+  /** Read replies for the Workspace lane, keyed by the frame id (`fs.list`: `<ws>|<path>`, `fs.read`: `<ws>|<path>|<offset>`, `repo.graph`: `<ws>|<repo>|<cursor or 0>`). */
+  fsDirs: Record<string, FsDir>;
+  fsFiles: Record<string, FsChunk>;
+  repoGraphs: Record<string, RepoGraphPage>;
+  /** Inbox: every thread the daemon has sent us (snapshot, `thread` frames, read replies), messages by thread id, session details by thread id. */
+  threads: Thread[];
+  messages: Record<string, Message[]>;
+  inboxSessions: Record<string, InboxSession>;
 }
 
 export function emptyState(): ClientState {
@@ -43,7 +51,23 @@ export function emptyState(): ClientState {
     readiness: [],
     repoOverviews: {},
     workspaceInspects: {},
+    fsDirs: {},
+    fsFiles: {},
+    repoGraphs: {},
+    threads: [],
+    messages: {},
+    inboxSessions: {},
   };
+}
+
+const byTime = (a: Thread, b: Thread) => (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0);
+
+function putThread(s: ClientState, t: Thread): void {
+  s.threads = [...s.threads.filter((x) => x.id !== t.id), t].sort(byTime);
+}
+
+function putMessage(s: ClientState, m: Message): void {
+  s.messages = { ...s.messages, [m.thread]: [...(s.messages[m.thread] ?? []).filter((x) => x.id !== m.id), m].sort((a, b) => a.seq - b.seq) };
 }
 
 function upsert<T>(list: T[], id: (x: T) => string, key: string, value: T | null): T[] {
@@ -63,6 +87,7 @@ export function applyFrame(s: ClientState, f: ServerFrame): boolean {
       s.readiness = f.readiness ?? [];
       s.keepAwake = f.keep_awake;
       s.githubLogin = f.github_login;
+      s.threads = [...(f.threads ?? [])].sort(byTime);
       break;
     case "state":
       switch (f.entity) {
@@ -85,6 +110,38 @@ export function applyFrame(s: ClientState, f: ServerFrame): boolean {
           break;
         case "workspace_inspect":
           if (f.value && typeof f.value === "object") s.workspaceInspects = { ...s.workspaceInspects, [f.id]: f.value as WorkspaceInspect };
+          break;
+        case "fs_dir":
+          if (f.value && typeof f.value === "object") s.fsDirs = { ...s.fsDirs, [f.id]: f.value as FsDir };
+          break;
+        case "fs_file":
+          if (f.value && typeof f.value === "object") s.fsFiles = { ...s.fsFiles, [f.id]: f.value as FsChunk };
+          break;
+        case "repo_graph":
+          if (f.value && typeof f.value === "object") s.repoGraphs = { ...s.repoGraphs, [f.id]: f.value as RepoGraphPage };
+          break;
+        case "thread":
+          if (f.value === null) {
+            s.threads = s.threads.filter((t) => t.id !== f.id);
+            const { [f.id]: _gone, ...rest } = s.messages;
+            s.messages = rest;
+          } else putThread(s, f.value as Thread);
+          break;
+        case "message":
+          if (f.value && typeof f.value === "object") putMessage(s, f.value as Message);
+          break;
+        case "inbox_threads":
+          if (f.value && typeof f.value === "object") for (const t of (f.value as InboxThreadsPage).threads) putThread(s, t);
+          break;
+        case "inbox_thread":
+          if (f.value && typeof f.value === "object") {
+            const v = f.value as InboxThreadView;
+            putThread(s, v.thread);
+            s.messages = { ...s.messages, [v.thread.id]: [...v.messages].sort((a, b) => a.seq - b.seq) };
+          }
+          break;
+        case "inbox_session":
+          if (f.value && typeof f.value === "object") s.inboxSessions = { ...s.inboxSessions, [f.id]: f.value as InboxSession };
           break;
         default: return false;
       }
@@ -175,6 +232,19 @@ export class DaemonClient implements Commander {
       });
       ws.send(JSON.stringify({ type: "command", id, cmd, args }));
     });
+  }
+
+  /** Read helpers: the reply arrives as a state frame that fills `state.threads`, `state.messages`, `state.inboxSessions`. */
+  readInboxThreads(workspace: string, filter: InboxFilter): Promise<Ack> {
+    return this.command("inbox.threads", { workspace, filter });
+  }
+
+  readInboxThread(thread: string): Promise<Ack> {
+    return this.command("inbox.thread", { thread });
+  }
+
+  readInboxSession(thread: string): Promise<Ack> {
+    return this.command("inbox.session", { thread });
   }
 
   subscribe(fn: () => void): () => void {

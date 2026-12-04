@@ -13,6 +13,8 @@ import type { Runner as GhRunner } from "../github/exec.ts";
 import { SETTINGS_ID, createRepoAndPrHandlers, execRunner, GitHub, RepoReader } from "../github/index.ts";
 import { createServer, createTailnet, type MachineInfo, type OasisServer, type Tailnet } from "../server/index.ts";
 import { Store } from "../store/index.ts";
+import { binResolver, createAdapters, mcpLaunchCommand, Runner as AgentRunner, type RunnerOptions, type Spawner } from "../agents/index.ts";
+import { BlobStore, createInboxHandlers, createInboxReader, InboxStore } from "../inbox/index.ts";
 import { TerminalManager, nodePtySpawner, type PtySpawner } from "../terminal/index.ts";
 import { FileReader, WorkspaceManager, createWorkspaceHandlers, healMovedWorkspaces } from "../workspace/index.ts";
 import { resolvePaths } from "../cli/paths.ts";
@@ -49,6 +51,14 @@ export interface DaemonOptions {
   /** The daemon log. */
   log?: (line: string) => void;
   ptySpawner?: PtySpawner;
+  /** Both agents are the fake one (`OASIS_FAKE_AGENTS=1`). */
+  fakeAgents?: boolean;
+  /** The dev daemon: loopback only, no tailnet listener, its own agy MCP name. */
+  dev?: boolean;
+  agentSpawner?: Spawner;
+  agentOptions?: RunnerOptions;
+  /** How an agent starts `oasis mcp-mail`. Default: this install's own main file. */
+  mcpCommand?: { command: string; args: string[] };
 }
 
 export interface Daemon {
@@ -57,6 +67,8 @@ export interface Daemon {
   readonly store: Store;
   readonly bus: Bus<BusTopics>;
   readonly server: OasisServer;
+  readonly inbox: InboxStore;
+  readonly agents: AgentRunner;
   close(): Promise<void>;
 }
 
@@ -275,13 +287,34 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     });
     closers.unshift(() => terminal.shutdown());
 
+    const inbox = new InboxStore(store, clock, bus);
+    const blobs = new BlobStore(store.dataDir);
+    const adapters = createAdapters({ fake: opts.fakeAgents === true, dev: opts.dev === true, ...(opts.cliRunner ? { run: opts.cliRunner } : {}) });
+    let serverRef: OasisServer | undefined;
+    let listenPort = opts.port ?? 7878;
+    const agents = new AgentRunner({
+      store, inbox, bus, clock, adapters,
+      resolveBin: binResolver({ fake: opts.fakeAgents === true, ...(opts.cliRunner ? { run: opts.cliRunner } : {}), ...(opts.appFs ? { appFs: opts.appFs } : {}), userHome }),
+      url: () => `ws://127.0.0.1:${listenPort}`,
+      mcpCommand: opts.mcpCommand ?? mcpLaunchCommand(),
+      dropToken: (h) => serverRef?.dropToken(h),
+      ...(opts.agentSpawner ? { spawner: opts.agentSpawner } : {}),
+      ...(opts.log ? { log: opts.log } : {}),
+      ...(opts.agentOptions ? { options: opts.agentOptions } : {}),
+    });
+    agents.recover();
+    all.push(...createInboxHandlers({
+      inbox, blobs, runner: agents,
+      installed: (a) => opts.fakeAgents === true || workerClis.find((c) => c.provider === a)?.installed === true,
+    }));
+
     const server = createServer({
       store,
       bus,
       clock,
       machine,
       port: opts.port ?? 7878,
-      ...(opts.tailnet ? { tailnet: opts.tailnet } : opts.cliRunner ? { tailnet: createTailnet({ runner: opts.cliRunner, port: opts.port && opts.port > 0 ? opts.port : 7878 }) } : {}),
+      ...(opts.tailnet ? { tailnet: opts.tailnet } : opts.cliRunner && !opts.dev ? { tailnet: createTailnet({ runner: opts.cliRunner, port: opts.port && opts.port > 0 ? opts.port : 7878 }) } : {}),
       handlers: all,
       reader: createReader({
         store,
@@ -290,6 +323,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         clock,
         workspaces,
         files: new FileReader({ store, clock, userHome }),
+        inbox: createInboxReader({ inbox, blobs, store, resumeCommand: (a, session, folder) => adapters[a].resumeCommand?.(session, folder) }),
         ...(githubLogin ? { githubLogin: githubLogin.get } : {}),
       }),
       workerClis: () => workerClis,
@@ -297,6 +331,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       readiness: () => readiness,
       keepAwake: () => awake?.state,
       machineStatus: () => machineStatus,
+      threads: () => inbox.snapshotThreads(),
       terminal,
       ...(githubLogin ? { githubLogin: githubLogin.get } : {}),
     });
@@ -306,9 +341,11 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       stops.push(startEvery(() => void readStatus().catch(() => undefined), STATUS_EVERY_MS));
     }
 
+    serverRef = server;
     const { host, port } = await server.listen();
-    // The terminals end first, so their exit frames still reach the phone.
-    closers.splice(1, 0, () => server.close());
+    listenPort = port;
+    // The terminals end first, so their exit frames still reach the phone. Then the agents (their notes still reach it too).
+    closers.splice(1, 0, () => agents.shutdown(), () => server.close());
     if (opts.cliRunner) void refresher.run(["limits"]).catch(() => undefined);
     stops.push(startEvery(() => void refresher.run(["limits"]), opts.limitsEveryMs ?? LIMITS_EVERY_MS));
 
@@ -318,6 +355,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       store,
       bus,
       server,
+      inbox,
+      agents,
       async close() {
         for (const s of stops.splice(0)) s();
         for (const c of closers.splice(0)) await c().catch(() => undefined);

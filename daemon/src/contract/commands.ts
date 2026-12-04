@@ -1,6 +1,7 @@
 // Commands from the app. Source: docs/protocol.md.
 
 import type { KeepAwakeMode, MergeMethod, WorkerProvider } from "./common.ts";
+import type { InboxAgent, InboxFilter, Preapproved, WorkspaceAgents } from "./inbox.ts";
 
 export type WorkspaceSource =
   | { kind: "github"; repos: string[] }
@@ -11,6 +12,8 @@ export interface WorkspaceUpdate {
   name?: string;
   /** Check command per repo id; null clears it. */
   checks?: Record<string, string | null>;
+  agents?: WorkspaceAgents;
+  preapproved?: Preapproved;
 }
 
 /** Providers whose desktop app Oasis can open on the Mac (Kimi has none). */
@@ -59,6 +62,19 @@ export type Command =
   | { cmd: "fs.read"; args: { workspace: string; path: string; offset?: number } }
   | { cmd: "repo.graph"; args: { workspace: string; repo: string; cursor?: string; fresh?: boolean } }
   | { cmd: "repo.commit"; args: { workspace: string; repo: string; sha: string } }
+  | { cmd: "inbox.send"; args: { workspace: string; agent: InboxAgent; text: string } }
+  | { cmd: "inbox.reply"; args: { thread: string; text: string; fresh?: boolean } }
+  | { cmd: "inbox.done"; args: { thread: string } }
+  | { cmd: "inbox.reopen"; args: { thread: string } }
+  | { cmd: "inbox.forward"; args: { thread: string; agent: InboxAgent; note?: string } }
+  | { cmd: "inbox.read"; args: { thread: string } }
+  | { cmd: "inbox.threads"; args: { workspace: string; filter: InboxFilter; cursor?: string } }
+  | { cmd: "inbox.thread"; args: { thread: string } }
+  | { cmd: "inbox.session"; args: { thread: string } }
+  | { cmd: "blob.read"; args: { sha256: string; offset?: number } }
+  | { cmd: "agent.reply"; args: { markdown: string; attachments?: string[]; pr_url?: string } }
+  | { cmd: "agent.ask"; args: { markdown: string; attachments?: string[] } }
+  | { cmd: "agent.search"; args: { query: string; limit?: number } }
   | { cmd: "machine.display_off"; args: Record<string, never> }
   | { cmd: "device.revoke"; args: { device: string } }
   | { cmd: "refresh"; args: { what?: RefreshKind[] } };
@@ -76,5 +92,7 @@ export const COMMAND_NAMES = [
   "repo.overview", "repo.prs", "pr.view", "github.repos",
   "fs.browse", "fs.list", "fs.read",
   "repo.graph", "repo.commit",
+  "inbox.send", "inbox.reply", "inbox.done", "inbox.reopen", "inbox.forward", "inbox.read", "inbox.threads", "inbox.thread", "inbox.session", "blob.read",
+  "agent.reply", "agent.ask", "agent.search",
   "machine.display_off", "device.revoke", "refresh",
 ] as const satisfies readonly CommandName[];

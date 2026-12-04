@@ -104,6 +104,17 @@ describe("pairing", () => {
     expect((c2.ofType("snapshot")[0] as { machine: { workspace_root: string } }).machine.workspace_root).toBe("/Users/h/Workspaces");
   });
 
+  it("refuses to pair a device named like a run token (`agent:`)", async () => {
+    await start();
+    const { code } = createPairCode(store, { clock });
+    const c = await connect();
+    c.send({ type: "pair", code, device: "agent:run-1" });
+    await c.waitType("error");
+    expect(c.ofType("error")[0]).toMatchObject({ code: "forbidden" });
+    expect(c.ofType("paired")).toEqual([]);
+    expect(listDevices(store)).toEqual([]);
+  });
+
   it("refuses a WebSocket upgrade that carries an Origin header", async () => {
     await start();
     const err = await new Promise<Error>((res) => {

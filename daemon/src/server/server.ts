@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
 import type { RawData } from "ws";
 import type {
-  AckFrame, ClientFrame, CommandName, HelloFrame, KeepAwakeState, MachineStatus, ReadinessCheck, ServerFrame, StateFrame, ToolStatus, TypedCommandFrame, WorkerCliStatus,
+  AckFrame, ClientFrame, CommandName, HelloFrame, KeepAwakeState, MachineStatus, ReadinessCheck, ServerFrame, StateFrame, Thread, ToolStatus, TypedCommandFrame, WorkerCliStatus,
 } from "../contract/index.ts";
 import { parseClientFrame } from "../contract/index.ts";
 import { systemClock } from "../core/clock.ts";
@@ -22,6 +22,7 @@ import type { Tailnet, TailnetPeer, TailnetSelf, TailnetWho } from "./tailnet.ts
 
 export const READ_COMMANDS = [
   "repo.overview", "repo.prs", "pr.view", "github.repos", "fs.browse", "fs.list", "fs.read", "repo.graph", "repo.commit", "workspace.inspect",
+  "inbox.threads", "inbox.thread", "inbox.session", "blob.read",
 ] as const;
 export type ReadCommandName = (typeof READ_COMMANDS)[number];
 
@@ -41,10 +42,14 @@ const READ_ENTITY = {
   "repo.graph": "repo_graph",
   "repo.commit": "repo_commit",
   "workspace.inspect": "workspace_inspect",
+  "inbox.threads": "inbox_threads",
+  "inbox.thread": "inbox_thread",
+  "inbox.session": "inbox_session",
+  "blob.read": "blob",
 } as const;
 
 function readId(cmd: ReadCommandName, args: unknown): string {
-  const a = args as { workspace?: string; repo?: string; state?: string; cursor?: string; number?: number; path?: string; offset?: number; sha?: string };
+  const a = args as { workspace?: string; repo?: string; state?: string; cursor?: string; number?: number; path?: string; offset?: number; sha?: string; thread?: string; filter?: string; sha256?: string };
   switch (cmd) {
     case "github.repos": return "global";
     case "fs.browse": return a.path ?? "";
@@ -56,6 +61,10 @@ function readId(cmd: ReadCommandName, args: unknown): string {
     case "fs.read": return `${a.workspace}|${a.path}|${a.offset ?? 0}`;
     case "repo.graph": return `${a.workspace}|${a.repo}|${a.cursor ?? "0"}`;
     case "repo.commit": return `${a.workspace}|${a.repo}|${a.sha}`;
+    case "inbox.threads": return `${a.workspace}|${a.filter}|${a.cursor ?? "0"}`;
+    case "inbox.thread":
+    case "inbox.session": return a.thread ?? "";
+    case "blob.read": return `${a.sha256}|${a.offset ?? 0}`;
   }
 }
 
@@ -72,6 +81,8 @@ export interface ServerOptions {
   readiness?: () => ReadinessCheck[];
   keepAwake?: () => KeepAwakeState | undefined;
   machineStatus?: () => MachineStatus | undefined;
+  /** Threads for the snapshot (not done, plus done in the last 7 days). */
+  threads?: () => Thread[];
   githubLogin?: () => string | undefined;
   terminal?: TerminalManager;
   /** How often a connection with an open terminal must answer a ping. */
@@ -96,6 +107,8 @@ interface Conn {
   ws: WebSocket;
   tokenHash: string | null;
   authed: boolean;
+  /** Logged in with a run token (`agent:<run>`): gets no snapshot and no state frames, and may send only `agent.*`. */
+  agent: boolean;
   tailnet: TailnetWho | null;
   badCodes: number;
   /** Answered the last ping. */
@@ -133,14 +146,14 @@ export function createServer(opts: ServerOptions): OasisServer {
   const ctx = (source?: string, device?: string): Omit<CommandContext, "tx"> => ({
     store, clock, bus, ...(source ? { source } : {}), ...(device ? { device } : {}),
   });
-  const sourceOf = (c: Conn): string => (c.tokenHash && store.tokenDevice(c.tokenHash) === "terminal" ? "tui" : "ios");
+  const sourceOf = (c: Conn): string => (c.agent ? "agent" : c.tokenHash && store.tokenDevice(c.tokenHash) === "terminal" ? "tui" : "ios");
   const snapshot = (c: Conn) => {
     const base = { ...opts.machine, started_at: startedAt };
     const tailnetDomain = self?.running ? self.dnsName.replace(/\.$/, "").split(".").slice(1).join(".") : "";
     const machine = self?.shortName
       ? { ...base, host: self.shortName, ...(self.hostName ? { name: self.hostName } : {}), ...(tailnetDomain ? { tailnet: tailnetDomain } : {}) }
       : base;
-    const snap = buildSnapshot(store, machine, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.readiness, opts.keepAwake, opts.machineStatus);
+    const snap = buildSnapshot(store, machine, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.readiness, opts.keepAwake, opts.machineStatus, opts.threads);
     return opts.terminal ? { ...snap, terminal: opts.terminal.status(c.term.peer) } : snap;
   };
 
@@ -151,12 +164,15 @@ export function createServer(opts: ServerOptions): OasisServer {
       const hash = hashToken(f.token);
       if (!store.isTokenValid(hash)) return fail(c, "unpaired", undefined, true);
       c.tokenHash = hash;
+      c.agent = (store.tokenDevice(hash) ?? "").startsWith("agent:");
     }
     c.authed = true;
-    send(c, snapshot(c));
+    if (!c.agent) send(c, snapshot(c));
   }
 
   function onPair(c: Conn, code: string, device: string) {
+    // `agent:` names run tokens, which may send only `agent.*`: a paired device never gets one.
+    if (device.startsWith("agent:")) return fail(c, "forbidden", "a device name may not start with agent:", true);
     if (!consumePairCode(store, code, clock)) {
       c.badCodes++;
       return fail(c, "bad_code", undefined, c.badCodes >= maxBadPer);
@@ -226,6 +242,8 @@ export function createServer(opts: ServerOptions): OasisServer {
     if (f.type === "pair") return onPair(c, f.code, f.device);
     if (f.type === "hello") return onHello(c, f);
     if (!c.authed || (c.tokenHash && !store.isTokenValid(c.tokenHash))) return fail(c, "unpaired", undefined, true);
+    if (c.agent && (f.type !== "command" || !f.cmd.startsWith("agent."))) return fail(c, "forbidden", "an agent token may send only agent.* commands", true);
+    if (!c.agent && f.type === "command" && f.cmd.startsWith("agent.")) return send(c, { type: "ack", id: f.id, ok: false, error: "agent commands need an agent token" });
     if (f.type !== "command") return opts.terminal?.handle(c.term, f);
     if ((READ_COMMANDS as readonly string[]).includes(f.cmd)) return void onRead(c, f);
     if (f.cmd === "device.revoke") return onRevoke(c, f);
@@ -233,7 +251,7 @@ export function createServer(opts: ServerOptions): OasisServer {
   }
 
   function onConnection(ws: WebSocket, tailnet: TailnetWho | null = null) {
-    const c: Conn = { ws, tokenHash: null, authed: false, tailnet, badCodes: 0, alive: true, term: undefined as never };
+    const c: Conn = { ws, tokenHash: null, authed: false, agent: false, tailnet, badCodes: 0, alive: true, term: undefined as never };
     c.term = {
       // Only the Tailscale identity counts. A connection that logged in with a token has none, even on the tailnet.
       get peer() {
@@ -335,13 +353,13 @@ export function createServer(opts: ServerOptions): OasisServer {
           loopPort = (s.address() as AddressInfo).port;
           unsubs = [
             bus.on("state", (st) => {
-              for (const c of conns) if (c.authed) send(c, { type: "state", ...st });
+              for (const c of conns) if (c.authed && !c.agent) send(c, { type: "state", ...st });
             }),
           ];
           if (opts.terminal) {
             const t = opts.terminal;
             t.onStatus = () => {
-              for (const c of conns) if (c.authed) send(c, { type: "state", entity: "terminal", id: "global", value: t.status(c.term.peer) });
+              for (const c of conns) if (c.authed && !c.agent) send(c, { type: "state", entity: "terminal", id: "global", value: t.status(c.term.peer) });
             };
             // A phone that left without a close frame must not keep its terminal attached.
             pingTimer = setInterval(() => {

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Text } from "ink";
@@ -10,6 +10,8 @@ import { resolvePaths } from "../cli/paths.ts";
 import { fixedClock } from "../core/clock.ts";
 import { Store } from "../store/index.ts";
 import { emptyState, type DaemonClient } from "./client.ts";
+import { App, unreadCounts } from "./App.tsx";
+import { MachineLane, formatUptime } from "./Machine.tsx";
 import { Settings } from "./Settings.tsx";
 import { ServicesContext, type Services } from "./services.ts";
 import { Pick, TextField, TypingContext } from "./ui.tsx";
@@ -53,6 +55,9 @@ function fakeClient(over: Partial<DaemonClient["state"]> = {}): { client: Daemon
       calls.push({ cmd, args });
       return { ok: true };
     },
+    readInboxThreads: async () => ({ ok: true }),
+    readInboxThread: async () => ({ ok: true }),
+    readInboxSession: async () => ({ ok: true }),
     subscribe: () => () => {},
     connect: async () => {},
     close: () => {},
@@ -227,5 +232,117 @@ describe("Setup installers", () => {
       { id: "codex", label: "Codex", status: "missing", detail: "not installed", required: false },
     ], "/tmp/user", "/tmp/nonexistent-skills");
     expect(opt.map((a) => a.id)).toEqual(["login-claude", "install-codex", "install-skills"]);
+  });
+});
+
+const EVIDENCE = join(process.env.HOME ?? "", "Scratch/oasis/evidence-tui");
+function shot(name: string, frame: string | undefined) {
+  if (!process.env.OASIS_TUI_EVIDENCE) return;
+  mkdirSync(EVIDENCE, { recursive: true });
+  writeFileSync(join(EVIDENCE, name), `${frame ?? ""}\n`);
+}
+
+const machineState: Partial<DaemonClient["state"]> = {
+  machine: { id: "m1", name: "Mac mini", model: "Mac mini", host: "mini.tail1234.ts.net", version: "0.4.0", started_at: "2026-12-03T00:00:00Z", tailnet: "tail1234.ts.net" },
+  keepAwake: { held: true, reason: "agents running", on_battery: false },
+  githubLogin: "octocat",
+  workerClis: [
+    { provider: "claude-code", installed: true, signed_in: true, email: "me@example.com", plan: "Max", checked_at: "2026-12-03T00:00:00Z" },
+    { provider: "codex", installed: true, signed_in: false, checked_at: "2026-12-03T00:00:00Z" },
+    { provider: "antigravity", installed: false, signed_in: false, checked_at: "2026-12-03T00:00:00Z" },
+  ],
+  workspaces: [
+    { id: "pebble", name: "Pebble", folder: "/tmp/pebble", repos: [{ id: "a/b", workspace: "pebble", path: "/tmp/pebble/b", check: null, default_branch: "main" }], archived: false },
+    { id: "atlas", name: "Atlas", folder: "/tmp/atlas", repos: [], archived: false },
+  ],
+};
+
+describe("Machine lane", () => {
+  it("renders status, agents, GitHub and workspaces with repo counts", async () => {
+    const { client } = fakeClient(machineState);
+    const { lastFrame } = render(wrap(services(), <MachineLane client={client} unread={() => 0} onOpenWorkspace={() => {}} onNewWorkspace={() => {}} onPair={() => {}} onSettings={() => {}} />));
+    await wait();
+    const f = lastFrame()!;
+    shot("machine-lane.txt", f);
+    expect(f).not.toContain("Mac mini · Mac mini");
+    for (const t of ["Mac mini", "v0.4.0", "tail1234.ts.net", "holding (agents running)", "signed in (me@example.com · Max)", "installed, not signed in", "not installed", "@octocat", "later", "off", "Pebble", "1 repo", "Atlas", "0 repos", "+ New workspace", "Pair device"]) expect(f).toContain(t);
+  });
+
+  it("opens a workspace and fires New workspace and Pair device", async () => {
+    const { client } = fakeClient(machineState);
+    const got: string[] = [];
+    const { stdin } = render(wrap(services(), <MachineLane client={client} unread={() => 0} onOpenWorkspace={(id) => got.push(`open:${id}`)} onNewWorkspace={() => got.push("new")} onPair={() => got.push("pair")} onSettings={() => got.push("settings")} />));
+    await wait();
+    stdin.write(ENTER);
+    await wait();
+    stdin.write(DOWN);
+    await wait();
+    stdin.write(DOWN);
+    await wait();
+    stdin.write(ENTER);
+    await wait();
+    stdin.write(DOWN);
+    await wait();
+    stdin.write(ENTER);
+    await wait();
+    expect(got).toEqual(["open:pebble", "new", "pair"]);
+  });
+
+  it("formats uptime", () => {
+    expect(formatUptime("2026-12-03T00:00:00Z", Date.parse("2026-12-03T02:05:00Z"))).toBe("2h 5m");
+    expect(formatUptime(undefined)).toBeUndefined();
+  });
+});
+
+describe("Shell lanes", () => {
+  const shell = (state: Partial<DaemonClient["state"]>) => {
+    const { client } = fakeClient(state);
+    const svc = { ...services(), connect: async () => client };
+    return render(<App services={svc} initial="machine" />);
+  };
+
+  it("switches lanes with 1, 2, 3 and opens Settings with s", async () => {
+    const { stdin, lastFrame } = shell(machineState);
+    await wait(80);
+    expect(lastFrame()).toContain("Machine · workspace: Pebble");
+    shot("shell-machine.txt", lastFrame());
+    stdin.write("3");
+    await wait();
+    expect(lastFrame()).toContain("Inbox · Pebble");
+    shot("shell-inbox.txt", lastFrame());
+    stdin.write("2");
+    await wait();
+    expect(lastFrame()).toContain("Workspace · workspace: Pebble");
+    shot("shell-workspace.txt", lastFrame());
+    stdin.write("s");
+    await wait();
+    expect(lastFrame()).toContain("Run setup wizard");
+    shot("settings-menu.txt", lastFrame());
+    stdin.write(LEFT);
+    await wait();
+    expect(lastFrame()).toContain("Workspace · workspace: Pebble");
+    stdin.write("1");
+    await wait();
+    expect(lastFrame()).toContain("Daemon");
+  });
+
+  it("picks a workspace with w and shows unread counts", async () => {
+    const threads = [{ workspace: "atlas", unread: true }, { workspace: "atlas", unread: true }, { workspace: "pebble", unread: false }];
+    const { stdin, lastFrame } = shell({ ...machineState, ...({ threads } as object) });
+    await wait(80);
+    stdin.write("w");
+    await wait();
+    expect(lastFrame()).toContain("Switch workspace");
+    expect(lastFrame()).toContain("2 unread");
+    shot("shell-picker.txt", lastFrame());
+    stdin.write(DOWN);
+    await wait();
+    stdin.write(ENTER);
+    await wait();
+    expect(lastFrame()).toContain("Workspace · workspace: Atlas");
+  });
+
+  it("counts zero unread without snapshot.threads", () => {
+    expect(unreadCounts(fakeClient().client)("atlas")).toBe(0);
   });
 });

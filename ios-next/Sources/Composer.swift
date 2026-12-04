@@ -1,0 +1,192 @@
+import SwiftUI
+import UIKit
+
+/// Lifts a bottom bar above the keyboard from the keyboard's own frame. The system's keyboard avoidance
+/// is not reliable for a bar in a pushed view that was revealed again (the bar stayed behind the keyboard),
+/// so the host turns it off and the bar follows the keyboard itself.
+@MainActor
+@Observable
+final class KeyboardLift {
+    var height: CGFloat = 0
+    @ObservationIgnored nonisolated(unsafe) private var token: NSObjectProtocol?
+
+    init() {
+        token = NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] n in
+            let end = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue ?? .zero
+            let duration = (n.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+                let screen = window?.bounds.height ?? UIScreen.main.bounds.height
+                let h = max(0, screen - end.minY - (window?.safeAreaInsets.bottom ?? 0))
+                withAnimation(.easeOut(duration: duration)) { self.height = h }
+            }
+        }
+    }
+
+    deinit { if let token { NotificationCenter.default.removeObserver(token) } }
+}
+
+private struct KeyboardBar<Bar: View>: ViewModifier {
+    @State private var kb = KeyboardLift()
+    let bar: Bar
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .bottom, spacing: 0) { bar.padding(.bottom, kb.height) }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+    }
+}
+
+extension View {
+    /// A bottom bar that always sits above the keyboard, in a pushed view with no tab bar.
+    func keyboardBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View { modifier(KeyboardBar(bar: bar())) }
+
+    /// A bottom bar on a tab's root view: it rests on the tab bar, and the system's keyboard avoidance carries
+    /// it above the keyboard, which covers the tab bar while it is up.
+    func tabBarComposer<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
+        safeAreaInset(edge: .bottom, spacing: 0) { bar() }
+    }
+}
+
+/// The inbox's new-job bar. Typing `@` lists the agents enabled in this workspace; picking one shows a chip.
+struct Composer: View {
+    @Environment(AppStore.self) private var store
+    let ws: Workspace
+    var sending = false
+    /// Returns true when the job was sent, so the bar clears.
+    var onSend: (Provider, String) async -> Bool
+
+    @State private var text = ""
+    @State private var agent: Provider?
+    @FocusState private var focused: Bool
+
+    private var enabled: [Provider] { store.enabledAgents(in: ws) }
+    private var mentionPrefix: String? {
+        guard agent == nil, let at = text.lastIndex(of: "@") else { return nil }
+        let tail = text[text.index(after: at)...]
+        return tail.contains(" ") ? nil : String(tail).lowercased()
+    }
+    private var suggestions: [Provider] {
+        guard let p = mentionPrefix else { return [] }
+        return enabled.filter { p.isEmpty || $0.shortName.lowercased().hasPrefix(p) }
+    }
+    private var canSend: Bool { agent != nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if mentionPrefix != nil { picker }
+            VStack(alignment: .leading, spacing: 8) {
+                if let agent {
+                    HStack(spacing: 6) {
+                        AgentAvatar(provider: agent, size: 20)
+                        Text(agent.shortName).font(.sans(14, .semibold)).foregroundStyle(T.ink)
+                        Button { self.agent = nil } label: { Icon("xmark", size: 14, color: T.ink2) }
+                            .buttonStyle(.plain).accessibilityLabel("Remove \(agent.shortName)")
+                    }
+                    .padding(.leading, 6).padding(.trailing, 10).frame(height: 30)
+                    .background(T.well, in: Capsule())
+                }
+                HStack(spacing: 10) {
+                    TextField(agent.map { "What should \($0.shortName) do?" } ?? "Type @ to pick an agent", text: $text, axis: .vertical)
+                        .font(.sans(16)).lineLimit(1...5).focused($focused)
+                        .submitLabel(.send).onSubmit { send() }
+                    Button(action: send) {
+                        Icon("arrow-up", size: 21, color: canSend ? T.onAccent : T.ink3)
+                            .frame(width: 36, height: 36)
+                            .background(canSend ? T.accent : T.well, in: Circle())
+                    }
+                    .buttonStyle(.plain).disabled(!canSend).accessibilityLabel("Send")
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .contentShape(Rectangle())
+            .onTapGesture { focused = true }
+            .glass(26)
+        }
+        .padding(.horizontal, 12).padding(.bottom, 6).padding(.top, 4)
+        .animation(.snappy(duration: 0.2), value: mentionPrefix != nil)
+    }
+
+    private var picker: some View {
+        VStack(spacing: 0) {
+            if suggestions.isEmpty {
+                Text(enabled.isEmpty ? "No agent is on in this workspace. Turn one on under Agents." : "No agent matches.")
+                    .font(.sans(14)).foregroundStyle(T.ink2).padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ForEach(Array(suggestions.enumerated()), id: \.element) { i, p in
+                if i > 0 { Hairline(inset: 56) }
+                Button { pick(p) } label: {
+                    HStack(spacing: 12) {
+                        AgentAvatar(provider: p, size: 30)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("@\(p.shortName)").font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                            Text(p.agentRole).font(.sans(13)).foregroundStyle(T.ink2).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 9).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .background(T.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.1), radius: 12, y: 4)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func pick(_ p: Provider) {
+        agent = p
+        if let at = text.lastIndex(of: "@") { text.removeSubrange(at...) }
+        text = text.trimmingCharacters(in: CharacterSet(charactersIn: "@ "))
+        focused = true
+    }
+
+    private func send() {
+        guard canSend, let agent else { return }
+        let ask = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            if await onSend(agent, ask) { text = ""; self.agent = nil }
+        }
+    }
+}
+
+/// The reply bar of a thread.
+struct ReplyBar: View {
+    let agent: Provider
+    var fresh = false
+    var onSend: (String) -> Void
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if fresh {
+                Text("Your next reply starts a new session").font(.sans(12)).foregroundStyle(T.ink2).padding(.horizontal, 16)
+            }
+            HStack(spacing: 10) {
+                TextField("Reply to \(agent.shortName)", text: $text, axis: .vertical)
+                    .font(.sans(16)).lineLimit(1...5).focused($focused).submitLabel(.send).onSubmit(send)
+                Button(action: send) {
+                    Icon("arrow-up", size: 21, color: canSend ? T.onAccent : T.ink3)
+                        .frame(width: 36, height: 36)
+                        .background(canSend ? T.accent : T.well, in: Circle())
+                }
+                .buttonStyle(.plain).disabled(!canSend).accessibilityLabel("Send reply")
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .contentShape(Rectangle())
+            .onTapGesture { focused = true }
+            .glass(26)
+        }
+        .padding(.horizontal, 12).padding(.bottom, 6).padding(.top, 4)
+    }
+
+    private func send() {
+        guard canSend else { return }
+        onSend(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        text = ""
+    }
+}

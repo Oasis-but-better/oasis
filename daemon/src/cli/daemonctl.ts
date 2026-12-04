@@ -105,6 +105,8 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
     port: portOf(ctx),
     cliRunner: realRunner,
     skillsReady: () => skillsReady(),
+    fakeAgents: ctx.env.OASIS_FAKE_AGENTS === "1",
+    dev: ctx.env.OASIS_DEV === "1",
     log: (line) => ctx.io.say(line),
   }).catch((e: unknown) => {
     releasePid();
@@ -114,8 +116,9 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
   ctx.io.say(`${ctx.clock.now().toISOString()} oasis daemon ${ctx.version} listening on 127.0.0.1:${port} (pid ${process.pid})`);
   ctx.io.say(`${ctx.clock.now().toISOString()} workspace home: ${ctx.paths.workspaces}`);
   const tail = daemon.server.tailnetAddress;
-  ctx.io.say(`${ctx.clock.now().toISOString()} ${tail ? `tailnet: listening on ${tail.host}:${tail.port}` : "tailnet: waiting for Tailscale"}`);
-  const unadvertise = advertise({ tailnet: createTailnet({ runner: realRunner, port }), port, id: machineId });
+  ctx.io.say(`${ctx.clock.now().toISOString()} ${ctx.env.OASIS_DEV === "1" ? "dev mode: loopback only" : tail ? `tailnet: listening on ${tail.host}:${tail.port}` : "tailnet: waiting for Tailscale"}`);
+  // OASIS_DEV=1: loopback only, no Bonjour, so a real phone never finds the dev daemon.
+  const unadvertise = ctx.env.OASIS_DEV === "1" ? () => undefined : advertise({ tailnet: createTailnet({ runner: realRunner, port }), port, id: machineId });
   await new Promise<void>((resolve) => {
     const stop = () => resolve();
     process.once("SIGTERM", stop);
