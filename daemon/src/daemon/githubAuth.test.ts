@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { Runner, RunResult } from "../cli/runner.ts";
 import { fixedClock } from "../core/clock.ts";
 import { parseCommandFrame } from "../contract/index.ts";
-import type { GithubAccount, GithubLoginFlow } from "../contract/index.ts";
-import { createGithubAuth, DEVICE_URL, LOGIN_ACK_TIMEOUT_MS, LOGIN_FLOW_TIMEOUT_MS, type LoginProcess } from "./githubAuth.ts";
+import type { GithubAccount } from "../contract/index.ts";
+import { createGithubAuth } from "./githubAuth.ts";
 import { createGithubLogin, parseAccountsJson, parseAccountsText } from "./githubLogin.ts";
 
 const row = (login: string, active: boolean) => ({ state: "success", active, host: "github.com", login, scopes: "repo", gitProtocol: "https" });
@@ -74,139 +74,18 @@ describe("github accounts watcher", () => {
   });
 });
 
-function fakeProc() {
-  let out: (t: string) => void = () => {};
-  let exit: (c: number | null) => void = () => {};
-  const writes: string[] = [];
-  let killed = 0;
-  const proc: LoginProcess = {
-    onOutput: (cb) => { out = cb; },
-    write: (t) => void writes.push(t),
-    kill: () => { killed++; },
-    exited: new Promise((r) => { exit = r; }),
-  };
-  return { proc, say: (t: string) => out(t), exit: (c: number | null) => exit(c), writes, killed: () => killed };
-}
-
 describe("github auth", () => {
-  beforeEach(() => vi.useFakeTimers());
-  afterEach(() => vi.useRealTimers());
-
-  function setup(rows = [row("octo", true)]) {
-    const gh = fakeGh(rows);
-    const github = createGithubLogin(gh.runner, fixedClock());
-    const flows: GithubLoginFlow[] = [];
-    const procs: ReturnType<typeof fakeProc>[] = [];
-    const spawns: { file: string; args: readonly string[]; env: NodeJS.ProcessEnv }[] = [];
-    const auth = createGithubAuth({
-      runner: gh.runner,
-      github,
-      emitFlow: (f) => flows.push(f),
-      env: { PATH: "/bin" },
-      spawner: (file, args, env) => {
-        const p = fakeProc();
-        procs.push(p);
-        spawns.push({ file, args, env });
-        return p.proc;
-      },
-    });
-    return { gh, github, auth, flows, procs, spawns };
-  }
-  const CODE_OUT = "! First copy your one-time code: AB12-CD34\nOpen this URL to continue in your web browser: https://github.com/login/device\n";
-
-  it("spawns gh without a browser, answers the Enter prompt, and acks code and url", async () => {
-    const t = setup();
-    const p = t.auth.login();
-    t.procs[0]!.say("! First copy your one-time code: AB12-");
-    t.procs[0]!.say(CODE_OUT.slice(38));
-    expect(await p).toEqual({ code: "AB12-CD34", url: DEVICE_URL });
-    expect(t.spawns[0]).toMatchObject({
-      file: "gh",
-      args: ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web", "--skip-ssh-key"],
-      env: { BROWSER: "true", GH_BROWSER: "true", PATH: "/bin" },
-    });
-    expect(t.procs[0]!.writes).toEqual(["\n"]);
-    expect(t.flows).toEqual([{ status: "pending", code: "AB12-CD34", url: DEVICE_URL }]);
-  });
-
-  it("returns the same code to a second login while pending", async () => {
-    const t = setup();
-    const a = t.auth.login();
-    t.procs[0]!.say(CODE_OUT);
-    const b = t.auth.login();
-    expect(await b).toEqual(await a);
-    expect(t.procs).toHaveLength(1);
-  });
-
-  it("finishes done on exit 0, after refreshing the accounts", async () => {
-    const t = setup([row("old", true)]);
-    const p = t.auth.login();
-    t.procs[0]!.say(CODE_OUT);
-    await p;
-    t.gh.set([row("old", false), row("new", true)]);
-    t.procs[0]!.exit(0);
-    await vi.waitFor(() => expect(t.flows.at(-1)).toEqual({ status: "done", login: "new" }));
-    expect(t.github.accounts()).toEqual([{ login: "old", active: false }, { login: "new", active: true }]);
-    // The flow is over: a new login starts a new process.
-    void t.auth.login();
-    expect(t.procs).toHaveLength(2);
-  });
-
-  it("fails on a non-zero exit", async () => {
-    const t = setup();
-    const p = t.auth.login();
-    t.procs[0]!.say(CODE_OUT);
-    await p;
-    t.procs[0]!.exit(1);
-    await vi.waitFor(() => expect(t.flows.at(-1)).toEqual({ status: "failed", error: "gh auth login exited with code 1" }));
-  });
-
-  it("errors the ack when no code shows in 20 s, and kills gh", async () => {
-    const t = setup();
-    const p = t.auth.login();
-    const caught = p.catch((e: Error) => e.message);
-    await vi.advanceTimersByTimeAsync(LOGIN_ACK_TIMEOUT_MS);
-    expect(await caught).toBe("gh did not print a login code");
-    expect(t.procs[0]!.killed()).toBe(1);
-    expect(t.flows.at(-1)).toMatchObject({ status: "failed" });
-  });
-
-  it("fails and kills after 15 minutes", async () => {
-    const t = setup();
-    const p = t.auth.login();
-    t.procs[0]!.say(CODE_OUT);
-    await p;
-    await vi.advanceTimersByTimeAsync(LOGIN_FLOW_TIMEOUT_MS);
-    expect(t.flows.at(-1)).toEqual({ status: "failed", error: "login timed out" });
-    expect(t.procs[0]!.killed()).toBe(1);
-  });
-
-  it("cancel kills a pending flow and says cancelled; a late exit changes nothing", async () => {
-    const t = setup();
-    const p = t.auth.login();
-    t.procs[0]!.say(CODE_OUT);
-    await p;
-    t.auth.cancel();
-    expect(t.procs[0]!.killed()).toBe(1);
-    t.procs[0]!.exit(null);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(t.flows.map((f) => f.status)).toEqual(["pending", "cancelled"]);
-    t.auth.cancel();
-    expect(t.flows).toHaveLength(2);
-  });
-
-  it("switch and logout run gh with an argument array and refresh", async () => {
-    const t = setup([row("a", true), row("b", false)]);
-    await t.auth.switchTo("b");
-    await t.auth.logout("a");
-    expect(t.gh.calls).toContainEqual(["auth", "switch", "--hostname", "github.com", "--user", "b"]);
-    expect(t.gh.calls).toContainEqual(["auth", "logout", "--hostname", "github.com", "--user", "a"]);
-    expect(t.gh.calls.filter((c) => c[0] === "api")).toHaveLength(2);
+  it("switch runs gh with an argument array and refreshes", async () => {
+    const gh = fakeGh([row("a", true), row("b", false)]);
+    const auth = createGithubAuth({ runner: gh.runner, github: createGithubLogin(gh.runner, fixedClock()) });
+    await auth.switchTo("b");
+    expect(gh.calls).toContainEqual(["auth", "switch", "--hostname", "github.com", "--user", "b"]);
+    expect(gh.calls.filter((c) => c[0] === "api")).toHaveLength(1);
   });
 
   it("surfaces the gh error when switch fails", async () => {
     const runner: Runner = { async run() { return { code: 1, stdout: "", stderr: "line\nno such account\n" }; } };
-    const auth = createGithubAuth({ runner, github: createGithubLogin(runner, fixedClock()), emitFlow: () => {}, spawner: () => fakeProc().proc });
+    const auth = createGithubAuth({ runner, github: createGithubLogin(runner, fixedClock()) });
     await expect(auth.switchTo("ghost")).rejects.toThrow("no such account");
   });
 });
@@ -216,17 +95,12 @@ describe("github command guards", () => {
   it("accepts real logins", () => {
     for (const l of ["octocat", "a", "Oasis-but-better", "user_name", "x1-2y"]) {
       expect(ok("github.switch", { login: l })).toBe(true);
-      expect(ok("github.logout", { login: l })).toBe(true);
     }
-    expect(ok("github.login", {})).toBe(true);
-    expect(ok("github.login_cancel", {})).toBe(true);
   });
   it("rejects bad logins", () => {
     for (const l of ["", "-lead", "trail-", "a--b", "has space", "a;rm -rf", "$(x)", "a/b", "--user", "x".repeat(40), "é"]) {
       expect(ok("github.switch", { login: l }), l).toBe(false);
-      expect(ok("github.logout", { login: l }), l).toBe(false);
     }
     expect(ok("github.switch", {})).toBe(false);
-    expect(ok("github.logout", { login: 5 })).toBe(false);
   });
 });

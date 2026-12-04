@@ -90,21 +90,8 @@ export function createMachineHandlers(runner: Runner): AnyHandler[] {
   return [displayOff] as unknown as AnyHandler[];
 }
 
-/** The Mac's gh accounts: device-flow login (acks the one-time code and URL), cancel, switch, sign out. */
+/** The Mac's gh accounts: switch the active one. */
 export function createGithubAuthHandlers(auth: GithubAuth): AnyHandler[] {
-  const login: CommandHandler<"github.login", { code: string; url: string }> = {
-    cmd: "github.login",
-    prepare: () => auth.login(),
-    apply: (_tx, _a, p) => p,
-  };
-  const cancel: CommandHandler<"github.login_cancel", undefined> = {
-    cmd: "github.login_cancel",
-    async prepare() {
-      auth.cancel();
-      return undefined;
-    },
-    apply: () => ({ ok: true }),
-  };
   const switchTo: CommandHandler<"github.switch", undefined> = {
     cmd: "github.switch",
     async prepare(args) {
@@ -113,15 +100,7 @@ export function createGithubAuthHandlers(auth: GithubAuth): AnyHandler[] {
     },
     apply: () => ({ ok: true }),
   };
-  const logout: CommandHandler<"github.logout", undefined> = {
-    cmd: "github.logout",
-    async prepare(args) {
-      await auth.logout(args.login);
-      return undefined;
-    },
-    apply: () => ({ ok: true }),
-  };
-  return [login, cancel, switchTo, logout] as unknown as AnyHandler[];
+  return [switchTo] as unknown as AnyHandler[];
 }
 
 function need<T>(x: T | undefined): T {

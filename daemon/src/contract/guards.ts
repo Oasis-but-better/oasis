@@ -114,10 +114,7 @@ const commandArgs: Record<Command["cmd"], V> = {
   "agent.ask": shape({ markdown: (x) => str(x) && x.length <= 200_000, attachments: pathList }),
   "agent.search": shape({ query: (x) => str(x) && x.length <= 500, limit: opt(int(1, 50)) }),
   "machine.display_off": isObj,
-  "github.login": isObj,
-  "github.login_cancel": isObj,
   "github.switch": shape({ login: githubLogin }),
-  "github.logout": shape({ login: githubLogin }),
   "refresh": shape({ what: opt(arr(oneOf(...REFRESH_KINDS))) }),
 };
 
