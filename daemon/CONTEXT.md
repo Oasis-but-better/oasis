@@ -8,7 +8,7 @@ Workspace manager daemon and Ink TUI. Run `../scripts/verify.sh --full` from the
 | `package.json`, `tsconfig.json`, `vitest.config.ts` | ESM Node >=25 package (`ink`, `react`, `ws`, `yaml`, `@modelcontextprotocol/sdk`, `zod`) |
 | `src/contract/` | Wire schema (`common.ts`, `entities.ts`, `commands.ts`, `frames.ts`, `guards.ts`) |
 | `src/store/` | `Store` (`node:sqlite`, WAL), migrations, command de-dup, secret redaction |
-| `src/daemon/` | Orchestrator (`daemon.ts`), settings & handlers (`handlers.ts`), readiness checks, keep-awake, CLI probes (`workerStatus.ts`, `claudeUsage.ts`) |
+| `src/daemon/` | Orchestrator (`daemon.ts`), settings & handlers (`handlers.ts`), readiness checks, keep-awake, CLI probes (`workerStatus.ts`, `claudeUsage.ts`), gh accounts and device-flow login (`githubLogin.ts`, `githubAuth.ts`) |
 | `src/workspace/` | `WorkspaceManager` (`manager.ts`), handlers (`workspace.*`, `repo.add/remove/attach_github`), `FileReader` (`fs.browse`, `fs.list`, `fs.read`) |
 | `src/github/` | `GitHub` (`gh.ts`), `git.ts`, `RepoReader` (`repo.overview`, `repo.prs`, `pr.view`, `repo.graph`, `repo.commit`, `github.repos`), `createPrHandlers` |
 | `src/server/` | `createServer` WebSocket server, `tailnet.ts` (`whois`, `peers`, `identity`), `bonjour.ts`, `snapshot.ts`, `pairing.ts` |

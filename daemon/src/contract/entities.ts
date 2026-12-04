@@ -171,6 +171,19 @@ export interface GhPrDetail extends GhPrRow {
   read_at: string;
 }
 
+/** One `gh` account on github.com. `active` is the one `gh` uses now. */
+export interface GithubAccount {
+  login: string;
+  active: boolean;
+}
+
+/** State of the device-flow login started by `github.login`. */
+export type GithubLoginFlow =
+  | { status: "pending"; code: string; url: string }
+  | { status: "done"; login?: string }
+  | { status: "failed"; error: string }
+  | { status: "cancelled" };
+
 /** One repository returned by `github.repos` (owned, collaborator, or org member; public or private). */
 export interface GithubRepo {
   id: string;
@@ -410,6 +423,8 @@ export interface EntityMap {
   keep_awake: KeepAwakeState;
   machine_status: MachineStatus;
   github_login: string;
+  github_accounts: GithubAccount[];
+  github_login_flow: GithubLoginFlow;
   github_repos: GithubReposPage;
   repo_overview: RepoOverview;
   repo_prs: RepoPrPage;
@@ -434,7 +449,7 @@ export type EntityName = keyof EntityMap;
 
 export const ENTITY_NAMES = [
   "workspace", "plan_limit", "setting",
-  "worker_cli", "tool", "readiness", "keep_awake", "machine_status", "github_login", "github_repos",
+  "worker_cli", "tool", "readiness", "keep_awake", "machine_status", "github_login", "github_accounts", "github_login_flow", "github_repos",
   "repo_overview", "repo_prs", "gh_pr", "repo_check", "fs_dir", "fs_file", "host_dir", "workspace_inspect",
   "repo_graph", "repo_commit", "terminal",
   "thread", "message", "inbox_threads", "inbox_thread", "inbox_session", "blob",

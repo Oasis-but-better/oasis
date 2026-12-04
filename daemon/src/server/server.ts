@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
 import type { RawData } from "ws";
 import type {
-  AckFrame, ClientFrame, CommandName, HelloFrame, KeepAwakeState, MachineStatus, ReadinessCheck, ServerFrame, StateFrame, Thread, ToolStatus, TypedCommandFrame, WorkerCliStatus,
+  AckFrame, ClientFrame, CommandName, GithubAccount, HelloFrame, KeepAwakeState, MachineStatus, ReadinessCheck, ServerFrame, StateFrame, Thread, ToolStatus, TypedCommandFrame, WorkerCliStatus,
 } from "../contract/index.ts";
 import { parseClientFrame } from "../contract/index.ts";
 import { systemClock } from "../core/clock.ts";
@@ -84,6 +84,7 @@ export interface ServerOptions {
   /** Threads for the snapshot (not done, plus done in the last 7 days). */
   threads?: () => Thread[];
   githubLogin?: () => string | undefined;
+  githubAccounts?: () => GithubAccount[] | undefined;
   terminal?: TerminalManager;
   /** How often a connection with an open terminal must answer a ping. */
   terminalPingMs?: number;
@@ -159,12 +160,16 @@ export function createServer(opts: ServerOptions): OasisServer {
     const here = new Set<string>();
     for (const o of conns) if (o.authed && !o.agent && o.tailnet?.nodeId) here.add(o.tailnet.nodeId);
     const oasis = new Set(peers.map((p) => p.dns));
-    const extras = identity
+    const accounts = opts.githubAccounts?.();
+    const extras = {
+      ...(accounts ? { githubAccounts: accounts } : {}),
+      ...(identity
       ? {
           owner: identity.owner,
           devices: identity.nodes.map(({ dns, ...n }) => ({ ...n, oasis: n.self || oasis.has(dns), connected: here.has(n.id) })),
         }
-      : {};
+      : {}),
+    };
     const snap = buildSnapshot(store, machine, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.readiness, opts.keepAwake, opts.machineStatus, opts.threads, extras);
     return opts.terminal ? { ...snap, terminal: opts.terminal.status(c.term.peer) } : snap;
   };
