@@ -308,7 +308,7 @@ extension AppStore {
     }
 }
 
-/// Home's limit warning: one line, shown only above 80%. Opens the Usage sheet.
+/// The limit warning above Settings › Agent quotas: one line, shown only above 80%. Opens the Usage sheet.
 struct LimitNotice: View {
     @Environment(AppStore.self) private var store
     @State private var open = false

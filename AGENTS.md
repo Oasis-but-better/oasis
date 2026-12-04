@@ -23,7 +23,7 @@ Playbooks and skills come from agent-kit (`Oasis-but-better/agent-kit`, installe
 
 - Fonts: Plus Jakarta Sans, DM Mono and Bitter; the Bitter serif only for greetings and empty states. Tokens follow the global design system (the `design-system` skill in `~/agent-kit`).
 - Icons: grey Iconoir. Accent: marine in light mode, butter in dark mode. Pastel red for destructive actions.
-- Native Liquid Glass for header circles and menus. `ios-next/` puts the three lanes and Settings in a native bottom tab bar; the old `ios/` app has none.
+- Native Liquid Glass for header circles and menus. `ios-next/` puts Inbox, Workspace and Settings in a native bottom tab bar (Mac details live in Settings); the old `ios/` app has none.
 - Main text 16 pt; every font scales with Dynamic Type, capped at xSmall to accessibility2.
 
 ## Build the app

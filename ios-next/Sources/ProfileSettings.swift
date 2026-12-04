@@ -15,6 +15,7 @@ struct SettingsTab: View {
         Page(onRefresh: { await store.refreshLive() }) {
             ProfileHeader()
 
+            MacSetupCard()
             SectionLabel(text: "Machines")
             Card {
                 ForEach(store.machines) { m in
@@ -45,6 +46,7 @@ struct SettingsTab: View {
             }
 
             SectionLabel(text: "Agent quotas")
+            LimitNotice()
             PlanLimitsSummary(externalOpen: $openQuotas)
 
             SectionLabel(text: "GitHub")
@@ -61,6 +63,10 @@ struct SettingsTab: View {
                 Hairline()
                 Row(icon: "flash", title: "Haptics", detail: "Taps, tab changes and alerts") {
                     Toggle("", isOn: $store.haptics).labelsHidden().tint(T.toggle)
+                }
+                Hairline()
+                Row(icon: "bell", title: "Push notifications", detail: "Coming with the Inbox") {
+                    Toggle("", isOn: .constant(false)).labelsHidden().disabled(true).tint(T.toggle)
                 }
                 Hairline()
                 Button { push(.settings(.about)) } label: {

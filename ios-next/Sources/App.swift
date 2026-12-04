@@ -34,13 +34,13 @@ extension EnvironmentValues {
     }
 }
 
-/// Where `show` lands: the Machine lane, or a workspace's lane.
+/// Where `show` lands: the Workspace lane on its first workspace, or on a given one.
 enum Screen: Equatable { case home, workspace(String) }
 
 @MainActor
 @Observable
 final class Nav {
-    var lane: Lane = .machine {
+    var lane: Lane = .inbox {
         didSet { if oldValue != lane { Haptics.play(.selection) } }
     }
     var wsTab: WorkspaceTab = .repos
@@ -57,11 +57,11 @@ final class Nav {
     init() {
         guard let arg = UserDefaults.standard.string(forKey: "start") else { return }
         switch arg {
-        case "home": lane = .machine
+        case "home": lane = .inbox
         case "settings", "profile": lane = .settings
         case "quotas": lane = .settings; pendingQuotasLaunch = true
         case let s where s.hasPrefix("lane:"):
-            lane = Lane(rawValue: String(s.dropFirst(5))) ?? .machine
+            lane = Lane(rawValue: String(s.dropFirst(5))) ?? .inbox
         case let s where s.hasPrefix("tab:"):
             lane = .workspace
             wsTab = WorkspaceTab(rawValue: String(s.dropFirst(4))) ?? .repos
@@ -121,7 +121,7 @@ final class Nav {
     func show(_ new: Screen) {
         withAnimation(.snappy(duration: 0.30, extraBounce: 0)) {
             switch new {
-            case .home: lane = .machine
+            case .home: currentWorkspace = nil; lane = .workspace
             case .workspace(let id): currentWorkspace = id; lane = .workspace
             }
             paths[lane] = []
@@ -206,8 +206,8 @@ struct ScreenStack: View {
     var body: some View {
         @Bindable var nav = nav
         let ws = nav.currentWorkspace ?? store.activeWorkspaces.first?.id
-        let machine = nav.lane == .machine ? store.selectedMachineID : store.machine(of: ws ?? "")
-        // The three lanes and Settings are a native tab bar. Each lane keeps its own navigation stack.
+        let machine = nav.lane == .settings ? store.selectedMachineID : store.machine(of: ws ?? "")
+        // Inbox, Workspace and Settings are a native tab bar. Each lane keeps its own navigation stack.
         TabView(selection: $nav.lane) {
             ForEach(Lane.allCases, id: \.self) { lane in
                 Tab(lane.title, image: lane.icon, value: lane) {
@@ -230,7 +230,7 @@ struct ScreenStack: View {
                             }
                     }
                 }
-                .badge(lane == .inbox ? (ws.map { store.inbox.unreadCount(workspace: $0) } ?? 0) : 0)
+                .badge(lane == .inbox ? (ws.map { store.inbox.unreadCount(workspace: $0) } ?? 0) : lane == .settings ? store.macsNeedingAttention : 0)
             }
         }
         .tint(T.accent)
