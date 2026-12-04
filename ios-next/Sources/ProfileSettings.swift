@@ -334,6 +334,6 @@ private struct GitHubSection: View {
             }
         }
         .buttonStyle(.plain)
-        .disabled(a.active)
+        .accessibilityAddTraits(a.active ? .isSelected : [])
     }
 }
