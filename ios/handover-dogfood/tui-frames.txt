@@ -1,0 +1,56 @@
+[start]
+oasis  1 Machine  2 Workspace  3 Inbox  s Settings
+Machine · workspace: pebble
+
+MacBook Pro
+
+Daemon      v0.0.0+da1b887 · up 3h 50m · running
+Host        macbook-pro
+Tailscale   tail5d060f.ts.net
+Keep awake  holding (Always on)
+
+Agents
+  claude-code   signed in (hiten.a.kataria@gmail.com · Pro)
+  codex         signed in (katariahiten@gmail.com · Free)
+  antigravity   signed in (Google account)
+  github        signed in (@Oasis-but-better)
+  browser       later
+  push          off
+
+Workspaces (4)
+> pebble                2 repos  1 unread
+  oasis                 1 repo  1 unread
+  demo                  1 repo
+  handoff               1 repo  1 unread
+  + New workspace
+  Pair device
+  Settings
+
+→/Enter open · w switch workspace · s settings · 1/2/3 lanes · q quit
+
+=====
+
+[3]
+oasis  1 Machine  2 Workspace  3 Inbox  s Settings
+Inbox · workspace: pebble
+
+Inbox
+
+ All    Unread    Done 
+
+>   Antigravityoasis          1m   Handover receive, round 3: never lose a file the target ignores.
+        Antigravity is on it
+  ● Antigravityhandoff        3h   Handed over from MacBook Pro. Branch `feat/greeting` is checked out in: oasis-test/handoff.
+        Handoff note for feat/greeting (879031f) in oasis-test/handoff. No files changed. Done · Branched feat/greeting from main …
+  ● Antigravitypebble         9h   List the two repos in this workspace and the branch each is on.
+        Repos · pebble-backend: main · pebble-swift: fix/prune-past-days
+    Antigravitypebble         9h   In two short sentences: what does the pebble-backend repo do? Reply in Markdown.
+        The pebble-backend repo is the Django API and waitlist site for Pebble, a strength training journal.
+  ● Claude     oasis          20h  [fake:question] Pick a plan
+        Done. You said: sta
+    Claude     oasis          20h  [fake:reply-images] Add a share button
+        Done. You said: Add a share button
+
+Enter open · f filter · c or @ new ask · w current workspace
+
+1/2/3 lanes · w switch workspace · s settings · q quit

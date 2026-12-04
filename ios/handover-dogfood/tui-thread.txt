@@ -1,0 +1,114 @@
+[start]
+oasis  1 Machine  2 Workspace  3 Inbox  s Settings
+Machine · workspace: pebble
+
+MacBook Pro
+
+Daemon      v0.0.0+da1b887 · up 3h 50m · running
+Host        macbook-pro
+Tailscale   tail5d060f.ts.net
+Keep awake  holding (Always on)
+
+Agents
+  claude-code   signed in (hiten.a.kataria@gmail.com · Pro)
+  codex         signed in (katariahiten@gmail.com · Free)
+  antigravity   signed in (Google account)
+  github        signed in (@Oasis-but-better)
+  browser       later
+  push          off
+
+Workspaces (4)
+> pebble                2 repos  1 unread
+  oasis                 1 repo  1 unread
+  demo                  1 repo
+  handoff               1 repo  1 unread
+  + New workspace
+  Pair device
+  Settings
+
+→/Enter open · w switch workspace · s settings · 1/2/3 lanes · q quit
+
+=====
+
+[3]
+oasis  1 Machine  2 Workspace  3 Inbox  s Settings
+Inbox · workspace: pebble
+
+Inbox
+
+ All    Unread    Done 
+
+>   Antigravityoasis          1m   Handover receive, round 3: never lose a file the target ignores.
+        Antigravity is on it
+  ● Antigravityhandoff        3h   Handed over from MacBook Pro. Branch `feat/greeting` is checked out in: oasis-test/handoff.
+        Handoff note for feat/greeting (879031f) in oasis-test/handoff. No files changed. Done · Branched feat/greeting from main …
+  ● Antigravitypebble         9h   List the two repos in this workspace and the branch each is on.
+        Repos · pebble-backend: main · pebble-swift: fix/prune-past-days
+    Antigravitypebble         9h   In two short sentences: what does the pebble-backend repo do? Reply in Markdown.
+        The pebble-backend repo is the Django API and waitlist site for Pebble, a strength training journal.
+  ● Claude     oasis          20h  [fake:question] Pick a plan
+        Done. You said: sta
+    Claude     oasis          20h  [fake:reply-images] Add a share button
+        Done. You said: Add a share button
+
+Enter open · f filter · c or @ new ask · w current workspace
+
+1/2/3 lanes · w switch workspace · s settings · q quit
+
+=====
+
+[enter]
+oasis  1 Machine  2 Workspace  3 Inbox  s Settings
+Inbox · workspace: pebble
+
+Handover receive, round 3: never lose a file the target ignores.
+Antigravity · working
+
+You  1m
+Handover receive, round 3: never lose a file the target ignores.
+
+## Where
+- Work only in the git worktree `oasis-wt-handover-fix` (branch `fix/handover-verify`, head 506f960). Do not touch the `oasis`
+folder (the main checkout).
+- Code: `daemon/src/github/handoff.ts` (receive check phase ~lines 296-387, `oneLine` ~28), `daemon/src/github/handoff.test.ts`,
+`daemon/src/github/exec.ts`, `ios/Sources/Handover.swift`, `docs/protocol.md`, `docs/spec-m2-multi-mac.md` (section 4).
+- Commit on `fix/handover-verify` only. Never push. Never touch the daemon on port 7878.
+
+## Why
+`handoff.receive` checks the target's ignored files only against the snapshot commit. A review reproduced four ways an ignored
+file on the target is still lost.
+
+## Must fix
+1. **Base tree.** The receive first switches to the base `p.head`, then reads the snapshot. Check the ignored paths against both
+trees. Case: the source branch tracks `secret.env` and deleted it before the save; the target ignores its own `secret.env`. Today
+the receive succeeds and the file is gone.
+2. **File/folder clash.** Count a clash when a tree path equals an ignored path, or is a parent folder of it (`p/`), or the other
+way round. Cases: carrier has file `build`, target has ignored `build/precious`; carrier has `build/a`, target has ignored file
+`build`.
+3. **Case.** When `core.ignorecase` is true, compare paths without case. Case: carrier has `Secret.env`, target ignores
+`secret.env`.
+4. **Scale.** Do not list every ignored file in the repo (a big `node_modules` can pass the 64 MB buffer and fail with a raw
+error). Check only the paths in the two trees, for example `git ls-files -o -i --exclude-standard --directory` or `git
+check-ignore --stdin -z` on the tree paths and their parent folders.
+
+## Should fix
+5. Put the received/saved list before the git error text in the partial-failure detail, so the 1000-character cut never drops it.
+6. When the iOS flow is cancelled after `handoff.save` returns, delete the carrier on origin (or document that it stays). Document
+ what a cancel during receive leaves behind in `docs/spec-m2-multi-mac.md` and `docs/protocol.md`.
+7. Check `runActive` again after the fetch, before any change.
+
+## Done when
+- Each case in 1-3 is a test in `handoff.test.ts`: refused with `handoff_checkout_failed`, and the target file is unchanged.
+- A test shows the scale path does not read ignored files outside the trees.
+- `cd daemon && npx vitest run` passes.
+- `./scripts/verify.sh --full` prints `VERIFY PASS`.
+- One commit, plain message, no attribution lines.
+
+Reply with: the commit sha, one line per fix, and the verify line.
+
+
+Antigravity is on it. You get one reply when it is done.
+
+r reply · R reply in a new session · d done · F forward · i session · Esc back
+
+1/2/3 lanes · w switch workspace · s settings · q quit
