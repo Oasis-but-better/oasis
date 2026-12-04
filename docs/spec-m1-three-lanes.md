@@ -193,7 +193,7 @@ Lane D and Lane I touch disjoint files. Lane I starts at once on fixtures, then 
 
 ### Lane I: iOS (`ios-next/` only)
 
-**Navigation:** a segmented control under the header switches Machine, Workspace and Inbox. No tab bar. The header centre shows the current workspace; a tap opens a switcher sheet with unread counts. The slide-out sidebar goes; its items move to the Machine lane. Thread view is a pushed screen with back and a "more" glass circle.
+**Navigation:** a native bottom tab bar switches Machine, Workspace and Inbox; each lane keeps its own navigation stack. The Inbox composer rests on the tab bar and rides above the keyboard, which covers the tab bar. A pushed thread hides the tab bar. The header centre shows the current workspace; a tap opens a switcher sheet with unread counts. The slide-out sidebar goes; its items move to the Machine lane. Thread view is a pushed screen with back and a "more" glass circle.
 
 **Machine lane:** today's Home, MacReadiness, Machines, ProfileSettings content; agents installed and signed in (from `worker_clis`); GitHub; workspaces with unread counts; New workspace (today's NewWorkspace flow); push notifications row shown off.
 

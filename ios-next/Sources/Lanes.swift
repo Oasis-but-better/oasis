@@ -1,10 +1,18 @@
 import SwiftUI
 
-// The three lanes under one header: Machine, Workspace, Inbox. No tab bar.
+// The three lanes: Machine, Workspace, Inbox, in a native bottom tab bar.
 
 enum Lane: String, CaseIterable {
     case machine, workspace, inbox
     var title: String { rawValue.capitalized }
+    /// Iconoir glyph for the tab bar.
+    var icon: String {
+        switch self {
+        case .machine: "i-laptop"
+        case .workspace: "i-folder"
+        case .inbox: "i-mail"
+        }
+    }
 }
 
 enum WorkspaceTab: String, CaseIterable {
@@ -30,47 +38,9 @@ struct WorkspaceAvatar: View {
     }
 }
 
-/// The segmented control under the header. Inbox carries the unread count of the current workspace.
-struct LaneSwitcher: View {
-    @Binding var lane: Lane
-    var inboxUnread: Int
-    @Namespace private var pill
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(Lane.allCases, id: \.self) { l in
-                let on = l == lane
-                Button { withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { lane = l } } label: {
-                    HStack(spacing: 6) {
-                        Text(l.title).font(.sans(14, on ? .semibold : .medium, relativeTo: .subheadline))
-                        if l == .inbox && inboxUnread > 0 {
-                            Text("\(inboxUnread)").font(.sans(12, .semibold)).monospacedDigit()
-                                .foregroundStyle(T.onAccent).padding(.horizontal, 6).frame(minWidth: 18, minHeight: 18)
-                                .background(T.accent, in: Capsule())
-                        }
-                    }
-                    .foregroundStyle(on ? T.ink : T.ink2)
-                    .frame(maxWidth: .infinity, minHeight: 34)
-                    .background {
-                        if on {
-                            Capsule().fill(T.card).shadow(color: .black.opacity(0.06), radius: 2, y: 1)
-                                .matchedGeometryEffect(id: "pill", in: pill)
-                        }
-                    }
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(on ? .isSelected : [])
-            }
-        }
-        .padding(3)
-        .background(T.well, in: Capsule())
-    }
-}
-
-/// The root of the app's one navigation stack.
+/// The root of one lane's navigation stack.
 struct LanesView: View {
+    let lane: Lane
     @Environment(AppStore.self) private var store
     @Environment(Nav.self) private var nav
     @Environment(\.push) private var push
@@ -84,11 +54,8 @@ struct LanesView: View {
     private var ws: Workspace? { nav.currentWorkspace.flatMap { store.workspace($0) } ?? store.activeWorkspaces.first }
 
     var body: some View {
-        @Bindable var nav = nav
         VStack(spacing: 0) {
-            LaneSwitcher(lane: $nav.lane, inboxUnread: ws.map { store.inbox.unreadCount(workspace: $0.id) } ?? 0)
-                .padding(.horizontal, 16).padding(.top, 2).padding(.bottom, 8)
-            switch nav.lane {
+            switch lane {
             case .machine:
                 MachineLane()
             case .workspace:
@@ -99,11 +66,9 @@ struct LanesView: View {
         }
         .background(T.canvas)
         .floatingHeader {
-            if nav.lane == .machine { HeaderSpacer() } else {
-                CircleButton(icon: "home-simple", label: "Machine") { nav.lane = .machine }
-            }
+            HeaderSpacer()
         } center: {
-            if nav.lane == .machine { machinePill } else { workspacePill }
+            if lane == .machine { machinePill } else { workspacePill }
         } trailing: {
             trailing
         }
@@ -118,7 +83,7 @@ struct LanesView: View {
     }
 
     @ViewBuilder private var trailing: some View {
-        switch nav.lane {
+        switch lane {
         case .machine:
             CircleButton(icon: "settings", label: "Settings") { push(.settingsHome) }
         case .workspace:

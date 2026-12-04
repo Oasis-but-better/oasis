@@ -40,8 +40,6 @@ enum Screen: Equatable { case home, workspace(String) }
 @MainActor
 @Observable
 final class Nav {
-    static let stackKey = "lanes"
-
     var lane: Lane = .machine
     var wsTab: WorkspaceTab = .repos
     /// The workspace the Workspace and Inbox lanes show. Remembered between launches.
@@ -51,16 +49,16 @@ final class Nav {
     var initialRepos: [String: String] = [:]
     var initialPRState: PRState = .open
     private var pendingQuotasLaunch = false
-    private var paths: [String: [Route]] = [:]
+    /// One navigation stack per lane, as in a native tab bar.
+    private var paths: [Lane: [Route]] = [:]
 
     init() {
         guard let arg = UserDefaults.standard.string(forKey: "start") else { return }
-        let key = Self.stackKey
         switch arg {
         case "home": lane = .machine
-        case "settings": paths[key] = [.settingsHome]
-        case "profile": paths[key] = [.profile]
-        case "quotas": paths[key] = [.profile]; pendingQuotasLaunch = true
+        case "settings": paths[.machine] = [.settingsHome]
+        case "profile": paths[.machine] = [.profile]
+        case "quotas": paths[.machine] = [.profile]; pendingQuotasLaunch = true
         case let s where s.hasPrefix("lane:"):
             lane = Lane(rawValue: String(s.dropFirst(5))) ?? .machine
         case let s where s.hasPrefix("tab:"):
@@ -71,7 +69,7 @@ final class Nav {
             currentWorkspace = String(s.dropFirst(6))
         case let s where s.hasPrefix("thread:"):
             lane = .inbox
-            paths[key] = [.thread(String(s.dropFirst(7)))]
+            paths[.inbox] = [.thread(String(s.dropFirst(7)))]
         case let s where s.hasPrefix("workspace:"):
             lane = .workspace
             currentWorkspace = String(s.dropFirst(10))
@@ -86,18 +84,18 @@ final class Nav {
             let id = String(s.dropFirst(18))
             lane = .workspace
             currentWorkspace = id
-            paths[key] = [.workspaceSettings(id)]
+            paths[.workspace] = [.workspaceSettings(id)]
         case let s where s.hasPrefix("files:"):
             let id = String(s.dropFirst(6))
             lane = .workspace
             currentWorkspace = id
-            paths[key] = [.files(workspace: id, path: "")]
+            paths[.workspace] = [.files(workspace: id, path: "")]
         case let s where s.hasPrefix("commitGraph:"):
             let parts = String(s.dropFirst(12)).split(separator: "|", maxSplits: 1).map(String.init)
             if parts.count == 2 {
                 lane = .workspace
                 currentWorkspace = parts[0]
-                paths[key] = [.commitGraph(workspace: parts[0], repo: parts[1])]
+                paths[.workspace] = [.commitGraph(workspace: parts[0], repo: parts[1])]
             }
         case let s where s.hasPrefix("repoPRs:"):
             let parts = String(s.dropFirst(8)).split(separator: "|", maxSplits: 2).map(String.init)
@@ -105,14 +103,14 @@ final class Nav {
                 lane = .workspace
                 currentWorkspace = parts[0]
                 let st: PRState = parts.count > 2 && parts[2] == "merged" ? .merged : parts.count > 2 && parts[2] == "closed" ? .closed : .open
-                paths[key] = [.repoPRs(workspace: parts[0], repo: parts[1])]
+                paths[.workspace] = [.repoPRs(workspace: parts[0], repo: parts[1])]
                 if st != .open { initialPRState = st }
             }
         default: break
         }
     }
 
-    var path: Binding<[Route]> { Binding(get: { self.paths[Self.stackKey] ?? [] }, set: { self.paths[Self.stackKey] = $0 }) }
+    func path(_ lane: Lane) -> Binding<[Route]> { Binding(get: { self.paths[lane] ?? [] }, set: { self.paths[lane] = $0 }) }
 
     func consumeQuotasLaunch() -> Bool {
         defer { pendingQuotasLaunch = false }
@@ -125,12 +123,12 @@ final class Nav {
             case .home: lane = .machine
             case .workspace(let id): currentWorkspace = id; lane = .workspace
             }
-            paths[Self.stackKey] = []
+            paths[lane] = []
         }
     }
 
     func push(_ route: Route) {
-        paths[Self.stackKey, default: []].append(route)
+        paths[lane, default: []].append(route)
     }
 }
 
@@ -205,26 +203,37 @@ struct ScreenStack: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        let machine = nav.lane == .machine ? store.selectedMachineID : store.machine(of: nav.currentWorkspace ?? "")
-        NavigationStack(path: nav.path) {
-            LanesView()
-                .navigationDestination(for: Route.self) { route in
-                    switch route {
-                    case .workspaceSettings(let id): WorkspaceSettingsView(id: id)
-                    case .repoPRs(let ws, let repo): RepoPRsView(workspace: ws, repo: repo, initialState: nav.initialPRState)
-                    case .ghPR(let ws, let repo, let number): GhPRDetailView(workspace: ws, repo: repo, number: number)
-                    case .files(let ws, let path): FileBrowserView(workspace: ws, path: path)
-                    case .terminal(let ws): TerminalScreen(workspace: ws)
-                    case .file(let ws, let path): FilePreviewView(workspace: ws, path: path)
-                    case .commitGraph(let ws, let repo): CommitGraphView(workspace: ws, repo: repo)
-                    case .commit(let ws, let repo, let sha): CommitDetailView(workspace: ws, repo: repo, sha: sha)
-                    case .settings(let page): SettingsPageView(page: page)
-                    case .settingsHome: SettingsView()
-                    case .profile: ProfileView()
-                    case .thread(let id): InboxThreadView(id: id)
+        @Bindable var nav = nav
+        let ws = nav.currentWorkspace ?? store.activeWorkspaces.first?.id
+        let machine = nav.lane == .machine ? store.selectedMachineID : store.machine(of: ws ?? "")
+        // The three lanes are a native tab bar. Each lane keeps its own navigation stack.
+        TabView(selection: $nav.lane) {
+            ForEach(Lane.allCases, id: \.self) { lane in
+                Tab(lane.title, image: lane.icon, value: lane) {
+                    NavigationStack(path: nav.path(lane)) {
+                        LanesView(lane: lane)
+                            .navigationDestination(for: Route.self) { route in
+                                switch route {
+                                case .workspaceSettings(let id): WorkspaceSettingsView(id: id)
+                                case .repoPRs(let ws, let repo): RepoPRsView(workspace: ws, repo: repo, initialState: nav.initialPRState)
+                                case .ghPR(let ws, let repo, let number): GhPRDetailView(workspace: ws, repo: repo, number: number)
+                                case .files(let ws, let path): FileBrowserView(workspace: ws, path: path)
+                                case .terminal(let ws): TerminalScreen(workspace: ws)
+                                case .file(let ws, let path): FilePreviewView(workspace: ws, path: path)
+                                case .commitGraph(let ws, let repo): CommitGraphView(workspace: ws, repo: repo)
+                                case .commit(let ws, let repo, let sha): CommitDetailView(workspace: ws, repo: repo, sha: sha)
+                                case .settings(let page): SettingsPageView(page: page)
+                                case .settingsHome: SettingsView()
+                                case .profile: ProfileView()
+                                case .thread(let id): InboxThreadView(id: id)
+                                }
+                            }
                     }
                 }
+                .badge(lane == .inbox ? (ws.map { store.inbox.unreadCount(workspace: $0) } ?? 0) : 0)
+            }
         }
+        .tint(T.accent)
         .environment(\.push) { nav.push($0) }
         .environment(\.machine, machine)
     }

@@ -71,6 +71,7 @@ struct InboxThreadView: View {
                 }
             }
         }
+        .toolbarVisibility(.hidden, for: .tabBar)
         .task(id: id) {
             store.loadInboxThread(id)
             store.readInbox(id)

@@ -38,8 +38,14 @@ private struct KeyboardBar<Bar: View>: ViewModifier {
 }
 
 extension View {
-    /// A bottom bar that always sits above the keyboard.
+    /// A bottom bar that always sits above the keyboard, in a pushed view with no tab bar.
     func keyboardBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View { modifier(KeyboardBar(bar: bar())) }
+
+    /// A bottom bar on a tab's root view: it rests on the tab bar, and the system's keyboard avoidance carries
+    /// it above the keyboard, which covers the tab bar while it is up.
+    func tabBarComposer<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
+        safeAreaInset(edge: .bottom, spacing: 0) { bar() }
+    }
 }
 
 /// The inbox's new-job bar. Typing `@` lists the agents enabled in this workspace; picking one shows a chip.

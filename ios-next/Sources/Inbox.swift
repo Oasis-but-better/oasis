@@ -299,7 +299,7 @@ struct InboxView: View {
         .background(T.canvas)
         .scrollDismissesKeyboard(.interactively)
         .task(id: filter) { if filter == .done { store.loadInboxThreads(ws.id, filter: .done) } }
-        .keyboardBar {
+        .tabBarComposer {
             Composer(ws: ws, sending: sending) { agent, text in
                 sending = true
                 defer { sending = false }
