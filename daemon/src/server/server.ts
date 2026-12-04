@@ -22,7 +22,7 @@ import type { Tailnet, TailnetIdentity, TailnetPeer, TailnetSelf, TailnetWho } f
 
 export const READ_COMMANDS = [
   "repo.overview", "repo.prs", "pr.view", "github.repos", "fs.browse", "fs.list", "fs.read", "repo.graph", "repo.commit", "workspace.inspect",
-  "inbox.threads", "inbox.thread", "inbox.session", "blob.read",
+  "inbox.threads", "inbox.thread", "inbox.session", "inbox.search", "blob.read",
 ] as const;
 export type ReadCommandName = (typeof READ_COMMANDS)[number];
 
@@ -45,11 +45,12 @@ const READ_ENTITY = {
   "inbox.threads": "inbox_threads",
   "inbox.thread": "inbox_thread",
   "inbox.session": "inbox_session",
+  "inbox.search": "inbox_search",
   "blob.read": "blob",
 } as const;
 
 function readId(cmd: ReadCommandName, args: unknown): string {
-  const a = args as { workspace?: string; repo?: string; state?: string; cursor?: string; number?: number; path?: string; offset?: number; sha?: string; thread?: string; filter?: string; sha256?: string };
+  const a = args as { workspace?: string; repo?: string; state?: string; cursor?: string; number?: number; path?: string; offset?: number; sha?: string; thread?: string; filter?: string; sha256?: string; query?: string; limit?: number };
   switch (cmd) {
     case "github.repos": return "global";
     case "fs.browse": return a.path ?? "";
@@ -64,6 +65,7 @@ function readId(cmd: ReadCommandName, args: unknown): string {
     case "inbox.threads": return `${a.workspace}|${a.filter}|${a.cursor ?? "0"}`;
     case "inbox.thread":
     case "inbox.session": return a.thread ?? "";
+    case "inbox.search": return `${a.workspace ?? ""}|${a.query ?? ""}|${a.limit ?? 0}`;
     case "blob.read": return `${a.sha256}|${a.offset ?? 0}`;
   }
 }

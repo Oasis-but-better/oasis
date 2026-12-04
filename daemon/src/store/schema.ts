@@ -149,4 +149,27 @@ CREATE TABLE runs (
 CREATE INDEX runs_thread ON runs (thread, started_at);
 `,
   },
+  {
+    id: 5,
+    name: "full_thread_titles",
+    // Titles were cut at 80 characters with an ellipsis. Restore the first line of the first message
+    // where it fits in the new 200-character limit and starts with the old cut title.
+    sql: `
+UPDATE threads SET title = (
+  SELECT trim(CASE WHEN instr(m.body, char(10)) > 0 THEN substr(m.body, 1, instr(m.body, char(10)) - 1) ELSE m.body END)
+  FROM messages m WHERE m.thread = threads.id ORDER BY m.seq LIMIT 1
+)
+WHERE title LIKE '%…'
+  AND length(title) <= 80
+  AND (
+    SELECT length(trim(CASE WHEN instr(m.body, char(10)) > 0 THEN substr(m.body, 1, instr(m.body, char(10)) - 1) ELSE m.body END))
+    FROM messages m WHERE m.thread = threads.id ORDER BY m.seq LIMIT 1
+  ) BETWEEN length(title) AND 200
+  AND instr(
+    (SELECT trim(CASE WHEN instr(m.body, char(10)) > 0 THEN substr(m.body, 1, instr(m.body, char(10)) - 1) ELSE m.body END)
+     FROM messages m WHERE m.thread = threads.id ORDER BY m.seq LIMIT 1),
+    substr(title, 1, length(title) - 1)
+  ) = 1;
+`,
+  },
 ];

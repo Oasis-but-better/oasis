@@ -201,7 +201,7 @@ export function createInboxHandlers(deps: InboxDeps): AnyHandler[] {
   return [send, reply, done, reopen, forward, read, agentReply, agentAsk, agentSearch] as unknown as AnyHandler[];
 }
 
-/** Answers `inbox.threads`, `inbox.thread`, `inbox.session` and `blob.read`. */
+/** Answers `inbox.threads`, `inbox.thread`, `inbox.session`, `inbox.search` and `blob.read`. */
 export function createInboxReader(deps: { inbox: InboxStore; blobs: BlobStore; store: Store; resumeCommand?: (agent: InboxAgent, session: string, folder: string) => string | undefined }) {
   const { inbox, blobs, store } = deps;
   const exists = (id: string) => {
@@ -217,6 +217,7 @@ export function createInboxReader(deps: { inbox: InboxStore; blobs: BlobStore; s
       const resume = t.session ? deps.resumeCommand?.(t.agent, t.session, folder) : undefined;
       return inbox.sessionView(a.thread, folder, resume);
     },
+    search: (a: CommandArgs<"inbox.search">) => ({ query: a.query, hits: inbox.search(a.workspace, a.query, a.limit ?? 20) }),
     blob(a: CommandArgs<"blob.read">) {
       const meta = inbox.blobMeta(a.sha256);
       if (!meta || !blobs.has(a.sha256)) throw new Error("unknown_blob");

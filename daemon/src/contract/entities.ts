@@ -3,7 +3,7 @@
 import type { KeepAwakeMode, MergeMethod, WorkerProvider } from "./common.ts";
 import type { UnpushedWork } from "../github/git.ts";
 import type {
-  BlobChunk, InboxSession, InboxThreadView, InboxThreadsPage, Message, Preapproved, Thread, WorkspaceAgents,
+  BlobChunk, InboxSearch, InboxSession, InboxThreadView, InboxThreadsPage, Message, Preapproved, Thread, WorkspaceAgents,
 } from "./inbox.ts";
 
 /** The owner's Tailscale identity. */
@@ -434,6 +434,7 @@ export interface EntityMap {
   inbox_threads: InboxThreadsPage;
   inbox_thread: InboxThreadView;
   inbox_session: InboxSession;
+  inbox_search: InboxSearch;
   blob: BlobChunk;
 }
 
@@ -444,5 +445,5 @@ export const ENTITY_NAMES = [
   "worker_cli", "tool", "readiness", "keep_awake", "machine_status", "github_login", "github_accounts", "github_repos",
   "repo_overview", "repo_prs", "gh_pr", "repo_check", "fs_dir", "fs_file", "host_dir", "workspace_inspect",
   "repo_graph", "repo_commit", "terminal",
-  "thread", "message", "inbox_threads", "inbox_thread", "inbox_session", "blob",
+  "thread", "message", "inbox_threads", "inbox_thread", "inbox_session", "inbox_search", "blob",
 ] as const satisfies readonly EntityName[];

@@ -130,3 +130,29 @@ describe("afterCommit", () => {
     expect(seen).toEqual(["now"]);
   });
 });
+
+describe("migration 5: full thread titles", () => {
+  it("restores titles cut at 80 characters and leaves the rest alone", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { MIGRATIONS } = await import("./schema.ts");
+    store.close();
+    const db = new DatabaseSync(join(dir, "oasis.db"));
+    const long = "In two short sentences: what does the pebble-backend repo do? Reply in Markdown.";
+    const cut = `${long.slice(0, 79).trimEnd()}…`;
+    const huge = "y".repeat(250);
+    const add = (id: string, title: string, body: string) => {
+      db.prepare("INSERT INTO threads (id, workspace, agent, title, status, created_at, updated_at) VALUES (?, 'w', 'antigravity', ?, 'replied', 't', 't')").run(id, title);
+      db.prepare("INSERT INTO messages (id, thread, seq, sender, kind, body, created_at) VALUES (?, ?, 1, 'owner', 'ask', ?, 't')").run(`m-${id}`, id, body);
+    };
+    add("a", cut, `${long}\nsecond line`);
+    add("b", `${huge.slice(0, 79)}…`, huge);
+    add("c", "Fix the build", "Fix the build");
+    db.exec(MIGRATIONS.find((m) => m.id === 5)!.sql);
+    const title = (id: string) => (db.prepare("SELECT title FROM threads WHERE id = ?").get(id) as { title: string }).title;
+    expect(title("a")).toBe(long);
+    expect(title("b")).toBe(`${huge.slice(0, 79)}…`);
+    expect(title("c")).toBe("Fix the build");
+    db.close();
+    store = new Store({ dataDir: dir, clock: fixedClock(), knownSecrets: () => [] });
+  });
+});

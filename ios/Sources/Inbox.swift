@@ -328,8 +328,8 @@ private struct InboxRow: View {
                     Spacer(minLength: 8)
                     Text(thread.lastAt.inboxStamp).font(.sans(12, relativeTo: .caption)).foregroundStyle(T.ink3)
                 }
-                Text(thread.title).font(.sans(15)).foregroundStyle(T.ink).lineLimit(2)
-                status.font(.sans(14, relativeTo: .subheadline)).lineLimit(2)
+                Text(thread.title).font(.sans(15)).foregroundStyle(T.ink).fixedSize(horizontal: false, vertical: true)
+                status.font(.sans(14, relativeTo: .subheadline)).fixedSize(horizontal: false, vertical: true)
             }
             if thread.unread {
                 Circle().fill(T.accent).frame(width: 9, height: 9).padding(.top, 6).accessibilityLabel("Unread")
