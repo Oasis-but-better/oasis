@@ -26,11 +26,11 @@ export function mcpLaunchCommand(): { command: string; args: string[] } {
   return { command: process.execPath, args: [...loader, main, "mcp-mail"] };
 }
 
-export function createAdapters(opts: { fake?: boolean; run?: CliRunner; dev?: boolean }): Record<InboxAgent, Adapter> {
+export function createAdapters(opts: { fake?: boolean; run?: CliRunner; dev?: boolean; agyModel?: string }): Record<InboxAgent, Adapter> {
   if (opts.fake) return { "claude-code": fakeAdapter("claude-code"), antigravity: fakeAdapter("antigravity") };
   return {
     "claude-code": claudeAdapter,
-    antigravity: agyAdapter({ mcpName: opts.dev ? "oasis-dev" : "oasis", ...(opts.run ? { run: opts.run } : {}) }),
+    antigravity: agyAdapter({ mcpName: opts.dev ? "oasis-dev" : "oasis", ...(opts.run ? { run: opts.run } : {}), ...(opts.agyModel ? { model: opts.agyModel } : {}) }),
   };
 }
 

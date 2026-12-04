@@ -54,6 +54,8 @@ export interface DaemonOptions {
   ptySpawner?: PtySpawner;
   /** Both agents are the fake one (`OASIS_FAKE_AGENTS=1`). */
   fakeAgents?: boolean;
+  /** Antigravity model id (`OASIS_AGY_MODEL`); default `gemini-4-hydrogen-medium`. */
+  agyModel?: string;
   /** The dev daemon: loopback only, no tailnet listener, its own agy MCP name. */
   dev?: boolean;
   agentSpawner?: Spawner;
@@ -294,7 +296,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
 
     const inbox = new InboxStore(store, clock, bus);
     const blobs = new BlobStore(store.dataDir);
-    const adapters = createAdapters({ fake: opts.fakeAgents === true, dev: opts.dev === true, ...(opts.cliRunner ? { run: opts.cliRunner } : {}) });
+    const adapters = createAdapters({ fake: opts.fakeAgents === true, dev: opts.dev === true, ...(opts.agyModel ? { agyModel: opts.agyModel } : {}), ...(opts.cliRunner ? { run: opts.cliRunner } : {}) });
     let serverRef: OasisServer | undefined;
     let listenPort = opts.port ?? 7878;
     const agents = new AgentRunner({
