@@ -239,13 +239,13 @@ struct NewWorkspaceSheet: View {
                                 Icon(r.isPrivate ? "lock" : "github", size: 18, color: r.isPrivate ? T.warning : T.ink2).frame(width: 22)
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) {
-                                        Text(r.id).font(.mono(13.5, .medium)).foregroundStyle(T.ink).lineLimit(1).truncationMode(.middle)
+                                        Text(r.id).font(.mono(13.5, .medium)).foregroundStyle(T.ink).fixedSize(horizontal: false, vertical: true)
                                         if r.role != "owner" {
                                             Tag(text: r.role, color: T.ink2)
                                         }
                                     }
                                     let meta = [r.isPrivate ? "Private" : "Public", r.updatedAt?.shortAgo, r.description].compactMap { $0 }.filter { !$0.isEmpty }
-                                    Text(meta.joined(separator: " · ")).font(.sans(12.5)).foregroundStyle(T.ink2).lineLimit(1)
+                                    Text(meta.joined(separator: " · ")).font(.sans(12.5)).foregroundStyle(T.ink2).fixedSize(horizontal: false, vertical: true)
                                 }
                                 Spacer(minLength: 8)
                                 Icon(picked.contains(r.id) ? "check-circle" : "circle", size: 20,
