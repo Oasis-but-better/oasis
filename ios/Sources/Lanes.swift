@@ -102,8 +102,12 @@ struct LanesView: View {
             HStack(spacing: 8) {
                 if let ws { WorkspaceAvatar(name: ws.name, size: 24) }
                 if let ws, store.link(of: ws.machine) != .live { StatusDot(color: store.link(of: ws.machine).color) }
-                Text(ws?.name ?? "No workspace").font(.sans(15, .semibold)).foregroundStyle(T.ink).lineLimit(1)
-                if let ws, store.multiMac { Text(store.machineLabel(ws.machine)).font(.sans(13)).foregroundStyle(T.ink3).lineLimit(1) }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(ws?.name ?? "No workspace").font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                    // The Mac goes under the name, so neither is cut short.
+                    if let ws, store.multiMac { Text(store.machineLabel(ws.machine)).font(.sans(11)).foregroundStyle(T.ink3) }
+                }
+                .lineLimit(1).minimumScaleFactor(0.75)
                 Icon("nav-arrow-down", size: 14, color: T.ink3)
                 if others > 0 {
                     Text("\(others)").font(.sans(12, .semibold)).monospacedDigit().foregroundStyle(T.onAccent)

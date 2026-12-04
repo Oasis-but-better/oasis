@@ -9,7 +9,7 @@ struct WorkspaceLane: View {
 
     var body: some View {
         WorkspaceReposTab(ws: ws, selectedRepo: $selectedRepo, sheet: $sheet)
-            .id(ws.id)
+            .id(ws.ref)
     }
 }
 

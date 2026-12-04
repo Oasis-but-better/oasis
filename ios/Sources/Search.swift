@@ -98,7 +98,7 @@ struct SearchSheet: View {
                     if !workspaces.isEmpty {
                         SectionLabel(text: "Workspaces")
                         Card {
-                            ForEach(Array(workspaces.enumerated()), id: \.element.id) { i, ws in
+                            ForEach(Array(workspaces.enumerated()), id: \.element.ref) { i, ws in
                                 if i > 0 { Hairline() }
                                 Button {
                                     dismiss()

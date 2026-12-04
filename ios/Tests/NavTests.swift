@@ -95,6 +95,15 @@ final class NavTests: XCTestCase {
         XCTAssertEqual(d.string(forKey: Nav.workspaceKey), "mini/demo")
     }
 
+    func testQualifiedLaunchArgWinsOverAStoredBareId() {
+        let d = defaults()
+        d.set("demo", forKey: Nav.workspaceKey)
+        let nav = Nav(defaults: d, start: "workspace:book/demo")
+        nav.resolvePending(resolver)
+        XCTAssertEqual(nav.currentWorkspace, book)
+        XCTAssertEqual(d.string(forKey: Nav.workspaceKey), "book/demo")
+    }
+
     func testComposeTargetOrder() {
         func ws(_ m: String, _ id: String) -> Workspace {
             Workspace(id: id, name: id, repo: "local", folder: "/x", machine: m, repos: [])

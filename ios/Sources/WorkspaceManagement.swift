@@ -191,9 +191,10 @@ struct ArchivedSheet: View {
         NavigationStack {
             Page {
                 Card {
-                    ForEach(Array(store.archivedWorkspaces.enumerated()), id: \.element.id) { i, ws in
+                    ForEach(Array(store.archivedWorkspaces.enumerated()), id: \.element.ref) { i, ws in
                         if i > 0 { Hairline(inset: 16) }
-                        Row(icon: ws.hasGithubRepo ? "github" : "archive", title: ws.name, detail: ws.folder) {
+                        Row(icon: ws.hasGithubRepo ? "github" : "archive", title: ws.name,
+                            detail: store.multiMac ? "\(store.machineLabel(ws.machine)) · \(ws.folder.abbreviatingHome)" : ws.folder) {
                             Button("Restore") { store.restore(ws.ref) }
                             .buttonStyle(.oasis(.secondary, compact: true))
                         }

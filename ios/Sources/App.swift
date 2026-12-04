@@ -85,7 +85,8 @@ final class Nav {
     func resolvePending(_ resolve: NavResolver) {
         if let bare = pendingBare, let r = resolve.workspace(bare) {
             pendingBare = nil
-            currentWorkspace = r
+            // A qualified launch arg already picked the workspace; the stored id only gets rewritten.
+            if currentWorkspace == nil { currentWorkspace = r }
         }
         if let arg = pendingStart, apply(start: arg, resolve: resolve) { pendingStart = nil }
     }
@@ -211,6 +212,7 @@ final class Nav {
             guard store.machine(for: mac) != nil else { store.flash("That Mac is not paired", error: true); return }
             let ref = ThreadRef(machine: mac, id: id)
             if store.inbox.threads[ref] != nil { openThread(ref); return }
+            guard store.link(of: mac) == .live else { store.flash("\(store.machineLabel(mac)) is not connected", error: true); return }
             let failed = Flag()
             store.live?.read("inbox.thread", .obj(["thread": .string(id)]), machine: mac) { _ in failed.value = true }
             Task { @MainActor in

@@ -120,6 +120,7 @@ The owner tags an agent in a workspace (`@Claude`, `@Antigravity`) and sends an 
 
 - **Listeners:** `127.0.0.1:7878` and the Mac's Tailscale IPv4 address (`port 7878`). Browsers (requests with `Origin`) are refused.
 - **Identity:** Connections on the Tailscale IP are checked via `tailscale whois --json`; only nodes belonging to the Mac's own Tailscale account (`Self.UserID`) are accepted without a pairing code.
+- **Workspace identity:** A workspace in the app is the pair (machine id, workspace id). Workspace ids are unique per Mac only.
 - **QR Deep Link:** `oasis setup` and `oasis pair` render a scannable QR code and URL `oasis://connect?host=<MagicDNS>` so the app's own scanner or the iPhone Camera opens Oasis and connects directly over the tailnet even when off local Wi-Fi.
 - **Workspace and thread links:** `oasis://workspace?mac=<machine id>&id=<workspace id>[&repo=<repo>]` opens the Workspace tab on that workspace. `oasis://thread?mac=<machine id>&id=<thread id>` opens the thread. An unpaired `mac` shows "That Mac is not paired"; a missing workspace or thread shows "Not found on <Mac>".
 - **Multi-Mac Discovery:** `snapshot.peers` lists other online macOS nodes on the same tailnet responding on port 7878; the app connects to them automatically.
