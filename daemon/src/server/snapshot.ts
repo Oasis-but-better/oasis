@@ -1,7 +1,7 @@
 // Builds the `snapshot` frame from the store's state tables.
 
 import type {
-  KeepAwakeState, MachineStatus, PlanLimit, ReadinessCheck, Repo, Settings, SnapshotFrame, TailnetPeerInfo, ToolStatus, Thread, WorkerCliStatus, Workspace,
+  GithubAccount, KeepAwakeState, MachineStatus, PairedDevice, PlanLimit, ReadinessCheck, Repo, Settings, SnapshotFrame, TailnetDevice, TailnetOwner, TailnetPeerInfo, ToolStatus, Thread, WorkerCliStatus, Workspace,
 } from "../contract/index.ts";
 import { WORKER_PROVIDERS, isActiveProvider } from "../contract/index.ts";
 import type { Store } from "../store/index.ts";
@@ -35,6 +35,20 @@ function cleanSettings(s: Settings): Settings {
   return out;
 }
 
+export interface SnapshotExtras {
+  owner?: TailnetOwner;
+  devices?: TailnetDevice[];
+  githubAccounts?: GithubAccount[];
+}
+
+/** Non-revoked tokens by device name. Agent run tokens and hashes are left out. */
+export function pairedDevices(store: Store): PairedDevice[] {
+  return store
+    .listTokens()
+    .filter((t) => t.revoked_at === null && !t.device.startsWith("agent:"))
+    .map((t) => ({ device: t.device, created_at: t.created_at }));
+}
+
 export function buildSnapshot(
   store: Store,
   machine: MachineInfo,
@@ -46,6 +60,7 @@ export function buildSnapshot(
   keepAwake?: () => KeepAwakeState | undefined,
   machineStatus?: () => MachineStatus | undefined,
   threads?: () => Thread[],
+  extras: SnapshotExtras = {},
 ): SnapshotFrame {
   const workspaces = store.list<Workspace>("workspaces").map((w) => {
     const repos = store.list<Repo>("repos", w.id);
@@ -72,7 +87,11 @@ export function buildSnapshot(
     ...(keepAwake?.() ? { keep_awake: keepAwake() } : {}),
     ...(machineStatus?.() ? { machine_status: machineStatus() } : {}),
     ...(githubLogin ? { github_login: githubLogin } : {}),
+    ...(extras.githubAccounts ? { github_accounts: extras.githubAccounts } : {}),
     peers,
+    ...(extras.owner ? { owner: extras.owner } : {}),
+    ...(extras.devices ? { devices: extras.devices } : {}),
+    paired: pairedDevices(store),
     ...(threads ? { threads: threads() } : {}),
   };
 }

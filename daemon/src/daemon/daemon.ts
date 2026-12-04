@@ -21,13 +21,14 @@ import { resolvePaths } from "../cli/paths.ts";
 import type { Runner } from "../cli/runner.ts";
 import { agyUsageReader, claudeUsageReader, codexUsageReader } from "./claudeUsage.ts";
 import { resolveCli, type AppFs } from "./desktopApps.ts";
+import { createGithubAuth } from "./githubAuth.ts";
 import { createGithubLogin } from "./githubLogin.ts";
 import { createOpenAppHandler } from "./openApp.ts";
 import { KeepAwake, realSpawner, type AwakeSpawner } from "./keepAwake.ts";
 import { readMachineStatus, STATUS_EVERY_MS } from "./machineStatus.ts";
 import { runReadiness, setupChecks } from "./readiness.ts";
 import { LIMITS_EVERY_MS, Refresher, createRefreshHandler, startEvery } from "./refresh.ts";
-import { createMachineHandlers, createReader, createSettingsHandlers, wrapCreateReplies } from "./handlers.ts";
+import { createGithubAuthHandlers, createMachineHandlers, createReader, createSettingsHandlers, wrapCreateReplies } from "./handlers.ts";
 import { probeTools } from "./toolStatus.ts";
 import { probeWorkerClis } from "./workerStatus.ts";
 import { workerHome, workerHomeEnv } from "./workerHomes.ts";
@@ -226,11 +227,19 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       machine: readStatus,
     }, clock);
 
+    const githubLogin = opts.cliRunner
+      ? createGithubLogin(opts.cliRunner, clock, (login) => bus.emit("state", { entity: "github_login", id: "global", value: login ?? null }), (accounts) => bus.emit("state", { entity: "github_accounts", id: "global", value: accounts }))
+      : undefined;
+    githubLoginRef = githubLogin;
+
     const all = wrapCreateReplies([
       ...createWorkspaceHandlers({ manager: workspaces }),
       ...createRepoAndPrHandlers({ gh, repos, clock }),
       ...createSettingsHandlers(),
       ...(opts.cliRunner ? createMachineHandlers(opts.cliRunner) : []),
+      ...(opts.cliRunner && githubLogin
+        ? createGithubAuthHandlers(createGithubAuth({ runner: opts.cliRunner, github: githubLogin }))
+        : []),
       ...(opts.cliRunner ? [createOpenAppHandler({ run: opts.cliRunner, ...(opts.appFs ? { fs: opts.appFs } : {}), home: userHome })] : []),
       createRefreshHandler(refresher),
     ]);
@@ -268,10 +277,6 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       stops.push(() => clearInterval(timer));
     }
 
-    const githubLogin = opts.cliRunner
-      ? createGithubLogin(opts.cliRunner, clock, (login) => bus.emit("state", { entity: "github_login", id: "global", value: login ?? null }))
-      : undefined;
-    githubLoginRef = githubLogin;
     void githubLogin?.refresh().then(() => afterCliProbe());
 
     const machine: MachineInfo = {
@@ -314,7 +319,9 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       clock,
       machine,
       port: opts.port ?? 7878,
-      ...(opts.tailnet ? { tailnet: opts.tailnet } : opts.cliRunner && !opts.dev ? { tailnet: createTailnet({ runner: opts.cliRunner, port: opts.port && opts.port > 0 ? opts.port : 7878 }) } : {}),
+      // The dev daemon reads the tailnet identity but never binds a tailnet listener.
+      ...(opts.tailnet ? { tailnet: opts.tailnet } : opts.cliRunner ? { tailnet: createTailnet({ runner: opts.cliRunner, port: opts.port && opts.port > 0 ? opts.port : 7878 }) } : {}),
+      ...(opts.dev ? { tailnetListen: false } : {}),
       handlers: all,
       reader: createReader({
         store,
@@ -333,7 +340,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       machineStatus: () => machineStatus,
       threads: () => inbox.snapshotThreads(),
       terminal,
-      ...(githubLogin ? { githubLogin: githubLogin.get } : {}),
+      ...(githubLogin ? { githubLogin: githubLogin.get, githubAccounts: githubLogin.accounts } : {}),
     });
 
     if (opts.cliRunner) {

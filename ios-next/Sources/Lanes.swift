@@ -1,14 +1,13 @@
 import SwiftUI
 
-// The three lanes (Machine, Workspace, Inbox) and Settings, in a native bottom tab bar.
+// Inbox, Workspace and Settings, in a native bottom tab bar. Mac details live in Settings.
 
 enum Lane: String, CaseIterable {
-    case machine, workspace, inbox, settings
+    case inbox, workspace, settings
     var title: String { rawValue.capitalized }
     /// Iconoir glyph for the tab bar.
     var icon: String {
         switch self {
-        case .machine: "i-laptop"
         case .workspace: "i-folder"
         case .inbox: "i-mail"
         case .settings: "i-settings"
@@ -48,7 +47,6 @@ struct LanesView: View {
     @Environment(\.openURL) private var openURL
     @State private var showSwitcher = false
     @State private var showSearch = false
-    @State private var showMachines = false
     @State private var wsSheet: WorkspaceSheet?
     @State private var selectedRepo: String?
 
@@ -57,8 +55,6 @@ struct LanesView: View {
     var body: some View {
         VStack(spacing: 0) {
             switch lane {
-            case .machine:
-                MachineLane()
             case .workspace:
                 if let ws { WorkspaceLane(ws: ws, selectedRepo: $selectedRepo, sheet: $wsSheet) } else { noWorkspace }
             case .inbox:
@@ -72,7 +68,6 @@ struct LanesView: View {
             HeaderSpacer()
         } center: {
             switch lane {
-            case .machine: machinePill
             case .settings: HeaderTitle(title: "Settings")
             default: workspacePill
             }
@@ -81,7 +76,6 @@ struct LanesView: View {
         }
         .sheet(isPresented: $showSwitcher) { WorkspaceSwitcherSheet() }
         .sheet(isPresented: $showSearch) { SearchSheet() }
-        .sheet(isPresented: $showMachines) { MachinePane() }
         .modifier(WorkspaceSheetsModifier(ws: ws, sheet: $wsSheet) { nav.show(.home) })
         .onChange(of: ws?.id) { _, id in selectedRepo = id.flatMap { nav.initialRepos[$0] } ?? (self.ws.map { $0.isMultiRepo ? nil : $0.allRepos.first } ?? nil) }
         .onAppear {
@@ -91,7 +85,7 @@ struct LanesView: View {
 
     @ViewBuilder private var trailing: some View {
         switch lane {
-        case .machine, .settings:
+        case .settings:
             HeaderSpacer()
         case .workspace:
             HStack(spacing: 8) {
@@ -106,26 +100,12 @@ struct LanesView: View {
         }
     }
 
-    private var machinePill: some View {
-        Button { showMachines = true } label: {
-            HStack(spacing: 8) {
-                StatusDot(color: store.link(of: store.selectedMachineID).color)
-                Text(store.selectedMachine?.label ?? store.primaryMachineLabel)
-                    .font(.sans(15, .semibold)).foregroundStyle(T.ink).lineLimit(1)
-                if store.machines.count > 1 { Icon("nav-arrow-down", size: 14, color: T.ink3) }
-            }
-            .padding(.horizontal, 16).frame(height: 44)
-            .glass(22)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Machine: \(store.selectedMachine?.label ?? store.primaryMachineLabel)")
-    }
-
     private var workspacePill: some View {
         let others = store.activeWorkspaces.filter { $0.id != ws?.id }.reduce(0) { $0 + store.inbox.unreadCount(workspace: $1.id) }
         return Button { showSwitcher = true } label: {
             HStack(spacing: 8) {
                 if let ws { WorkspaceAvatar(name: ws.name, size: 24) }
+                if let ws, store.link(of: ws.machine) != .live { StatusDot(color: store.link(of: ws.machine).color) }
                 Text(ws?.name ?? "No workspace").font(.sans(15, .semibold)).foregroundStyle(T.ink).lineLimit(1)
                 Icon("nav-arrow-down", size: 14, color: T.ink3)
                 if others > 0 {
@@ -137,7 +117,7 @@ struct LanesView: View {
             .glass(22)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Workspace: \(ws?.name ?? "none"). Switch workspace")
+        .accessibilityLabel("Workspace: \(ws?.name ?? "none")\(ws.map { store.link(of: $0.machine) != .live ? ", Mac not connected" : "" } ?? ""). Switch workspace")
     }
 
     private var noWorkspace: some View {
@@ -158,46 +138,57 @@ private struct WorkspaceSheetsModifier: ViewModifier {
     }
 }
 
-/// Pick the workspace the Workspace and Inbox lanes show. Rows carry unread counts.
+/// Pick the workspace the Workspace and Inbox lanes show, grouped by Mac. Rows carry unread counts.
+/// New workspace and Archived live here since the Machine tab is gone.
 struct WorkspaceSwitcherSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(Nav.self) private var nav
     @Environment(\.dismiss) private var dismiss
+    @State private var showArchived = false
 
     var body: some View {
         let current = nav.currentWorkspace ?? store.activeWorkspaces.first?.id
+        let groups = store.machines.map { m in (m, store.activeWorkspaces.filter { $0.machine == m.id }) }
+        let orphans = store.activeWorkspaces.filter { w in !store.machines.contains { $0.id == w.machine } }
         NavigationStack {
             Page {
-                Card {
-                    ForEach(Array(store.activeWorkspaces.enumerated()), id: \.element.id) { i, w in
-                        if i > 0 { Hairline(inset: 64) }
-                        Button {
-                            nav.currentWorkspace = w.id
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 14) {
-                                WorkspaceAvatar(name: w.name, size: 36)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(w.name).font(.sans(16)).foregroundStyle(T.ink).lineLimit(1)
-                                    Text(w.folder.abbreviatingHome).font(.mono(11.5)).foregroundStyle(T.ink3).lineLimit(1).truncationMode(.middle)
-                                }
-                                Spacer(minLength: 8)
-                                let u = store.inbox.unreadCount(workspace: w.id)
-                                if u > 0 {
-                                    Text("\(u)").font(.sans(12, .semibold)).monospacedDigit().foregroundStyle(T.onAccent)
-                                        .padding(.horizontal, 7).frame(minWidth: 20, minHeight: 20).background(T.accent, in: Capsule())
-                                }
-                                if w.id == current { Icon("check", size: 20, color: T.accent) }
+                ForEach(groups, id: \.0.id) { m, list in
+                    VStack(alignment: .leading, spacing: 18) {
+                        if store.machines.count > 1 || orphans.count > 0 {
+                            HStack(spacing: 8) {
+                                SectionLabel(text: m.label)
+                                StatusDot(color: store.link(of: m.id).color)
                             }
-                            .padding(.horizontal, 16).padding(.vertical, 12).contentShape(Rectangle())
+                        }
+                        if list.isEmpty {
+                            Card { Row(icon: "folder", title: "No workspaces", detail: store.detail(of: m)) { EmptyView() } }
+                        } else {
+                            Card { rows(list, current: current) }
+                        }
+                    }
+                }
+                if !orphans.isEmpty {
+                    VStack(alignment: .leading, spacing: 18) {
+                        SectionLabel(text: "Other Macs")
+                        Card { rows(orphans, current: current) }
+                    }
+                }
+                Card {
+                    Button {
+                        dismiss()
+                        store.openNewWorkspace = true
+                    } label: {
+                        Row(icon: "plus", title: "New workspace", detail: "Clone, new repository or folder", iconColor: T.accent) { EmptyView() }
+                    }
+                    .buttonStyle(.plain)
+                    if !store.archivedWorkspaces.isEmpty {
+                        Hairline()
+                        Button { showArchived = true } label: {
+                            Row(icon: "archive", title: "Archived workspaces", detail: "\(store.archivedWorkspaces.count) hidden") { Chevron() }
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                Button { dismiss(); nav.lane = .machine } label: {
-                    Card { Row(icon: "home-simple", title: "Manage on the Machine lane") { Chevron() } }
-                }
-                .buttonStyle(.plain)
             }
             .floatingHeader(inSheet: true) {
                 CircleButton(icon: "xmark", label: "Close") { dismiss() }
@@ -206,8 +197,36 @@ struct WorkspaceSwitcherSheet: View {
             } trailing: {
                 HeaderSpacer()
             }
+            .sheet(isPresented: $showArchived) { ArchivedSheet() }
         }
         .presentationDetents([.medium, .large])
         .presentationBackground(T.canvas)
+    }
+
+    @ViewBuilder private func rows(_ list: [Workspace], current: String?) -> some View {
+        ForEach(Array(list.enumerated()), id: \.element.id) { i, w in
+            if i > 0 { Hairline(inset: 64) }
+            Button {
+                nav.currentWorkspace = w.id
+                dismiss()
+            } label: {
+                HStack(spacing: 14) {
+                    WorkspaceAvatar(name: w.name, size: 36)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(w.name).font(.sans(16)).foregroundStyle(T.ink).lineLimit(1)
+                        Text(w.folder.abbreviatingHome).font(.mono(11.5)).foregroundStyle(T.ink3).lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer(minLength: 8)
+                    let u = store.inbox.unreadCount(workspace: w.id)
+                    if u > 0 {
+                        Text("\(u)").font(.sans(12, .semibold)).monospacedDigit().foregroundStyle(T.onAccent)
+                            .padding(.horizontal, 7).frame(minWidth: 20, minHeight: 20).background(T.accent, in: Capsule())
+                    }
+                    if w.id == current { Icon("check", size: 20, color: T.accent) }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
     }
 }

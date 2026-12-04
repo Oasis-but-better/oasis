@@ -7,9 +7,9 @@ import { createBus } from "../core/bus.ts";
 import { fixedClock } from "../core/clock.ts";
 import type { BusTopics, CommandHandler } from "../core/interfaces.ts";
 import { Store } from "../store/index.ts";
-import { createPairCode, issueToken, listDevices, revokeDevice } from "./pairing.ts";
+import { createPairCode, hashToken, issueToken, listDevices, revokeDevice } from "./pairing.ts";
 import { createServer } from "./server.ts";
-import type { Tailnet, TailnetSelf, TailnetWho } from "./tailnet.ts";
+import type { Tailnet, TailnetIdentity, TailnetSelf, TailnetWho } from "./tailnet.ts";
 import type { OasisServer, ServerOptions } from "./server.ts";
 
 const machine = { id: "mac-mini", name: "mac-mini", model: "Mac mini", version: "0.1.0", workspace_root: "/Users/h/Workspaces" };
@@ -257,6 +257,16 @@ describe("tailnet login", () => {
     selfInfo: async () => selfNow,
     whois: async () => who,
     peers: async () => [peer],
+    identity: async () => ident,
+  };
+  const ident: TailnetIdentity = {
+    owner: { login: "me@example.com", name: "Me Owner", avatar_url: "https://pics.example/me.png" },
+    nodes: [
+      { id: "nSelf1", name: "Mac-mini", os: "macOS", online: true, self: true, dns: "mac-mini.tail1.ts.net" },
+      { id: "nBook1", name: "MacBook Pro", os: "macOS", online: true, self: false, dns: "macbook-pro.tail1.ts.net" },
+      { id: "nPhone1", name: "iPhone", os: "iOS", online: true, self: false, dns: "iphone.tail1.ts.net" },
+      { id: "nOld1", name: "Old iPad", os: "iOS", online: false, last_seen: "2026-12-01T10:00:00Z", self: false, dns: "old-ipad.tail1.ts.net" },
+    ],
   };
   beforeEach(() => {
     who = ME;
@@ -324,6 +334,71 @@ describe("tailnet login", () => {
     await c.waitType("ack");
     expect(c.ofType("ack")[0]).toEqual({ type: "ack", id: "n1", ok: true, result: { restored: true } });
     expect(seen).toEqual({ source: "ios", device: "iphone-17" });
+  });
+
+  it("snapshot carries owner, devices and paired; connected follows the live connection", async () => {
+    issueToken(store, "iPhone");
+    issueToken(store, "agent:run1");
+    const gone = issueToken(store, "Old iPad");
+    revokeDevice(store, hashToken(gone));
+    who = { ...ME, nodeId: "nPhone1" };
+    const tp = await startTail();
+    const c = await tailHello(tp);
+    await c.waitType("snapshot");
+    const snap = c.ofType("snapshot")[0] as { owner: unknown; devices: Record<string, unknown>[]; paired: Record<string, unknown>[] };
+    expect(snap.owner).toEqual(ident.owner);
+    expect(snap.devices.map((d) => [d.id, d.self, d.oasis, d.connected])).toEqual([
+      ["nSelf1", true, true, false],
+      ["nBook1", false, true, false],
+      ["nPhone1", false, false, true],
+      ["nOld1", false, false, false],
+    ]);
+    expect(snap.devices[0]).not.toHaveProperty("dns");
+    expect(snap.devices[3]).toMatchObject({ online: false, last_seen: "2026-12-01T10:00:00Z" });
+    expect(snap.paired).toEqual([{ device: "iPhone", created_at: expect.any(String) }]);
+    expect(JSON.stringify(snap)).not.toContain(hashToken(gone));
+  });
+
+  it("an agent connection never counts as connected; a disconnect pushes a fresh snapshot", async () => {
+    who = { ...ME, nodeId: "nPhone1" };
+    const tp = await startTail();
+    const agent = await hello(issueToken(store, "agent:run1"));
+    const c = await tailHello(tp);
+    await c.waitType("snapshot");
+    const o = await tailHello(tp);
+    await o.waitType("snapshot");
+    // c sees a second snapshot when o connects; both come from nPhone1.
+    await c.waitType("snapshot", 2);
+    const connected = (f: unknown) => (f as { devices: { id: string; connected: boolean }[] }).devices.find((d) => d.id === "nPhone1")!.connected;
+    expect(connected(c.ofType("snapshot").at(-1))).toBe(true);
+    expect(agent.ofType("snapshot")).toHaveLength(0);
+    o.ws.close();
+    c.ws.close();
+    const w = await tailHello(tp);
+    await w.waitType("snapshot");
+    w.ws.close();
+    const probe = await hello(issueToken(store, "probe"));
+    await probe.waitType("snapshot");
+    expect(connected(probe.ofType("snapshot")[0])).toBe(false);
+  });
+
+  it("a revoke pushes a snapshot without the revoked device", async () => {
+    await start();
+    const a = await hello(issueToken(store, "iPhone"));
+    const b = await hello(issueToken(store, "iPad"));
+    await a.waitType("snapshot");
+    await b.waitType("snapshot");
+    a.send({ type: "command", id: "rv9", cmd: "device.revoke", args: { device: "iPhone" } });
+    await b.waitType("snapshot", 2);
+    expect((b.ofType("snapshot")[1] as { paired: { device: string }[] }).paired.map((p) => p.device)).toEqual(["iPad"]);
+  });
+
+  it("tailnetListen false reads the identity but binds no listener", async () => {
+    await start({ tailnet: fake, tailnetPort: 0, tailnetRetryMs: 50, tailnetListen: false });
+    expect(server.tailnetAddress).toBeNull();
+    const c = await hello(issueToken(store, "iPhone"));
+    await c.waitType("snapshot");
+    expect((c.ofType("snapshot")[0] as { owner: unknown }).owner).toEqual(ident.owner);
   });
 
   it("waits while Tailscale is off, then binds when it comes up", async () => {

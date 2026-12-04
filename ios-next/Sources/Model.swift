@@ -20,7 +20,7 @@ enum Route: Hashable {
     case thread(String)
 }
 
-enum SettingsPage: Hashable { case github, mac, about }
+enum SettingsPage: Hashable { case mac, about }
 
 enum Provider: String, CaseIterable, Identifiable {
     case claude, antigravity, codex
@@ -54,6 +54,41 @@ enum Provider: String, CaseIterable, Identifiable {
         }
     }
     var limitVendor: String { shortName }
+}
+
+/// A GitHub account signed in with gh on a Mac.
+struct GithubAccount: Identifiable, Equatable {
+    var id: String { login }
+    let login: String
+    let active: Bool
+}
+
+/// The tailnet owner, from Tailscale on the Mac.
+struct TailnetOwner: Equatable {
+    var login: String
+    var name: String
+    var avatarURL: URL?
+    var firstName: String { name.split(separator: " ").first.map(String.init) ?? name }
+}
+
+/// A device on the owner's tailnet, as a Mac running Oasis sees it.
+struct TailnetDevice: Identifiable, Equatable {
+    let id: String
+    var name: String
+    var os: String
+    var online: Bool
+    var lastSeen: Date?
+    var isSelf: Bool
+    var oasis: Bool
+    var connected: Bool
+    var isPhone: Bool { ["ios", "ipados", "android"].contains(os.lowercased()) }
+    var icon: String {
+        switch os.lowercased() {
+        case "ios", "ipados", "android": "sf.iphone"
+        case "macos": name.lowercased().contains("mini") ? "sf.macmini" : name.lowercased().contains("book") || name.lowercased().contains("laptop") ? "sf.laptopcomputer" : "sf.desktopcomputer"
+        default: "network"
+        }
+    }
 }
 
 struct Machine: Identifiable, Equatable, Hashable {
@@ -269,6 +304,21 @@ final class AppStore {
     var machineKeepAwakeState: [String: KeepAwakeState] = [:]
     var machineStartedAt: [String: Date] = [:]
     var machineTailnet: [String: String] = [:]
+    var tailnetOwner: TailnetOwner?
+    var machineGithubAccounts: [String: [GithubAccount]] = [:]
+    var githubAccounts: [GithubAccount] { machineGithubAccounts[selectedMachineID] ?? [] }
+
+    /// Makes `login` the active gh account on Mac `m`.
+    func githubSwitch(to login: String, on m: String) {
+        Task {
+            do {
+                _ = try await ensureLive().commandAsync("github.switch", .obj(["login": .string(login)]), machine: m, timeoutSeconds: 30)
+                flash("Using @\(login)")
+            } catch { flash(error.localizedDescription, error: true) }
+        }
+    }
+
+    var tailnetDevices: [TailnetDevice] = []
     var machineVersion: [String: String] = [:]
 
     /// Live browse/discovery caches from the daemon.
@@ -287,8 +337,9 @@ final class AppStore {
     var userName = "" {
         didSet { if !applyingRemote, oldValue != userName { sendSetting(["user_name": .string(userName)]) } }
     }
+    /// The owner's name: the one set on the Mac, else the first name from Tailscale.
     var name: String {
-        get { userName }
+        get { userName.isEmpty ? (tailnetOwner?.firstName ?? "") : userName }
         set { userName = newValue.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
@@ -298,7 +349,9 @@ final class AppStore {
     }() {
         didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "oasis.appearance") }
     }
-    var haptics = true
+    var haptics = UserDefaults.standard.object(forKey: Haptics.key) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(haptics, forKey: Haptics.key) }
+    }
 
     var mergeMethod: MergeMethod = .squash {
         didSet { if !applyingRemote, oldValue != mergeMethod { sendSetting(["merge_method": .string(mergeMethod.wire)]) } }
@@ -394,9 +447,11 @@ final class AppStore {
 
     func listedProviders(for m: String) -> [Provider] {
         let clis = workerClis(for: m)
-        if clis.isEmpty { return Provider.allCases }
-        let active = Provider.allCases.filter { clis[$0]?.installed == true || clis[$0]?.signedIn == true || clis[$0]?.appName != nil }
-        return active.isEmpty ? Provider.allCases : active
+        // Only the agents Oasis runs; Codex is not one of them.
+        let all = Provider.taggable
+        if clis.isEmpty { return all }
+        let active = all.filter { clis[$0]?.installed == true || clis[$0]?.signedIn == true || clis[$0]?.appName != nil }
+        return active.isEmpty ? all : active
     }
 
     // Convenience accessors scoped to the currently selected machine
@@ -423,7 +478,7 @@ final class AppStore {
     var usageGroups: [PlanLimits] {
         var best: [String: PlanLimits] = [:]
         for m in machines {
-            for l in livePlanLimits[m.id] ?? [] {
+            for l in livePlanLimits[m.id] ?? [] where Provider.taggable.contains(l.provider) {
                 guard let cur = best[l.id] else { best[l.id] = l; continue }
                 var next = l.updated > cur.updated ? l : cur
                 next.machines = cur.machines + l.machines
@@ -473,6 +528,7 @@ final class AppStore {
     }
 
     func flash(_ text: String, error: Bool = false) {
+        Haptics.play(error ? .error : .success)
         withAnimation(.snappy) { toast = text; toastIsError = error }
         toastTask?.cancel()
         toastTask = Task { [weak self] in

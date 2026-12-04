@@ -5,14 +5,17 @@ import { createTailnet, TAILSCALE_APP_BIN } from "./tailnet.ts";
 const ok = (o: unknown): RunResult => ({ code: 0, stdout: JSON.stringify(o), stderr: "" });
 const STATUS = {
   BackendState: "Running",
-  Self: { UserID: 1, HostName: "Mac-mini", DNSName: "mac-mini.tail1.ts.net.", TailscaleIPs: ["100.1.1.1", "fd7a::1"], OS: "macOS", Online: true },
-  User: { "1": { LoginName: "me@example.com" }, "2": { LoginName: "you@example.com" } },
+  Self: { UserID: 1, ID: "nSelf1", HostName: "Mac-mini", DNSName: "mac-mini.tail1.ts.net.", TailscaleIPs: ["100.1.1.1", "fd7a::1"], OS: "macOS", Online: true },
+  User: {
+    "1": { LoginName: "me@example.com", DisplayName: "Me Owner", ProfilePicURL: "https://pics.example/me.png" },
+    "2": { LoginName: "you@example.com" },
+  },
   Peer: {
     a: { UserID: 1, HostName: "MacBook Pro", DNSName: "macbook-pro.tail1.ts.net.", TailscaleIPs: ["100.1.1.2"], OS: "macOS", Online: true },
-    b: { UserID: 1, HostName: "iPhone", DNSName: "iphone.tail1.ts.net.", TailscaleIPs: ["100.1.1.3"], OS: "iOS", Online: true },
+    b: { UserID: 1, ID: "nPhone1", HostName: "iPhone", DNSName: "iphone.tail1.ts.net.", TailscaleIPs: ["100.1.1.3"], OS: "iOS", Online: true },
     c: { UserID: 2, HostName: "Their Mac", DNSName: "their-mac.tail1.ts.net.", TailscaleIPs: ["100.1.1.4"], OS: "macOS", Online: true },
-    d: { UserID: 1, HostName: "Old Mac", DNSName: "old-mac.tail1.ts.net.", TailscaleIPs: ["100.1.1.5"], OS: "macOS", Online: false },
-    e: { UserID: 1, HostName: "Closed Mac", DNSName: "closed-mac.tail1.ts.net.", TailscaleIPs: ["100.1.1.6"], OS: "macOS", Online: true },
+    d: { UserID: 1, HostName: "Old Mac", DNSName: "old-mac.tail1.ts.net.", TailscaleIPs: ["100.1.1.5"], OS: "macOS", Online: false, LastSeen: "2026-12-01T10:00:00Z" },
+    e: { UserID: 1, LastSeen: "0001-01-01T00:00:00Z", HostName: "Closed Mac", DNSName: "closed-mac.tail1.ts.net.", TailscaleIPs: ["100.1.1.6"], OS: "macOS", Online: true },
   },
 };
 
@@ -88,5 +91,32 @@ describe("tailnet", () => {
     expect(probed.sort()).toEqual(["100.1.1.2", "100.1.1.6"]);
     await t.peers();
     expect(probed).toHaveLength(2);
+  });
+
+  it("identity: owner from the User map, nodes of the same user only", async () => {
+    const t = createTailnet({ runner: runner([]) });
+    const id = await t.identity();
+    expect(id?.owner).toEqual({ login: "me@example.com", name: "Me Owner", avatar_url: "https://pics.example/me.png" });
+    expect(id?.nodes).toEqual([
+      { id: "nSelf1", name: "Mac-mini", os: "macOS", online: true, self: true, dns: "mac-mini.tail1.ts.net" },
+      { id: "closed-mac.tail1.ts.net", name: "Closed Mac", os: "macOS", online: true, self: false, dns: "closed-mac.tail1.ts.net" },
+      { id: "nPhone1", name: "iPhone", os: "iOS", online: true, self: false, dns: "iphone.tail1.ts.net" },
+      { id: "macbook-pro.tail1.ts.net", name: "MacBook Pro", os: "macOS", online: true, self: false, dns: "macbook-pro.tail1.ts.net" },
+      { id: "old-mac.tail1.ts.net", name: "Old Mac", os: "macOS", online: false, last_seen: "2026-12-01T10:00:00Z", self: false, dns: "old-mac.tail1.ts.net" },
+    ]);
+  });
+
+  it("identity: caches 60 s and is null when Tailscale is not running", async () => {
+    const calls: string[][] = [];
+    let t0 = 0;
+    const t = createTailnet({ runner: runner(calls), now: () => t0 });
+    await t.identity();
+    await t.identity();
+    expect(calls.filter((c) => c[1] === "status")).toHaveLength(1);
+    t0 = 61_000;
+    await t.identity();
+    expect(calls.filter((c) => c[1] === "status")).toHaveLength(2);
+    const stopped = createTailnet({ runner: { async run() { return ok({ ...STATUS, BackendState: "Stopped" }); } } });
+    expect(await stopped.identity()).toBeNull();
   });
 });

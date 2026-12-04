@@ -292,6 +292,9 @@ final class LiveSync {
             for t in tools { if let n = t["name"]?.string { s.tools[n] = t } }
         }
         if let r = snap["readiness"] { s.readiness = r }
+        s.owner = snap["owner"] ?? s.owner
+        s.githubAccounts = snap["github_accounts"] ?? s.githubAccounts
+        s.devices = snap["devices"] ?? s.devices
         if let list = snap["threads"]?.array {
             s.threads = list.reduce(into: [:]) { out, t in if let id = t["id"]?.string { out[id] = t } }
         }
@@ -326,6 +329,12 @@ final class LiveSync {
             if let value, value != .null { s.machineStatus = value }
         case "github_login":
             s.githubLogin = value?.string
+        case "owner":
+            s.owner = value
+        case "github_accounts":
+            s.githubAccounts = value
+        case "devices":
+            s.devices = value
         case "thread":
             if let value, value != .null { s.threads = (s.threads ?? [:]).merging([id: value]) { _, new in new } }
             else { s.threads?.removeValue(forKey: id) }
@@ -576,6 +585,9 @@ final class LiveSync {
         var tailnets: [String: String] = [:]
         var versions: [String: String] = [:]
         var threads: [InboxThread] = []
+        var owner: TailnetOwner?
+        var ghAccounts: [String: [GithubAccount]] = [:]
+        var devices: [String: TailnetDevice] = [:]
 
         for pm in machines {
             guard let s = states[pm.id] else { continue }
@@ -599,6 +611,20 @@ final class LiveSync {
             if let t = s.machineTailnet { tailnets[pm.id] = t }
             versions[pm.id] = s.machineVersion ?? pm.version
             threads += (s.threads ?? [:]).values.compactMap(Mapper.thread)
+            if owner == nil, let o = s.owner.flatMap(Mapper.owner) { owner = o }
+            if let a = s.githubAccounts?.array { ghAccounts[pm.id] = a.compactMap(Mapper.githubAccount) }
+            for d in (s.devices?.array ?? []).compactMap(Mapper.device) {
+                // Each Mac sees the same tailnet; keep what any Mac says is online or connected.
+                if var old = devices[d.id] {
+                    old.online = old.online || d.online
+                    old.connected = old.connected || d.connected
+                    old.oasis = old.oasis || d.oasis
+                    old.lastSeen = [old.lastSeen, d.lastSeen].compactMap { $0 }.max()
+                    devices[d.id] = old
+                } else {
+                    devices[d.id] = d
+                }
+            }
         }
 
         store.machines = machines.map { pm in
@@ -628,6 +654,12 @@ final class LiveSync {
         store.machineStartedAt = startedAt
         store.machineTailnet = tailnets
         store.machineVersion = versions
+        store.tailnetOwner = owner
+        store.machineGithubAccounts = ghAccounts
+        store.tailnetDevices = devices.values.sorted { a, b in
+            if a.online != b.online { return a.online }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
 
         let primary = states[machines.first?.id ?? ""] ?? states.values.first
         if let settings = primary?.settings { applySettings(settings) }

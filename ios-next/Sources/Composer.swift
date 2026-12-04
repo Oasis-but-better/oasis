@@ -143,6 +143,7 @@ struct Composer: View {
     }
 
     private func send() {
+        Haptics.play(.tap)
         guard canSend, let agent else { return }
         let ask = text.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
@@ -185,6 +186,7 @@ struct ReplyBar: View {
     }
 
     private func send() {
+        Haptics.play(.tap)
         guard canSend else { return }
         onSend(text.trimmingCharacters(in: .whitespacesAndNewlines))
         text = ""

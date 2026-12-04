@@ -6,6 +6,36 @@ import type {
   BlobChunk, InboxSession, InboxThreadView, InboxThreadsPage, Message, Preapproved, Thread, WorkspaceAgents,
 } from "./inbox.ts";
 
+/** The owner's Tailscale identity. */
+export interface TailnetOwner {
+  login: string;
+  name: string;
+  avatar_url?: string;
+}
+
+/** One node of the owner's tailnet, as the Settings tab lists it. */
+export interface TailnetDevice {
+  /** The node's StableID, else its DNS name. */
+  id: string;
+  name: string;
+  os: string;
+  online: boolean;
+  /** ISO time the node was last seen, when Tailscale reports one. */
+  last_seen?: string;
+  /** This Mac. */
+  self: boolean;
+  /** Runs Oasis: this Mac or a peer that answers on the daemon port. */
+  oasis: boolean;
+  /** A signed-in client on this daemon comes from this node now. */
+  connected: boolean;
+}
+
+/** A paired device. Token hashes never leave the daemon. */
+export interface PairedDevice {
+  device: string;
+  created_at: string;
+}
+
 export interface Machine {
   id: string;
   name: string;
@@ -139,6 +169,12 @@ export interface GhPrDetail extends GhPrRow {
   check_runs: { name: string; result: "passing" | "failing" | "pending"; url?: string }[];
   reviews: { author: string; state: "approved" | "changes_requested" | "commented" | "dismissed" | "pending"; at?: string }[];
   read_at: string;
+}
+
+/** One `gh` account on github.com. `active` is the one `gh` uses now. */
+export interface GithubAccount {
+  login: string;
+  active: boolean;
 }
 
 /** One repository returned by `github.repos` (owned, collaborator, or org member; public or private). */
@@ -380,6 +416,7 @@ export interface EntityMap {
   keep_awake: KeepAwakeState;
   machine_status: MachineStatus;
   github_login: string;
+  github_accounts: GithubAccount[];
   github_repos: GithubReposPage;
   repo_overview: RepoOverview;
   repo_prs: RepoPrPage;
@@ -404,7 +441,7 @@ export type EntityName = keyof EntityMap;
 
 export const ENTITY_NAMES = [
   "workspace", "plan_limit", "setting",
-  "worker_cli", "tool", "readiness", "keep_awake", "machine_status", "github_login", "github_repos",
+  "worker_cli", "tool", "readiness", "keep_awake", "machine_status", "github_login", "github_accounts", "github_repos",
   "repo_overview", "repo_prs", "gh_pr", "repo_check", "fs_dir", "fs_file", "host_dir", "workspace_inspect",
   "repo_graph", "repo_commit", "terminal",
   "thread", "message", "inbox_threads", "inbox_thread", "inbox_session", "blob",

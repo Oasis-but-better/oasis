@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The selected Mac's readiness & setup guide on Home (hidden until checks exist and at least one is not green).
+/// The selected Mac's setup checks, at the top of Settings (hidden until a check is not green). Opens the Mac page.
 struct MacSetupCard: View {
     @Environment(AppStore.self) private var store
     @Environment(\.push) private var push

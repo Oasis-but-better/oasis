@@ -56,7 +56,7 @@ scripts/dev-daemon.sh seed          # copy the live DB read-only into ~/.oasis-d
 scripts/dev-daemon.sh run [--fake]  # 127.0.0.1:7879 only, no Bonjour, no tailnet; --fake = fake agents
 ```
 
-`OASIS_DEV=1` (set by the script) binds loopback only. `OASIS_USER_HOME=$HOME` keeps agent sign-in and quota probes on the real home. Never run `autostart`, `update` or `setup` with these variables. Real agents against it: `cd daemon && OASIS_E2E_REAL=1 npx vitest run src/agents/real.e2e.test.ts` (registers a throwaway `oasis-e2e` workspace in the dev DB, folder `~/Scratch/oasis-e2e`).
+`OASIS_DEV=1` (set by the script) binds loopback only (it still reads the Tailscale owner and devices, read-only). `OASIS_USER_HOME=$HOME` keeps agent sign-in and quota probes on the real home. Never run `autostart`, `update` or `setup` with these variables. Real agents against it: `cd daemon && OASIS_E2E_REAL=1 npx vitest run src/agents/real.e2e.test.ts` (registers a throwaway `oasis-e2e` workspace in the dev DB, folder `~/Scratch/oasis-e2e`).
 
 ## Verification
 

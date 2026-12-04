@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
 import type { RawData } from "ws";
 import type {
-  AckFrame, ClientFrame, CommandName, HelloFrame, KeepAwakeState, MachineStatus, ReadinessCheck, ServerFrame, StateFrame, Thread, ToolStatus, TypedCommandFrame, WorkerCliStatus,
+  AckFrame, ClientFrame, CommandName, GithubAccount, HelloFrame, KeepAwakeState, MachineStatus, ReadinessCheck, ServerFrame, StateFrame, Thread, ToolStatus, TypedCommandFrame, WorkerCliStatus,
 } from "../contract/index.ts";
 import { parseClientFrame } from "../contract/index.ts";
 import { systemClock } from "../core/clock.ts";
@@ -18,7 +18,7 @@ import type { TerminalClient, TerminalManager } from "../terminal/manager.ts";
 import { consumePairCode, hashToken, issueToken, revokeDevice } from "./pairing.ts";
 import { buildSnapshot } from "./snapshot.ts";
 import type { MachineInfo } from "./snapshot.ts";
-import type { Tailnet, TailnetPeer, TailnetSelf, TailnetWho } from "./tailnet.ts";
+import type { Tailnet, TailnetIdentity, TailnetPeer, TailnetSelf, TailnetWho } from "./tailnet.ts";
 
 export const READ_COMMANDS = [
   "repo.overview", "repo.prs", "pr.view", "github.repos", "fs.browse", "fs.list", "fs.read", "repo.graph", "repo.commit", "workspace.inspect",
@@ -84,10 +84,13 @@ export interface ServerOptions {
   /** Threads for the snapshot (not done, plus done in the last 7 days). */
   threads?: () => Thread[];
   githubLogin?: () => string | undefined;
+  githubAccounts?: () => GithubAccount[] | undefined;
   terminal?: TerminalManager;
   /** How often a connection with an open terminal must answer a ping. */
   terminalPingMs?: number;
   tailnet?: Tailnet;
+  /** False reads the tailnet identity without binding a tailnet listener (the dev daemon). Default true. */
+  tailnetListen?: boolean;
   tailnetPort?: number;
   tailnetRetryMs?: number;
   maxBadCodesPerConnection?: number;
@@ -132,6 +135,7 @@ export function createServer(opts: ServerOptions): OasisServer {
   const startedAt = clock.now().toISOString();
   let self: TailnetSelf | null = null;
   let peers: TailnetPeer[] = [];
+  let identity: TailnetIdentity | null = null;
   let loopPort = 0;
   let unsubs: (() => void)[] = [];
   let pingTimer: ReturnType<typeof setInterval> | null = null;
@@ -153,9 +157,28 @@ export function createServer(opts: ServerOptions): OasisServer {
     const machine = self?.shortName
       ? { ...base, host: self.shortName, ...(self.hostName ? { name: self.hostName } : {}), ...(tailnetDomain ? { tailnet: tailnetDomain } : {}) }
       : base;
-    const snap = buildSnapshot(store, machine, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.readiness, opts.keepAwake, opts.machineStatus, opts.threads);
+    const here = new Set<string>();
+    for (const o of conns) if (o.authed && !o.agent && o.tailnet?.nodeId) here.add(o.tailnet.nodeId);
+    const oasis = new Set(peers.map((p) => p.dns));
+    const accounts = opts.githubAccounts?.();
+    const extras = {
+      ...(accounts ? { githubAccounts: accounts } : {}),
+      ...(identity
+      ? {
+          owner: identity.owner,
+          devices: identity.nodes.map(({ dns, ...n }) => ({ ...n, oasis: n.self || oasis.has(dns), connected: here.has(n.id) })),
+        }
+      : {}),
+    };
+    const snap = buildSnapshot(store, machine, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.readiness, opts.keepAwake, opts.machineStatus, opts.threads, extras);
     return opts.terminal ? { ...snap, terminal: opts.terminal.status(c.term.peer) } : snap;
   };
+
+  /** A fresh snapshot to every signed-in client, after the owner, devices or paired list changed. */
+  function pushSnapshot() {
+    if (closed) return;
+    for (const c of conns) if (c.authed && !c.agent) send(c, snapshot(c));
+  }
 
   function onHello(c: Conn, f: HelloFrame) {
     if (f.token === undefined) {
@@ -167,7 +190,11 @@ export function createServer(opts: ServerOptions): OasisServer {
       c.agent = (store.tokenDevice(hash) ?? "").startsWith("agent:");
     }
     c.authed = true;
-    if (!c.agent) send(c, snapshot(c));
+    if (!c.agent) {
+      send(c, snapshot(c));
+      // The other clients see this node as connected now.
+      if (c.tailnet?.nodeId) pushSnapshot();
+    }
   }
 
   function onPair(c: Conn, code: string, device: string) {
@@ -223,6 +250,7 @@ export function createServer(opts: ServerOptions): OasisServer {
       const hash = revokeDevice(store, c.tokenHash);
       send(c, { type: "ack", id: f.id, ok: true });
       for (const o of [...conns]) if (o.tokenHash === hash) o.ws.close(4401, "unpaired");
+      pushSnapshot();
     } catch (e) {
       send(c, { type: "ack", id: f.id, ok: false, error: e instanceof Error ? e.message : String(e) });
     }
@@ -270,6 +298,7 @@ export function createServer(opts: ServerOptions): OasisServer {
     ws.on("close", () => {
       conns.delete(c);
       opts.terminal?.gone(c.term);
+      if (c.authed && !c.agent && c.tailnet?.nodeId) pushSnapshot();
     });
     ws.on("error", () => ws.terminate());
   }
@@ -325,9 +354,14 @@ export function createServer(opts: ServerOptions): OasisServer {
     try {
       self = await tailnet.selfInfo().catch(() => null);
       const ip = self?.running ? self.ipv4 : null;
-      if (tailWss && tailWss.host !== ip) unbindTailnet();
-      if (ip && !tailWss) await bindTailnet(ip);
+      if (opts.tailnetListen !== false) {
+        if (tailWss && tailWss.host !== ip) unbindTailnet();
+        if (ip && !tailWss) await bindTailnet(ip);
+      }
+      const before = JSON.stringify([peers, identity]);
       peers = self?.running ? await tailnet.peers().catch(() => []) : [];
+      identity = self?.running ? await tailnet.identity().catch(() => null) : null;
+      if (JSON.stringify([peers, identity]) !== before) pushSnapshot();
     } finally {
       tailBusy = false;
     }

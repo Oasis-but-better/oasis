@@ -46,6 +46,9 @@ const enabledFlag = shape({ enabled: bool });
 const agentsMap: V = (x) => isObj(x) && Object.entries(x).every(([k, v]) => (INBOX_AGENTS as readonly string[]).includes(k) && enabledFlag(v));
 const sha: V = (x) => str(x) && /^[0-9a-f]{64}$/.test(x);
 const bodyText: V = (x) => str(x) && x.trim().length > 0 && x.length <= 100_000;
+/** A GitHub username: 1 to 39 letters, digits or single hyphens, no leading or trailing hyphen. Also allows the `_` of enterprise managed users. */
+export const GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])|_(?=[A-Za-z0-9])){0,38}$/;
+const githubLogin: V = (x) => str(x) && GITHUB_LOGIN_RE.test(x);
 const pathList = opt((x) => Array.isArray(x) && x.length <= 100 && x.every(str));
 
 const commandArgs: Record<Command["cmd"], V> = {
@@ -111,6 +114,7 @@ const commandArgs: Record<Command["cmd"], V> = {
   "agent.ask": shape({ markdown: (x) => str(x) && x.length <= 200_000, attachments: pathList }),
   "agent.search": shape({ query: (x) => str(x) && x.length <= 500, limit: opt(int(1, 50)) }),
   "machine.display_off": isObj,
+  "github.switch": shape({ login: githubLogin }),
   "refresh": shape({ what: opt(arr(oneOf(...REFRESH_KINDS))) }),
 };
 

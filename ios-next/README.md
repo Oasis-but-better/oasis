@@ -19,7 +19,7 @@ xcodebuild -project OasisNext.xcodeproj -scheme OasisNext -destination 'generic/
 
 Tests: `xcodebuild test -project OasisNext.xcodeproj -scheme OasisNext -destination 'platform=iOS Simulator,name=<iPhone>' -quiet` runs `OasisNextTests`. `scripts/verify.sh --full` does the same.
 
-DEBUG fixtures: launch with `-inboxFixtures 1` and the app runs on typed threads from the prototype, with no daemon (`Sources/InboxFixtures.swift`, PNGs in `DebugResources/Fixtures`, copied into Debug builds only). Start screens: `-start lane:machine|workspace|inbox`, `tab:git`, `inbox:<workspace>`, `thread:<id>`.
+DEBUG fixtures: launch with `-inboxFixtures 1` and the app runs on typed threads from the prototype, with no daemon (`Sources/InboxFixtures.swift`, PNGs in `DebugResources/Fixtures`, copied into Debug builds only). Start screens: `-start lane:inbox|workspace|settings` (Inbox is the default), `tab:git`, `inbox:<workspace>`, `thread:<id>`.
 
 Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 
@@ -39,8 +39,7 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 | `Sources/Components.swift` | Floating glass header, cards, rows, buttons, sheets, segmented controls |
 | `Sources/Model.swift` | Observable `AppStore`, per-machine state maps, workspace/repo models, deep link handler |
 | `Sources/App.swift` | App entry, `Nav` (lane, workspace, pushed routes), navigation stack, toast banner |
-| `Sources/Lanes.swift` | Lane switcher, header with workspace pill, workspace switcher sheet |
-| `Sources/MachineLane.swift` | Machine lane: Mac, workspaces with unread counts, agents, GitHub, push row |
+| `Sources/Lanes.swift` | Inbox, Workspace and Settings tabs; header with workspace pill (offline dot); switcher sheet grouped by Mac with New workspace and Archived |
 | `Sources/WorkspaceLane.swift` | Workspace lane sub-tabs: Repos, Git, Files, Terminal, Agents |
 | `Sources/Agents.swift` | Taggable agents (avatar, role, per-workspace flags) and the Agents section |
 | `Sources/Inbox.swift` | Thread and message models, `InboxHub`, `inbox.*` commands, the Inbox list |
@@ -52,12 +51,13 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 | `Sources/Live/Blobs.swift` | `blob.read` in chunks, disk cache by sha256 |
 | `Tests/` | `OasisNextTests`: Markdown parser and inbox projection |
 | `Sources/Onboarding.swift` | Multi-step Mac setup & Tailscale connect flow |
-| `Sources/Home.swift` | Greeting, Workspace Home indicator, setup card, active workspace list |
+| `Sources/Home.swift` | `MacSetupCard`: the selected Mac's open setup checks, at the top of Settings |
 | `Sources/Greeting.swift` | Dynamic time/weekday greeting copy |
-| `Sources/ProfileSettings.swift` | Settings tab (profile, CLI quotas summary, connected Macs, appearance, Mac and GitHub links), GitHub merge settings, per-Mac settings |
+| `Sources/Haptics.swift` | Haptic taps and alerts, off when Settings turns Haptics off |
+| `Sources/ProfileSettings.swift` | Settings tab (Tailscale profile, Machines, quotas, inline GitHub, signed-in devices, appearance, haptics, About, sign-out) and the per-Mac page |
 | `Sources/MacReadiness.swift` | Power panel (battery, keep awake, display off), Mac status, Mac Setup readiness checks, Daemon address row |
 | `Sources/Link.swift` | Link state banner, quota meters per provider account across Macs (`PlanLimitsCard`, `UsageSheet`; `AppStore.usageGroups`), `needsMac` modifier |
-| `Sources/Machines.swift` | Connected Macs list card, `MachinePane` switcher, revoke/forget actions |
+| `Sources/Machines.swift` | Link state, Mac detail line, `macsNeedingAttention` (Settings badge), revoke/forget |
 | `Sources/NewWorkspace.swift` | Multi-select GitHub repo picker (`github.repos`), New Repo builder, live Mac `HostFolderPicker` (`fs.browse`), and live creation progress |
 | `Sources/Workspace.swift` | Workspace root view (`RepoView` + `AttachGitHubSheet` for linking local folders to GitHub) |
 | `Sources/WorkspaceManagement.swift` | Workspace settings (rename, folder path, check commands, `AddRepoSheet`, archive, safe `DeleteWorkspaceSheet` with `workspace.inspect`) |

@@ -9,6 +9,7 @@ import type { RepoReader } from "../github/overview.ts";
 import { SETTINGS_ID } from "../github/handlers.ts";
 import type { ReadCommandName, ReadCommandReader } from "../server/index.ts";
 import type { Store } from "../store/index.ts";
+import type { GithubAuth } from "./githubAuth.ts";
 import type { createInboxReader } from "../inbox/handlers.ts";
 import type { FileReader } from "../workspace/files.ts";
 import type { WorkspaceManager } from "../workspace/manager.ts";
@@ -87,6 +88,19 @@ export function createMachineHandlers(runner: Runner): AnyHandler[] {
     apply: () => ({ ok: true }),
   };
   return [displayOff] as unknown as AnyHandler[];
+}
+
+/** The Mac's gh accounts: switch the active one. */
+export function createGithubAuthHandlers(auth: GithubAuth): AnyHandler[] {
+  const switchTo: CommandHandler<"github.switch", undefined> = {
+    cmd: "github.switch",
+    async prepare(args) {
+      await auth.switchTo(args.login);
+      return undefined;
+    },
+    apply: () => ({ ok: true }),
+  };
+  return [switchTo] as unknown as AnyHandler[];
 }
 
 function need<T>(x: T | undefined): T {
