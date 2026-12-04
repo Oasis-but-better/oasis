@@ -333,8 +333,6 @@ final class LiveSync {
             s.owner = value
         case "github_accounts":
             s.githubAccounts = value
-        case "github_login_flow":
-            s.githubLoginFlow = value
         case "devices":
             s.devices = value
         case "thread":
@@ -589,7 +587,6 @@ final class LiveSync {
         var threads: [InboxThread] = []
         var owner: TailnetOwner?
         var ghAccounts: [String: [GithubAccount]] = [:]
-        var ghFlows: [String: GithubLoginFlow] = [:]
         var devices: [String: TailnetDevice] = [:]
 
         for pm in machines {
@@ -616,7 +613,6 @@ final class LiveSync {
             threads += (s.threads ?? [:]).values.compactMap(Mapper.thread)
             if owner == nil, let o = s.owner.flatMap(Mapper.owner) { owner = o }
             if let a = s.githubAccounts?.array { ghAccounts[pm.id] = a.compactMap(Mapper.githubAccount) }
-            if let f = s.githubLoginFlow.flatMap(Mapper.githubLoginFlow) { ghFlows[pm.id] = f }
             for d in (s.devices?.array ?? []).compactMap(Mapper.device) {
                 // Each Mac sees the same tailnet; keep what any Mac says is online or connected.
                 if var old = devices[d.id] {
@@ -660,7 +656,6 @@ final class LiveSync {
         store.machineVersion = versions
         store.tailnetOwner = owner
         store.machineGithubAccounts = ghAccounts
-        store.machineGithubLoginFlow = ghFlows
         store.tailnetDevices = devices.values.sorted { a, b in
             if a.online != b.online { return a.online }
             return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending

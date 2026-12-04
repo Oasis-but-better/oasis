@@ -96,7 +96,7 @@ struct RefreshButton: View {
             if busy {
                 ProgressView().controlSize(.small).frame(width: 32, height: 32)
             } else {
-                CircleFace(icon: "refresh-double")
+                CircleFace(icon: "refresh")
             }
         }
         .buttonStyle(.glass)

@@ -481,7 +481,7 @@ private struct RepoDetail: View {
                 Button { runGit("fetch") } label: {
                     HStack(spacing: 7) {
                         if busyFetch { ProgressView().controlSize(.small) }
-                        else { Icon("refresh-double", size: 16, color: T.ink) }
+                        else { Icon("refresh", size: 16, color: T.ink) }
                         Text("Fetch").font(.sans(15, .semibold)).foregroundStyle(T.ink)
                     }
                     .frame(maxWidth: .infinity, minHeight: 46)

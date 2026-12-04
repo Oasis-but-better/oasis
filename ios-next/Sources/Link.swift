@@ -343,53 +343,62 @@ struct PlanLimitsSummary: View {
     }
 
     var body: some View {
-        Button { isOpen.wrappedValue = true } label: {
-            Card {
-                if store.usageGroups.isEmpty {
-                    Text("No signed-in plan reports its limits.").font(.sans(15)).foregroundStyle(T.ink2).padding(16)
-                }
-                ForEach(Array(store.usageGroups.enumerated()), id: \.element.id) { i, l in
-                    if i > 0 { Hairline() }
-                    row(l)
-                }
+        // Each plan shows its 5-hour and weekly quotas inline. The full Usage pane opens only from a launch argument here.
+        Card {
+            if store.usageGroups.isEmpty {
+                Text("No signed-in plan reports its limits.").font(.sans(15)).foregroundStyle(T.ink2).padding(16)
             }
-            .contentShape(Rectangle())
+            ForEach(Array(store.usageGroups.enumerated()), id: \.element.id) { i, l in
+                if i > 0 { Hairline() }
+                row(l)
+            }
         }
-        .buttonStyle(.plain)
         .sheet(isPresented: isOpen) { UsageSheet() }
     }
 
+    /// The 5-hour and weekly windows (busiest model group of each); else the one summary window.
+    private func windows(_ l: PlanLimits) -> [LimitWindow] {
+        let picked = ["5-hour", "Weekly"].compactMap { label in
+            l.windows.filter { $0.label.caseInsensitiveCompare(label) == .orderedSame }.max { $0.used < $1.used }
+        }
+        if !picked.isEmpty { return picked }
+        return store.summaryWindow(l).map { [$0] } ?? []
+    }
+
     private func row(_ l: PlanLimits) -> some View {
-        let w = store.summaryWindow(l)
-        let stale = w?.isStale() ?? true
-        let used = stale ? 0 : (w?.used ?? 0)
-        return VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Icon(l.provider.icon, size: 20, color: T.ink2).frame(width: 22)
-                Text(l.provider.shortName)
-                    .font(.sans(16, .medium, relativeTo: .body))
-                    .foregroundStyle(T.ink)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                if let label = w?.label {
-                    Text(label)
-                        .font(.sans(13, relativeTo: .footnote))
-                        .foregroundStyle(T.ink3)
-                        .lineLimit(1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(l.provider.shortName).font(.sans(16, .medium, relativeTo: .body)).foregroundStyle(T.ink).lineLimit(1)
+                    let source = store.limitSource(l)
+                    if !source.isEmpty {
+                        Text(source).font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink3).lineLimit(1)
+                    }
                 }
-                Text(stale ? "—" : "\(Int((used * 100).rounded()))%")
-                    .font(.sans(15, .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(!stale && used >= 0.7 ? usageTint(used) : T.ink)
-                Chevron()
             }
-            let source = store.limitSource(l)
-            if !source.isEmpty {
-                Text(source).font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink3).lineLimit(1).padding(.leading, 32)
-            }
-            Meter(value: used, color: stale ? T.ink3 : usageTint(used), height: 3).padding(.leading, 32)
+            ForEach(windows(l)) { w in windowLine(w) }
         }
         .padding(.horizontal, 16).padding(.vertical, 13)
+    }
+
+    private func windowLine(_ w: LimitWindow) -> some View {
+        let stale = w.isStale()
+        let used = stale ? 0 : w.used
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Text(w.label).font(.sans(13, .medium, relativeTo: .footnote)).foregroundStyle(T.ink2)
+                Spacer(minLength: 8)
+                Text(stale ? "Reset" : "resets \(LimitText.resetsShort(w.resets))")
+                    .font(.sans(12, relativeTo: .caption)).foregroundStyle(T.ink3).lineLimit(1)
+                Text("\(Int((used * 100).rounded()))%")
+                    .font(.sans(14, .semibold)).monospacedDigit()
+                    .foregroundStyle(!stale && used >= 0.7 ? usageTint(used) : T.ink)
+                    .frame(minWidth: 38, alignment: .trailing)
+            }
+            Meter(value: used, color: stale ? T.ink3 : usageTint(used), height: 3)
+        }
+        .padding(.leading, 32)
     }
 }
 

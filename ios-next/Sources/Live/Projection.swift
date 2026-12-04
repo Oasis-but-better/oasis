@@ -102,18 +102,6 @@ enum Mapper {
         return GithubAccount(login: login, active: j["active"]?.bool ?? false)
     }
 
-    static func githubLoginFlow(_ j: JSON) -> GithubLoginFlow? {
-        switch j["status"]?.string {
-        case "pending":
-            guard let code = j["code"]?.string else { return nil }
-            return .pending(code: code, url: j["url"]?.string.flatMap(URL.init(string:)) ?? URL(string: "https://github.com/login/device")!)
-        case "done": return .done(login: j["login"]?.string)
-        case "failed": return .failed(j["error"]?.string ?? "Sign-in failed")
-        case "cancelled": return .cancelled
-        default: return nil
-        }
-    }
-
     static func device(_ j: JSON) -> TailnetDevice? {
         guard let id = j["id"]?.string, let name = j["name"]?.string else { return nil }
         return TailnetDevice(id: id, name: name, os: j["os"]?.string ?? "", online: j["online"]?.bool ?? false,
