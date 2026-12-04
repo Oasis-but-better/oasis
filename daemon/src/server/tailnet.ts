@@ -32,6 +32,23 @@ export interface TailnetPeer {
   dns: string;
 }
 
+/** One node of the owner's tailnet. `dns` is the full MagicDNS name, for matching against `peers()`. */
+export interface TailnetNode {
+  id: string;
+  name: string;
+  os: string;
+  online: boolean;
+  last_seen?: string;
+  self: boolean;
+  dns: string;
+}
+
+export interface TailnetIdentity {
+  owner: { login: string; name: string; avatar_url?: string };
+  /** Self first, then the owner's other nodes by name. */
+  nodes: TailnetNode[];
+}
+
 export interface Tailnet {
   /** Null when Tailscale is missing or its state cannot be read. */
   selfInfo(): Promise<TailnetSelf | null>;
@@ -39,6 +56,8 @@ export interface Tailnet {
   whois(ip: string): Promise<TailnetWho | null>;
   /** Other online Macs of the same user that accept a connection on the daemon port. Cached 60 s. */
   peers(): Promise<TailnetPeer[]>;
+  /** The owner and every node of that owner. Cached 60 s. Null when Tailscale is missing or not running. */
+  identity(): Promise<TailnetIdentity | null>;
 }
 
 interface StatusNode {
@@ -48,13 +67,15 @@ interface StatusNode {
   TailscaleIPs?: string[];
   OS?: string;
   Online?: boolean;
+  ID?: string;
+  LastSeen?: string;
 }
 
 interface Status {
   BackendState?: string;
   Self?: StatusNode;
   Peer?: Record<string, StatusNode>;
-  User?: Record<string, { LoginName?: string }>;
+  User?: Record<string, { LoginName?: string; DisplayName?: string; ProfilePicURL?: string }>;
 }
 
 const trimDot = (s: string | undefined) => (s ?? "").replace(/\.$/, "");
@@ -89,6 +110,8 @@ export function createTailnet(o: TailnetOptions): Tailnet {
   const whoCache = new Map<string, { at: number; v: TailnetWho | null }>();
   let peerCache: { at: number; v: TailnetPeer[] } | null = null;
   let peerRun: Promise<TailnetPeer[]> | null = null;
+  let idCache: { at: number; v: TailnetIdentity | null } | null = null;
+  let idRun: Promise<TailnetIdentity | null> | null = null;
 
   /** `tailscale` on PATH, else the app bundle's binary. */
   async function ts(args: string[]) {
@@ -127,6 +150,36 @@ export function createTailnet(o: TailnetOptions): Tailnet {
       running: st.BackendState === "Running",
     };
   };
+
+  async function loadIdentity(): Promise<TailnetIdentity | null> {
+    const st = await status();
+    const self = st?.Self;
+    if (!st || st.BackendState !== "Running" || !self) return null;
+    const user = st.User?.[String(self.UserID)];
+    const login = user?.LoginName ?? "";
+    if (!login) return null;
+    const node = (n: StatusNode, isSelf: boolean): TailnetNode => {
+      const dns = trimDot(n.DNSName);
+      const seen = n.LastSeen && !n.LastSeen.startsWith("0001-") ? n.LastSeen : undefined;
+      return {
+        id: n.ID || dns,
+        name: n.HostName || firstLabel(dns),
+        os: n.OS ?? "",
+        online: isSelf || n.Online === true,
+        ...(seen ? { last_seen: seen } : {}),
+        self: isSelf,
+        dns,
+      };
+    };
+    const others = Object.values(st.Peer ?? {})
+      .filter((p) => p.UserID === self.UserID)
+      .map((p) => node(p, false))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return {
+      owner: { login, name: user?.DisplayName || login, ...(user?.ProfilePicURL ? { avatar_url: user.ProfilePicURL } : {}) },
+      nodes: [node(self, true), ...others],
+    };
+  }
 
   async function loadPeers(): Promise<TailnetPeer[]> {
     const st = await status();
@@ -180,6 +233,18 @@ export function createTailnet(o: TailnetOptions): Tailnet {
           peerRun = null;
         });
       return peerCache ? peerCache.v : peerRun;
+    },
+    async identity() {
+      if (idCache && now() - idCache.at < CACHE_MS) return idCache.v;
+      idRun ??= loadIdentity()
+        .then((v) => {
+          idCache = { at: now(), v };
+          return v;
+        })
+        .finally(() => {
+          idRun = null;
+        });
+      return idRun;
     },
   };
 }

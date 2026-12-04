@@ -6,6 +6,36 @@ import type {
   BlobChunk, InboxSession, InboxThreadView, InboxThreadsPage, Message, Preapproved, Thread, WorkspaceAgents,
 } from "./inbox.ts";
 
+/** The owner's Tailscale identity. */
+export interface TailnetOwner {
+  login: string;
+  name: string;
+  avatar_url?: string;
+}
+
+/** One node of the owner's tailnet, as the Settings tab lists it. */
+export interface TailnetDevice {
+  /** The node's StableID, else its DNS name. */
+  id: string;
+  name: string;
+  os: string;
+  online: boolean;
+  /** ISO time the node was last seen, when Tailscale reports one. */
+  last_seen?: string;
+  /** This Mac. */
+  self: boolean;
+  /** Runs Oasis: this Mac or a peer that answers on the daemon port. */
+  oasis: boolean;
+  /** A signed-in client on this daemon comes from this node now. */
+  connected: boolean;
+}
+
+/** A paired device. Token hashes never leave the daemon. */
+export interface PairedDevice {
+  device: string;
+  created_at: string;
+}
+
 export interface Machine {
   id: string;
   name: string;

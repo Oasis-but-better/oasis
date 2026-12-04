@@ -314,7 +314,9 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       clock,
       machine,
       port: opts.port ?? 7878,
-      ...(opts.tailnet ? { tailnet: opts.tailnet } : opts.cliRunner && !opts.dev ? { tailnet: createTailnet({ runner: opts.cliRunner, port: opts.port && opts.port > 0 ? opts.port : 7878 }) } : {}),
+      // The dev daemon reads the tailnet identity but never binds a tailnet listener.
+      ...(opts.tailnet ? { tailnet: opts.tailnet } : opts.cliRunner ? { tailnet: createTailnet({ runner: opts.cliRunner, port: opts.port && opts.port > 0 ? opts.port : 7878 }) } : {}),
+      ...(opts.dev ? { tailnetListen: false } : {}),
       handlers: all,
       reader: createReader({
         store,

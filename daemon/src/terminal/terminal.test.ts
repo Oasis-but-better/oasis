@@ -105,6 +105,7 @@ const tailnet: Tailnet = {
   selfInfo: async () => ({ ipv4: "127.0.0.1", ownerLogin: "me@x", hostName: "Mac", dnsName: "mac.t.ts.net", shortName: "mac", running: true }),
   whois: async () => who,
   peers: async () => [],
+  identity: async () => null,
 };
 
 async function start(over: Partial<TerminalOptions> = {}, srv: Partial<ServerOptions> = {}) {

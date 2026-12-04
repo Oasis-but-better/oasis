@@ -3,7 +3,7 @@
 import type { Command } from "./commands.ts";
 import type { Thread } from "./inbox.ts";
 import type {
-  EntityName, KeepAwakeState, Machine, MachineStatus, PlanLimit, ReadinessCheck, Settings, TerminalStatus, ToolStatus, WorkerCliStatus, Workspace,
+  EntityName, KeepAwakeState, Machine, MachineStatus, PairedDevice, PlanLimit, ReadinessCheck, Settings, TailnetDevice, TailnetOwner, TerminalStatus, ToolStatus, WorkerCliStatus, Workspace,
 } from "./entities.ts";
 
 // ---- From the app ----
@@ -90,6 +90,12 @@ export interface SnapshotFrame {
   machine_status?: MachineStatus;
   github_login?: string;
   peers: TailnetPeerInfo[];
+  /** The owner's Tailscale identity. Left out when Tailscale is missing or not running. */
+  owner?: TailnetOwner;
+  /** The owner's tailnet nodes. Left out with `owner`. */
+  devices?: TailnetDevice[];
+  /** Paired devices that are not revoked, agent run tokens excluded. */
+  paired?: PairedDevice[];
   /** Threads that are not done, plus done ones updated in the last 7 days, at most 1000. */
   threads?: Thread[];
   /** As this connection sees it. */

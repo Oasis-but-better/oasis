@@ -11,7 +11,7 @@ Workspace manager daemon and Ink TUI. Run `../scripts/verify.sh --full` from the
 | `src/daemon/` | Orchestrator (`daemon.ts`), settings & handlers (`handlers.ts`), readiness checks, keep-awake, CLI probes (`workerStatus.ts`, `claudeUsage.ts`) |
 | `src/workspace/` | `WorkspaceManager` (`manager.ts`), handlers (`workspace.*`, `repo.add/remove/attach_github`), `FileReader` (`fs.browse`, `fs.list`, `fs.read`) |
 | `src/github/` | `GitHub` (`gh.ts`), `git.ts`, `RepoReader` (`repo.overview`, `repo.prs`, `pr.view`, `repo.graph`, `repo.commit`, `github.repos`), `createPrHandlers` |
-| `src/server/` | `createServer` WebSocket server, `tailnet.ts` (`whois`, `peers`), `bonjour.ts`, `snapshot.ts`, `pairing.ts` |
+| `src/server/` | `createServer` WebSocket server, `tailnet.ts` (`whois`, `peers`, `identity`), `bonjour.ts`, `snapshot.ts`, `pairing.ts` |
 | `src/terminal/` | `TerminalManager` (phone shells: access checks, scrollback, backpressure, limits), `pty.ts` (lazy `node-pty`) |
 | `src/inbox/` | Threads, messages, attachments, runs (`store.ts`), `inbox.*` and `agent.*` handlers and readers (`handlers.ts`), content-addressed blobs and attachment checks (`blobs.ts`), `testkit.ts` |
 | `src/agents/` | Print-mode agent runner (`runner.ts`), adapters (`claude.ts`, `agy.ts`, `fake.ts`), streaming spawner (`spawn.ts`), brief (`brief.ts`), recorded fixtures (`fixtures/`) |

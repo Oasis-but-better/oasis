@@ -5,7 +5,7 @@ import { advertise, registerArgs } from "./bonjour.ts";
 import type { Tailnet, TailnetSelf } from "./tailnet.ts";
 
 const self: TailnetSelf = { ipv4: "100.1.2.3", ownerLogin: "me", hostName: "MacBook Pro", dnsName: "macbook-pro.tail1.ts.net", shortName: "macbook-pro", running: true };
-const tailnet = (s: TailnetSelf | null): Tailnet => ({ selfInfo: async () => s, whois: async () => null, peers: async () => [] });
+const tailnet = (s: TailnetSelf | null): Tailnet => ({ selfInfo: async () => s, whois: async () => null, peers: async () => [], identity: async () => null });
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe("bonjour", () => {
