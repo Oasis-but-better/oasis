@@ -342,6 +342,14 @@ final class LiveSync {
             for t in value?["threads"]?.array ?? [] {
                 if let tid = t["id"]?.string { s.threads = (s.threads ?? [:]).merging([tid: t]) { _, new in new } }
             }
+            // The Done filter follows the cursor across every workspace, up to 20 pages (1,000 threads) per Mac.
+            if value?["filter"]?.string == "done", value?["workspace"]?.string == nil {
+                if id.hasSuffix("|0") { donePages[m] = 0 }
+                if let next = value?["next_cursor"]?.string, (donePages[m] ?? 0) < 19 {
+                    donePages[m, default: 0] += 1
+                    read("inbox.threads", .obj(["filter": .string("done"), "cursor": .string(next)]), machine: m)
+                }
+            }
         default:
             return
         }
@@ -465,6 +473,9 @@ final class LiveSync {
             }
         }
     }
+
+    /// Done pages read per Mac since the first page, so the cursor chase stops.
+    private var donePages: [String: Int] = [:]
 
     func read(_ cmd: String, _ args: JSON, machine: String, onFail: ((String) -> Void)? = nil) {
         let c = OutCommand(machine: machine, cmd: cmd, args: args)
