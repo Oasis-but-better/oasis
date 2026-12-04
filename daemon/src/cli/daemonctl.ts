@@ -106,6 +106,7 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
     cliRunner: realRunner,
     skillsReady: () => skillsReady(),
     fakeAgents: ctx.env.OASIS_FAKE_AGENTS === "1",
+    ...(ctx.env.OASIS_AGY_MODEL ? { agyModel: ctx.env.OASIS_AGY_MODEL } : {}),
     dev: ctx.env.OASIS_DEV === "1",
     log: (line) => ctx.io.say(line),
   }).catch((e: unknown) => {

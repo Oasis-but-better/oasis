@@ -1,4 +1,4 @@
-// Antigravity in print mode: `agy --output-format stream-json -p=<prompt>`, resume with `--conversation <id>` (spike D0).
+// Antigravity in print mode: `agy --output-format stream-json --model <id> -p=<prompt>`, resume with `--conversation <id>` (spike D0).
 // `-p` takes its prompt attached with `=`: a detached prompt that starts with `-` is read as a flag.
 // MCP: `--settings` does not accept servers, so `oasis` is registered once with `agy mcp add` (see `ensureAgyMcp`).
 // The per-run values (config path, token) reach the server through the environment of the agy process, which the server inherits.
@@ -8,8 +8,15 @@ import type { Runner } from "../cli/runner.ts";
 import { MCP_TOOLS } from "../mcp/server.ts";
 import { parseJson, type Adapter, type AgentEvent, type McpLaunch } from "./adapter.ts";
 
-export function agyAdapter(opts: { mcpName?: string; run?: Runner } = {}): Adapter {
+/**
+ * The model each run asks for. `agy models` lists what the account may use; on the owner's account that is
+ * Gemini 4 Hydrogen at low, medium, high and xhigh effort (the effort is part of the id). Medium is the default.
+ */
+export const AGY_DEFAULT_MODEL = "gemini-4-hydrogen-medium";
+
+export function agyAdapter(opts: { mcpName?: string; run?: Runner; model?: string } = {}): Adapter {
   const mcpName = opts.mcpName ?? "oasis";
+  const model = opts.model ?? AGY_DEFAULT_MODEL;
   let registered: string | undefined;
   return {
     name: "antigravity",
@@ -29,7 +36,7 @@ export function agyAdapter(opts: { mcpName?: string; run?: Runner } = {}): Adapt
       const prompt = t.session ? t.prompt : `${t.rules}\nUse the \`${MCP_TOOLS[0]}\` and \`${MCP_TOOLS[1]}\` tools of the MCP server "${mcpName}".\n\n${t.prompt}`;
       return {
         file: t.bin,
-        args: ["--output-format", "stream-json", "--settings", settings, ...(t.session ? ["--conversation", t.session] : []), `-p=${prompt}`],
+        args: ["--output-format", "stream-json", "--model", model, "--settings", settings, ...(t.session ? ["--conversation", t.session] : []), `-p=${prompt}`],
         env: { OASIS_RUN_CONFIG: t.mcpConfigPath },
         stdin: "ignore",
       };

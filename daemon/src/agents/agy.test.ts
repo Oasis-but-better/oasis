@@ -62,7 +62,7 @@ describe("agy argv", () => {
   it("attaches the prompt to -p, passes the allow rules and the run config path, and puts the rules in front of a fresh prompt", () => {
     const inv = agy.argv(turn);
     expect(inv.file).toBe("/bin/agy");
-    expect(inv.args.slice(0, 2)).toEqual(["--output-format", "stream-json"]);
+    expect(inv.args.slice(0, 4)).toEqual(["--output-format", "stream-json", "--model", "gemini-4-hydrogen-medium"]);
     const settings = JSON.parse(inv.args[inv.args.indexOf("--settings") + 1]!) as { permissions: { allow: string[] } };
     expect(settings.permissions.allow).toEqual(["mcp(oasis/reply)", "mcp(oasis/ask)", "mcp(oasis/search_mail)"]);
     const p = inv.args.find((a) => a.startsWith("-p="))!;
@@ -76,6 +76,11 @@ describe("agy argv", () => {
     const inv = agy.argv({ ...turn, session: "conv-1" });
     expect(inv.args[inv.args.indexOf("--conversation") + 1]).toBe("conv-1");
     expect(inv.args.find((a) => a.startsWith("-p="))).toBe("-p=do it");
+  });
+
+  it("asks for another model when one is given", () => {
+    const inv = agyAdapter({ model: "gemini-4-hydrogen-low" }).argv(turn);
+    expect(inv.args[inv.args.indexOf("--model") + 1]).toBe("gemini-4-hydrogen-low");
   });
 
   it("the dev adapter uses its own MCP name", () => {
