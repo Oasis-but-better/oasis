@@ -117,7 +117,9 @@ Do not touch the id rules in `daemon/src/workspace/manager.ts`.
 9. Source after handover: `git status --porcelain=v2 --branch`, `git rev-parse HEAD`, the index file bytes and the working tree are the same as before. The e2e test compares them.
 10. The handoff commit holds tracked changes (staged and unstaged), deletions, and untracked files that are not ignored. It never holds a file ignored by `.gitignore`, `.git/info/exclude` or `core.excludesFile` (test with an ignored `.env`).
 11. Dirty target: `handoff.receive` returns `{ received: false, dirty }`. The app asks "Save <Mac>'s uncommitted work as a branch first?". Yes retries with `save_local: true`. No cancels. After a save, the saved branch holds the work and a stash holds it too.
-12. Target after success: each handed-over repo is on branch `oasis/handoff/<workspace>-<time>` at the pushed commit. The target leaves repos alone that were clean on the source.
+12. Target after success (owner decision Q1): each handed-over repo is on the source's branch name (`source_branch`; for a detached source, a local `oasis/handoff/<workspace>-<time>`). The branch points at the source's `base`, so real commits arrive as commits. For `kind: "snapshot"` the working tree then equals the snapshot tree and the index equals `HEAD`: changes show as uncommitted, new files as untracked, deletions as deleted, as on the source. `git status --porcelain=v1 -uall` on the target equals the source's, staged/unstaged columns aside. The target leaves repos alone that were clean on the source.
+12a. Q3: after a successful receive the target deletes the carrier branch on origin (`git push origin --delete <branch>`) and its remote-tracking ref. A failed delete is not an error; the result says `carrier_deleted: false`. A failed receive leaves the carrier on origin for a retry. `oasis/saved/*` branches stay local; the daemon never pushes them.
+12b. Q2: after the new target thread exists, the app calls `inbox.handed_over` on the source thread. The source thread gets `handoff_to: { machine, thread }`, is marked done, and its view shows a closing line "Handed over to <Mac>" that opens the new thread. Reopen still works.
 13. A new thread on the target Mac: its ask holds "Handed over from <Mac>. Branch `<branch>` is checked out in: <repos>." and then the note. The thread has `handoff_from`. Its view shows "Handed over from <Mac>", which opens the source thread.
 14. Every failure case in 4.4 has a Vitest case and returns its error code.
 15. Screenshots in the PR: the switcher with a linked group, the chip row, the handover sheet, each step state, the dirty-target prompt, the new thread with its back link.
@@ -134,11 +136,12 @@ New section "Handover", after Inbox. Every command here needs a live Mac.
 |---|---|---|
 | `workspace.status` | No (read) | `{ workspace }` -> `workspace_status` |
 | `handoff.save` | No | `{ workspace, repos?: string[] }` -> `{ handoff: { workspace, branch, created_at, repos: [{ repo, commit, base?, source_branch?, kind: "snapshot" \| "head" }], skipped: [{ repo, reason: "clean" \| "not_github" }] } }`. Saves each repo that has changes, or commits on no remote branch, into one commit and pushes it to `origin` as `branch`. Never changes the working tree, the index, `HEAD` or any local branch. `kind: "head"` means the tree had no changes and the current commit was pushed as it is |
-| `handoff.receive` | No | `{ workspace, branch, repos: [{ repo, commit }], save_local?: boolean }` -> `{ received: true, repos: [{ repo, branch, commit, saved_branch?, saved_pushed?, stash? }] }` or `{ received: false, dirty: [{ repo, branch?, changed, untracked }] }`. Checks every repo before it changes any. With `save_local`, it first saves each dirty repo as `oasis/saved/<workspace>-<time>` (a local branch; a push is tried), then stashes with untracked files, then fetches and switches |
+| `handoff.receive` | No | `{ workspace, branch, repos: [{ repo, commit, base?, source_branch?, kind }], save_local?: boolean }` -> `{ received: true, carrier_deleted: boolean, repos: [{ repo, branch, commit, saved_branch?, stash? }] }` or `{ received: false, dirty: [{ repo, branch?, changed, untracked }] }`. Checks every repo before it changes any. With `save_local`, it first saves each dirty repo as `oasis/saved/<workspace>-<time>` (a local branch, never pushed), then stashes with untracked files, then fetches, puts the work on the source's branch name (uncommitted part left uncommitted) and deletes the carrier branch on origin |
+| `inbox.handed_over` | No | `{ thread, to: { machine, thread } }` -> `{ thread }`. Stores `handoff_to` on the source thread and marks it done |
 | `inbox.handoff_note` | No | `{ thread, to }` -> `{ thread }`. Adds an owner message with the daemon's fixed text and resumes the thread's session, as `inbox.reply` does. Text: "Write a handoff note for <to>. The work moves to that Mac on a git branch. Do not change files. Reply with three short sections: Done, Open, Next steps." |
 | `inbox.send` | No | Gains `handoff_from?: { machine, thread }`, stored on the new thread |
 
-The `thread` entity gains `handoff_from?: { machine, thread }` (the machine id and thread id on the source Mac).
+The `thread` entity gains `handoff_from?: { machine, thread }` (the machine id and thread id on the source Mac) and `handoff_to?: { machine, thread }`.
 
 Branch names: `oasis/handoff/<workspace>-<YYYYMMDD>-<HHMMSS>Z` and `oasis/saved/<workspace>-<YYYYMMDD>-<HHMMSS>Z`, in UTC. On a name clash the daemon adds `-2`, once.
 
@@ -162,15 +165,21 @@ Before step 1 of any repo: refuse with `handoff_run_active` if the inbox store h
 
 Receive, per repo:
 1. A repo id not in the workspace: `handoff_unknown_repo`. Check all repos first. Dirty = `git status --porcelain=v1 -uall` is not empty (ignored files do not count). If any repo is dirty and `save_local` is not set: return `{ received: false, dirty }`.
-2. With `save_local`, per dirty repo: run save steps 3 to 6 to get `commit_s`. Then `git update-ref refs/heads/oasis/saved/<workspace>-<time> <commit_s> ""` (create only). Try a push (a failure sets `saved_pushed: false` and is not an error). Then `git stash push --include-untracked -m "oasis: saved as <branch>"`. The repo must then be clean, else `handoff_checkout_failed`.
+2. With `save_local`, per dirty repo: run save steps 3 to 6 to get `commit_s`. Then `git update-ref refs/heads/oasis/saved/<workspace>-<time> <commit_s> ""` (create only). No push. Then `git stash push --include-untracked -m "oasis: saved as <branch>"`. The repo must then be clean, else `handoff_checkout_failed`.
 3. `git fetch --no-tags origin +refs/heads/<branch>:refs/remotes/origin/<branch>`. A failure: `handoff_fetch_failed` (auth text maps to `handoff_auth_failed`).
 4. `git rev-parse refs/remotes/origin/<branch>` must equal `commit`, else `handoff_commit_mismatch`.
-5. If `refs/heads/<branch>` exists: when it equals `commit`, `git switch <branch>`; else `handoff_branch_exists`. If it does not exist: `git switch -c <branch> --track origin/<branch>`. A refusal (for example an ignored file on the target in the way) gives `handoff_checkout_failed` with git's first line.
-6. Emit a fresh `workspace_status` for the workspace.
+5. Target branch `T` = `source_branch`, or `oasis/handoff/<workspace>-<time>` for a detached source. Head commit `H` = `base` for `kind: "snapshot"` (unborn source: no base, see below), else `commit`.
+   - `refs/heads/T` absent: `git branch T H`; if `refs/remotes/origin/T` exists, `git branch --set-upstream-to=origin/T T`.
+   - `refs/heads/T` equals `H` or is an ancestor of `H`: fast-forward with `git update-ref refs/heads/T H <old>` (only while `T` is not checked out; if it is checked out, `git merge --ff-only H`).
+   - Otherwise (diverged, or ahead of `H`): `handoff_branch_exists`.
+   - `git switch T`. A refusal (for example an ignored file on the target in the way) gives `handoff_checkout_failed` with git's first line.
+6. For `kind: "snapshot"`: `git read-tree -u --reset <commit>` (the tree is clean, so this only writes the snapshot), then `git reset -q` (index back to `HEAD`, working tree kept). Unborn source: `git switch --orphan T`, then the same two steps.
+7. `git push origin --delete <branch>` and `git update-ref -d refs/remotes/origin/<branch>`. A failure sets `carrier_deleted: false`.
+8. Emit a fresh `workspace_status` for the workspace.
 
 ### 4.4 Failure cases (one Vitest case each)
 
-No origin. Auth fail (an origin URL with a credential helper that exits 1). Detached HEAD on the source (works; `source_branch` absent). Unborn HEAD (works; no parent). Push rejected (pre-create the branch on the bare origin at another commit, and the `-2` name too). File over 50 MB (a test override of the limit). Run active. All clean. Dirty target, without and with `save_local`. Target branch exists at another commit. Target branch exists at the same commit (works). Fetch fails (origin removed on the target). Commit mismatch (the branch moved on origin between save and receive).
+No origin. Auth fail (an origin URL with a credential helper that exits 1). Detached HEAD on the source (works; `source_branch` absent). Unborn HEAD (works; no parent). Push rejected (pre-create the branch on the bare origin at another commit, and the `-2` name too). File over 50 MB (a test override of the limit). Run active. All clean. Dirty target, without and with `save_local`. Target branch exists at another commit. Target branch exists at the same commit (works). Fetch fails (origin removed on the target). Commit mismatch (the branch moved on origin between save and receive). Source branch exists on the target and is behind `base` (fast-forward works) or diverged (`handoff_branch_exists`). Carrier delete fails (`carrier_deleted: false`, receive still succeeds). Snapshot with a deleted file, a new file and an edit: target status equals source status.
 
 ### 4.5 App orchestration (`ios/Sources/Handover.swift`)
 
@@ -178,11 +187,12 @@ No origin. Auth fail (an origin URL with a credential helper that exits 1). Deta
 2. `handoff.save` on the source.
 3. `handoff.receive` on the target. Map repo ids by GitHub slug, since target repo ids can differ. On `received: false`: the prompt of item 11.
 4. `inbox.send` on the target workspace with the agent from the sheet, the text of item 13, and `handoff_from: { machine: <source>, thread: <source thread> }` (left out with "No agent note").
+4a. If a source thread was picked: `inbox.handed_over { thread: <source thread>, to: { machine: <target>, thread: <new thread> } }` on the source Mac.
 5. Make the target workspace current in the Workspace tab, read `workspace.status` on both Macs, and open the new thread.
 
 ### 4.6 Data migration
 
-- Daemon migration 7 `thread_handoff_from`: `ALTER TABLE threads ADD COLUMN handoff_from TEXT;` (JSON `{ machine, thread }`; NULL for old threads).
+- Daemon migration 7 `thread_handoff`: `ALTER TABLE threads ADD COLUMN handoff_from TEXT; ALTER TABLE threads ADD COLUMN handoff_to TEXT;` (JSON `{ machine, thread }`; NULL for old threads).
 - App: `workspace_status` is cached as an opened item per Mac (`workspace_status-<id>`). Nothing else.
 
 ### 4.7 Files
@@ -234,22 +244,22 @@ For PR B, give both daemons throwaway workspace homes (`OASIS_DEV_WORKSPACES=~/S
 9. The group name shown is the current workspace's name if it is in the group, else the name on the first paired Mac.
 10. Handover refuses while a run of the workspace is `queued` or `running` (`handoff_run_active`).
 11. "Has changes" includes commits on no remote branch. Clean repos are skipped on both sides.
-12. The handoff commit stays a commit on the target. Uncommitted work does not come back as uncommitted.
+12. (Decided Q1) The work lands on the source's branch name; the snapshot part comes back as uncommitted.
 13. Staged content that differs from the working tree is not kept apart. The working tree version is saved.
 14. Push hooks run (no `--no-verify`), so Git LFS works. Timeout 300 s.
 15. A file over 50 MB stops the save.
-16. A failure mid-way rolls nothing back. Pushed branches stay and are listed.
-17. Target save: a local branch (push tried) plus a stash. Never `reset --hard` or `clean`.
+16. A failure mid-way rolls nothing back. Pushed carrier branches stay and are listed; a later successful receive deletes them.
+17. Target save: a local branch (never pushed) plus a stash. Never `reset --hard` or `clean`.
 18. Note wait: 10 minutes, then "Continue without note".
 19. Target agent: the source thread's agent if it is enabled there, else the first enabled one.
 20. Submodules go over as gitlinks only. Their own changes are not handed over.
 
-## 7. Open questions (max 3)
+## 7. Owner decisions on the open questions (2026-12-04)
 
-1. Should the target undo the handoff commit (`reset --soft` or mixed) so the work shows as uncommitted, as on the source? Default 12 keeps it as a commit.
-2. After a handover, should the source thread be marked done? Default: it stays open.
-3. Who deletes `oasis/handoff/*` and `oasis/saved/*` branches on GitHub? Default: nothing deletes them.
+1. Q1: yes. The target lands on the source's branch name; the snapshot comes back as uncommitted (4.1 item 12, 4.3 receive 5 and 6).
+2. Q2: yes. The source thread is marked done with a "Handed over to <Mac>" line that opens the new thread (item 12b, `inbox.handed_over`).
+3. Q3: the target deletes the carrier branch on origin after a successful receive (item 12a). `oasis/saved/*` stays local.
 
 ## 8. Out of scope
 
-Daemon-to-daemon traffic. Moving an agent session between Macs. Handover without a GitHub origin (`not_github` skips the repo). Handover in the TUI. Linking by anything but the repo set. Renaming daemon workspace ids or making them globally unique. Auto-merge or cleanup of handoff branches. Handing over ignored files, stashes or other worktrees. Submodule contents. Push notifications. A phone-side offline queue for inbox or handover commands.
+Daemon-to-daemon traffic. Moving an agent session between Macs. Handover without a GitHub origin (`not_github` skips the repo). Handover in the TUI. Linking by anything but the repo set. Renaming daemon workspace ids or making them globally unique. Auto-merge of handoff branches. Handing over ignored files, stashes or other worktrees. Submodule contents. Push notifications. A phone-side offline queue for inbox or handover commands.
