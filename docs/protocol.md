@@ -78,7 +78,7 @@ The owner tags an agent in a workspace (`@Claude`, `@Antigravity`) and sends an 
 | `blob` (read) | `<sha256>\|<offset>` | `{ sha256, mime, bytes, offset, data (base64, 1 MiB at most), eof }` |
 
 - `agent` is `claude-code` or `antigravity`. `status` is `queued`, `working` ("<Agent> is on it"), `replied`, `question`, `failed` or `stopped`. `done` is separate from `status`. `sender` is `owner`, `agent` or `system`; `kind` is `ask`, `reply`, `question` or `note`.
-- `preview` is plain text, Markdown stripped, at most 140 characters. It takes the lead of the last message and leaves out tables, code blocks and image lines. `title` is the first line of the first message, at most 80 characters. `unread` counts agent and system messages with no `read_at`.
+- `preview` is plain text, Markdown stripped, at most 140 characters. It takes the lead of the last message and leaves out tables, code blocks and image lines. Paragraphs, headings and list items are joined with " · " (a space after a sentence or a colon). `title` is the first line of the first message, at most 200 characters. Both are cut at a sentence end or a word, never with an ellipsis. `unread` counts agent and system messages with no `read_at`.
 - `worked_ms` on an agent message is the sum of run durations since the last owner message. On a thread it is the latest agent message's.
 - `synthesized: true` marks a reply the daemon made from the agent's final text because the agent ended without calling `reply` or `ask`.
 - Reply bodies are Markdown. `![alt](oasis-blob:<sha256>)` is an attached image; the app loads it with `blob.read`. Attachments not referenced in the body are shown as a gallery after it. PR links are stored as sent, unchecked; the repo comes from the PR URL.

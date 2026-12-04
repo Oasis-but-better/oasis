@@ -35,7 +35,7 @@ describe("migration 4", () => {
   it("creates the inbox tables and records itself", () => {
     const tables = (store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name);
     for (const t of ["threads", "messages", "attachments", "runs"]) expect(tables).toContain(t);
-    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(4);
+    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(5);
   });
 
   it("rejects an unknown status or sender", () => {
@@ -48,14 +48,20 @@ describe("migration 4", () => {
 describe("titles and previews", () => {
   it("titles are the first line, 80 characters at most", () => {
     expect(titleOf("\n\n  Fix the build  \nmore")).toBe("Fix the build");
-    expect(titleOf("x".repeat(200)).length).toBe(80);
+    expect(titleOf("x".repeat(300)).length).toBe(200);
+    expect(titleOf(`${"word ".repeat(60)}end`)).toBe("word ".repeat(40).trimEnd());
+    expect(titleOf("In two short sentences: what does the pebble-backend repo do? Reply in Markdown.")).toBe("In two short sentences: what does the pebble-backend repo do? Reply in Markdown.");
     expect(titleOf("   ")).toBe("Untitled");
   });
 
   it("previews are plain text of at most 140 characters", () => {
-    expect(previewOf("# Done\n\n- [x] **Fixed** the [bug](http://e.com)\n\n![shot](oasis-blob:abc)\n\n```ts\nconst a = 1;\n```")).toBe("Done Fixed the bug shot const a = 1;");
+    expect(previewOf("# Done\n\n- [x] **Fixed** the [bug](http://e.com)\n\n![shot](oasis-blob:abc)\n\n```ts\nconst a = 1;\n```")).toBe("Done · Fixed the bug · shot · const a = 1;");
+    expect(previewOf("## Repos\n- pebble-backend: main\n- pebble-swift: fix/prune-past-days")).toBe("Repos · pebble-backend: main · pebble-swift: fix/prune-past-days");
+    expect(previewOf("One line\nwraps here.")).toBe("One line wraps here.");
     expect(previewOf("| a | b |\n|---|---|\n| 1 | 2 |")).toBe("a b 1 2");
-    expect(previewOf("word ".repeat(100)).length).toBe(140);
+    expect(previewOf("word ".repeat(100))).toBe("word ".repeat(28).trimEnd());
+    expect(previewOf(`${"A short first sentence here. ".repeat(3)}${"x ".repeat(80)}`)).toBe("A short first sentence here. ".repeat(3).trimEnd());
+    expect(previewOf("word ".repeat(100))).not.toContain("…");
   });
 
   it("thread previews take the lead paragraphs and skip tables, code and images", () => {
