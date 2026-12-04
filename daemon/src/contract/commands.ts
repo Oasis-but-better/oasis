@@ -76,10 +76,7 @@ export type Command =
   | { cmd: "agent.ask"; args: { markdown: string; attachments?: string[] } }
   | { cmd: "agent.search"; args: { query: string; limit?: number } }
   | { cmd: "machine.display_off"; args: Record<string, never> }
-  | { cmd: "github.login"; args: Record<string, never> }
-  | { cmd: "github.login_cancel"; args: Record<string, never> }
   | { cmd: "github.switch"; args: { login: string } }
-  | { cmd: "github.logout"; args: { login: string } }
   | { cmd: "device.revoke"; args: { device: string } }
   | { cmd: "refresh"; args: { what?: RefreshKind[] } };
 
@@ -98,5 +95,5 @@ export const COMMAND_NAMES = [
   "repo.graph", "repo.commit",
   "inbox.send", "inbox.reply", "inbox.done", "inbox.reopen", "inbox.forward", "inbox.read", "inbox.threads", "inbox.thread", "inbox.session", "blob.read",
   "agent.reply", "agent.ask", "agent.search",
-  "machine.display_off", "github.login", "github.login_cancel", "github.switch", "github.logout", "device.revoke", "refresh",
+  "machine.display_off", "github.switch", "device.revoke", "refresh",
 ] as const satisfies readonly CommandName[];

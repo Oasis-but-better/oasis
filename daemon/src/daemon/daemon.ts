@@ -21,8 +21,7 @@ import { resolvePaths } from "../cli/paths.ts";
 import type { Runner } from "../cli/runner.ts";
 import { agyUsageReader, claudeUsageReader, codexUsageReader } from "./claudeUsage.ts";
 import { resolveCli, type AppFs } from "./desktopApps.ts";
-import { createGithubAuth, realLoginSpawner } from "./githubAuth.ts";
-import type { LoginSpawner } from "./githubAuth.ts";
+import { createGithubAuth } from "./githubAuth.ts";
 import { createGithubLogin } from "./githubLogin.ts";
 import { createOpenAppHandler } from "./openApp.ts";
 import { KeepAwake, realSpawner, type AwakeSpawner } from "./keepAwake.ts";
@@ -43,8 +42,6 @@ export interface DaemonOptions {
   gh?: GhRunner;
   tailnet?: Tailnet;
   cliRunner?: Runner;
-  /** Spawns `gh auth login` for the device flow. Tests inject a fake. */
-  loginSpawner?: LoginSpawner;
   awakeSpawner?: AwakeSpawner;
   plistPath?: string;
   userHome?: string;
@@ -241,12 +238,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       ...createSettingsHandlers(),
       ...(opts.cliRunner ? createMachineHandlers(opts.cliRunner) : []),
       ...(opts.cliRunner && githubLogin
-        ? createGithubAuthHandlers(createGithubAuth({
-            runner: opts.cliRunner,
-            spawner: opts.loginSpawner ?? realLoginSpawner,
-            github: githubLogin,
-            emitFlow: (value) => bus.emit("state", { entity: "github_login_flow", id: "global", value }),
-          }))
+        ? createGithubAuthHandlers(createGithubAuth({ runner: opts.cliRunner, github: githubLogin }))
         : []),
       ...(opts.cliRunner ? [createOpenAppHandler({ run: opts.cliRunner, ...(opts.appFs ? { fs: opts.appFs } : {}), home: userHome })] : []),
       createRefreshHandler(refresher),
