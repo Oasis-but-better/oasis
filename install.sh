@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Install or update the `oasis` command from a git clone or via curl | bash.
-#   curl -fsSL https://raw.githubusercontent.com/Oasis-but-better/oasis/main/install.sh | bash
+# Install or update the `oasis` command from a git clone. The repo is private, so clone it with gh:
+#   gh repo clone Oasis-but-better/oasis ~/.oasis/source && ~/.oasis/source/install.sh
 set -euo pipefail
 
 script_dir=""

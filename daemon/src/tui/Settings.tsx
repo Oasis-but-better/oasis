@@ -345,7 +345,7 @@ function Devices({ onBack }: { onBack: () => void }) {
   const [tail, setTail] = useState<TailnetStepResult>();
   const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
   useEffect(() => {
-    void tailnetStep(ctx.runner).then(setTail);
+    void tailnetStep(ctx.runner, portOf(ctx)).then(setTail);
   }, [ctx]);
 
   if (showQr && tail) return <QrView tail={tail} onBack={() => setShowQr(false)} />;

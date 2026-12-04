@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { Box, Text, useStdout } from "ink";
 import { useEffect, useState } from "react";
 import { blockingFailures, runChecks, type CheckResult } from "../cli/checks.ts";
-import { daemonRunning, startDaemon, stopDaemon } from "../cli/daemonctl.ts";
+import { daemonRunning, portOf, startDaemon, stopDaemon } from "../cli/daemonctl.ts";
 import { coreActions, optionalCliActions, runSetupAction, type SetupAction } from "../cli/installers.ts";
 import { autostartOn } from "../cli/launchd.ts";
 import { formatCheck } from "../cli/onboarding.ts";
@@ -230,7 +230,7 @@ function Finish({ onDone, onBack }: { onDone: () => void; onBack: () => void }) 
   }, [ctx]);
   useEffect(() => {
     setTail(undefined);
-    void tailnetStep(ctx.runner).then(setTail);
+    void tailnetStep(ctx.runner, portOf(ctx)).then(setTail);
   }, [ctx, run]);
 
   const finish = () => {

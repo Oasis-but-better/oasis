@@ -17,6 +17,7 @@ import { runCli } from "./main.ts";
 import { isSetUp, runOnboarding } from "./onboarding.ts";
 import { pairLink, pairList, pairRevoke } from "./pair.ts";
 import { LAUNCHD_LABEL, resolvePaths } from "./paths.ts";
+import { tailnetStep } from "./tailnetStep.ts";
 import { renderQrLines } from "./qr.ts";
 import type { RunOptions, RunResult, Runner } from "./runner.ts";
 import { liveSlot, readState } from "./slots.ts";
@@ -195,6 +196,13 @@ describe("qr", () => {
     expect(lines.length).toBeGreaterThan(10);
     expect(new Set(lines.map((l) => l.length)).size).toBe(1);
     expect(lines.join("")).toMatch(/[█▀▄ ]+/);
+  });
+});
+
+describe("pair link", () => {
+  it("adds the port only when the daemon is not on the default one", async () => {
+    expect((await tailnetStep(fakeRunner(healthyMac))).connectUrl).toBe("oasis://connect?host=mac-mini.tail1.ts.net");
+    expect((await tailnetStep(fakeRunner(healthyMac), 7880)).connectUrl).toBe("oasis://connect?host=mac-mini.tail1.ts.net%3A7880");
   });
 });
 

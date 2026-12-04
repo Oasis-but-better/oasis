@@ -12,6 +12,20 @@ struct NearbyMac: Identifiable, Equatable {
     /// Short and full MagicDNS names.
     var host: String
     var dns: String
+    /// The daemon's port from the TXT record; nil from a daemon that does not send it.
+    var port: Int? = nil
+
+    /// The row subtitle: the host, with the port when it is not the default one.
+    var label: String {
+        guard let port, port != 7878 else { return host }
+        return "\(host):\(port)"
+    }
+
+    /// What to connect to: the MagicDNS name, with the port when it is not the default one.
+    var target: String {
+        guard let port, port != 7878 else { return dns }
+        return "\(dns):\(port)"
+    }
 }
 
 /// Lists the Macs that run Oasis on the networks this iPhone is on. Bonjour does not cross the tailnet, so a Mac
@@ -65,6 +79,6 @@ final class MacBrowser {
         guard case let .service(name, _, _, _) = r.endpoint, case let .bonjour(txt) = r.metadata else { return nil }
         guard let dns = txt["dns"], !dns.isEmpty else { return nil }
         let host = txt["host"] ?? String(dns.split(separator: ".").first ?? "")
-        return NearbyMac(id: txt["id"] ?? host, name: name, host: host, dns: dns)
+        return NearbyMac(id: txt["id"] ?? host, name: name, host: host, dns: dns, port: txt["port"].flatMap { Int($0) })
     }
 }

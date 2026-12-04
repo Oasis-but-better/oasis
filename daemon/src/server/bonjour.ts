@@ -22,7 +22,7 @@ export interface BonjourRecord {
 
 /** `dns-sd -R` arguments for a record. Each TXT entry is one argv word (no shell). */
 export function registerArgs(r: BonjourRecord): string[] {
-  return ["-R", r.name, BONJOUR_TYPE, "local", String(r.port), "v=1", `id=${r.id}`, `host=${r.host}`, `dns=${r.dns}`];
+  return ["-R", r.name, BONJOUR_TYPE, "local", String(r.port), "v=1", `id=${r.id}`, `host=${r.host}`, `dns=${r.dns}`, `port=${r.port}`];
 }
 
 export type Spawner = (cmd: string, args: string[]) => Pick<ChildProcess, "kill" | "once">;
