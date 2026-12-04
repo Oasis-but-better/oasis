@@ -100,6 +100,17 @@ describe("workspace.create", () => {
     expect(getWs("mine")).toBeUndefined();
   });
 
+  it("local work in a folder source does not block delete: its files are never touched", async () => {
+    const ext = join(base, "busy");
+    mkdirSync(ext);
+    sh(ext, "init", "-b", "main");
+    writeFileSync(join(ext, "wip.txt"), "wip");
+    await run("workspace.create", { name: "Busy", source: { kind: "folder", path: ext } });
+    expect(await run("workspace.delete", { workspace: "busy" })).toEqual({ deleted: true });
+    expect(existsSync(join(ext, "wip.txt"))).toBe(true);
+    expect(getWs("busy")).toBeUndefined();
+  });
+
   it("refuses a folder source at or inside the root, and bad repo names", async () => {
     mkdirSync(join(root, "inside"), { recursive: true });
     await expect(run("workspace.create", { name: "In", source: { kind: "folder", path: join(root, "inside") } })).rejects.toThrow(/inside the workspace root/);

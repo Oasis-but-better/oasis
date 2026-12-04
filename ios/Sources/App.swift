@@ -43,7 +43,6 @@ final class Nav {
     var lane: Lane = .inbox {
         didSet { if oldValue != lane { Haptics.play(.selection) } }
     }
-    var wsTab: WorkspaceTab = .repos
     /// The workspace the Workspace and Inbox lanes show. Remembered between launches.
     var currentWorkspace: String? = UserDefaults.standard.string(forKey: "oasis.workspace") {
         didSet { UserDefaults.standard.set(currentWorkspace, forKey: "oasis.workspace") }
@@ -64,7 +63,6 @@ final class Nav {
             lane = Lane(rawValue: String(s.dropFirst(5))) ?? .inbox
         case let s where s.hasPrefix("tab:"):
             lane = .workspace
-            wsTab = WorkspaceTab(rawValue: String(s.dropFirst(4))) ?? .repos
         case let s where s.hasPrefix("inbox:"):
             lane = .inbox
             currentWorkspace = String(s.dropFirst(6))

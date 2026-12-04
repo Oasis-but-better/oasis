@@ -15,11 +15,6 @@ enum Lane: String, CaseIterable {
     }
 }
 
-enum WorkspaceTab: String, CaseIterable {
-    case repos, git, files, terminal, agents
-    var title: String { rawValue.capitalized }
-}
-
 /// A rounded square with the workspace's initial, in a colour taken from its name.
 struct WorkspaceAvatar: View {
     let name: String

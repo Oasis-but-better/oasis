@@ -197,7 +197,7 @@ Lane D and Lane I touch disjoint files. Lane I starts at once on fixtures, then 
 
 **Machine lane (TUI only):** today's Home, MacReadiness and Machines content; agents installed and signed in (from `worker_clis`); GitHub; workspaces with unread counts; New workspace (today's NewWorkspace flow); push notifications row shown off. The iOS app dropped this tab: its parts moved to Settings and the workspace switcher (see Navigation).
 
-**Workspace lane:** today's Workspace, Repos, CommitGraph, Files and Terminal screens as sub-tabs, plus **Agents**: one toggle per agent ("Agents you can tag in this inbox") and the two pre-approved toggles. Both send `workspace.update`.
+**Workspace lane:** on iOS, chips pick a repo: All, then each repo (a single-repo workspace shows its repo page directly). A repo page holds status, Browse files, Commit graph, Fetch and Pull, local checks, pull requests and branches; a single-repo page adds Open terminal. All lists the repos, then Browse files and Open terminal for the workspace folder. The ⋯ menu holds Open in an agent app, Workspace settings, and Open on GitHub (or Attach GitHub repo). Workspace settings holds location, repos, **Agents** (one toggle per agent, "Agents you can tag", and the two pre-approved toggles; both send `workspace.update`), then Archive and Delete. The TUI keeps its Repos, Git, Files, Terminal and Agents sub-tabs.
 
 **Inbox lane:** filters All, Unread, Done. Rows: agent avatar, agent name and time, the ask (first line), the reply snippet or "<Agent> is on it" or "Sent", unread dot. Empty state in Bitter. The composer bar sits at the bottom: typing `@` lists enabled agents; picking one shows a chip; send calls `inbox.send`.
 

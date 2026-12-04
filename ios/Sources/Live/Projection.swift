@@ -26,12 +26,14 @@ enum Mapper {
     static func workspace(_ j: JSON, machine: String) -> Workspace? {
         guard let id = j["id"]?.string else { return nil }
         var repos: [String] = []
+        var repoPaths: [String: String] = [:]
         var checks: [String: String] = (j["checks"]?.object ?? [:]).reduce(into: [:]) { out, pair in
             if let s = pair.value.string, !s.isEmpty { out[pair.key] = s }
         }
         for item in j["repos"]?.array ?? [] {
             if let rid = item["id"]?.string {
                 repos.append(rid)
+                if let path = item["path"]?.string { repoPaths[rid] = path }
                 if let c = item["check"]?.string, !c.isEmpty { checks[rid] = c }
             } else if let s = item.string {
                 repos.append(s)
@@ -47,6 +49,7 @@ enum Mapper {
             repos: repos.isEmpty ? [primary] : repos,
             archived: j["archived"]?.bool ?? false,
             checks: checks,
+            repoPaths: repoPaths,
             agentFlags: agentFlags(j["agents"]),
             preapprovedChecks: j["preapproved"]?["checks"]?.bool ?? true,
             preapprovedPushPR: j["preapproved"]?["push_pr"]?.bool ?? true

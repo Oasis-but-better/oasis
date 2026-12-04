@@ -150,13 +150,8 @@ struct NewWorkspaceSheet: View {
                 TextField("Name (for example Fulcrum)", text: $name)
                     .font(.sans(16))
                     .padding(.horizontal, 16).padding(.vertical, 14)
-                Hairline()
-                if source == .folder {
-                    Row(icon: "folder", title: "Registered in place", detail: "Folder keeps its existing path on \(activeMachineLabel)") {
-                        Text(folderPath.isEmpty ? "Not chosen" : folderPath)
-                            .font(.mono(12)).foregroundStyle(T.ink2).lineLimit(1).truncationMode(.head)
-                    }
-                } else {
+                if source != .folder {
+                    Hairline()
                     layoutPreview
                 }
             }
