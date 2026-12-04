@@ -217,54 +217,54 @@ final class RepoHub {
 // MARK: - Reads
 
 extension AppStore {
-    func loadRepoOverview(_ ws: String, _ repo: String, fresh: Bool = false) {
+    func loadRepoOverview(_ ws: WorkspaceRef, _ repo: String, fresh: Bool = false) {
         guard let live else { return }
-        let m = machine(of: ws)
-        let key = RepoHub.key(m, ws, repo)
+        let m = ws.machine
+        let key = RepoHub.key(m, ws.id, repo)
         repoHub.errors[key] = nil
         repoHub.loading.insert(key)
-        live.read("repo.overview", .obj(["workspace": .string(ws), "repo": .string(repo), "fresh": fresh ? .bool(true) : nil]), machine: m) { [weak self] err in
+        live.read("repo.overview", .obj(["workspace": .string(ws.id), "repo": .string(repo), "fresh": fresh ? .bool(true) : nil]), machine: m) { [weak self] err in
             self?.repoHub.loading.remove(key); self?.repoHub.errors[key] = err
         }
     }
 
     /// One page of the PR list; `cursor` nil starts again from the top.
-    func loadRepoPRs(_ ws: String, _ repo: String, state: PRState, cursor: String? = nil, fresh: Bool = false) {
+    func loadRepoPRs(_ ws: WorkspaceRef, _ repo: String, state: PRState, cursor: String? = nil, fresh: Bool = false) {
         guard let live else { return }
-        let m = machine(of: ws)
-        let key = RepoHub.key(m, ws, repo, state.wire)
+        let m = ws.machine
+        let key = RepoHub.key(m, ws.id, repo, state.wire)
         repoHub.errors[key] = nil
         repoHub.loading.insert(key)
-        live.read("repo.prs", .obj(["workspace": .string(ws), "repo": .string(repo), "state": .string(state.wire), "cursor": cursor.map { .string($0) }, "fresh": fresh ? .bool(true) : nil]), machine: m) { [weak self] err in
+        live.read("repo.prs", .obj(["workspace": .string(ws.id), "repo": .string(repo), "state": .string(state.wire), "cursor": cursor.map { .string($0) }, "fresh": fresh ? .bool(true) : nil]), machine: m) { [weak self] err in
             self?.repoHub.loading.remove(key); self?.repoHub.errors[key] = err
         }
     }
 
-    func loadGhPR(_ ws: String, _ repo: String, number: Int, fresh: Bool = false) {
+    func loadGhPR(_ ws: WorkspaceRef, _ repo: String, number: Int, fresh: Bool = false) {
         guard let live else { return }
-        let m = machine(of: ws)
-        let key = RepoHub.key(m, ws, repo, String(number))
+        let m = ws.machine
+        let key = RepoHub.key(m, ws.id, repo, String(number))
         repoHub.errors[key] = nil
         repoHub.loading.insert(key)
-        live.read("pr.view", .obj(["workspace": .string(ws), "repo": .string(repo), "number": .number(Double(number)), "fresh": fresh ? .bool(true) : nil]), machine: m) { [weak self] err in
+        live.read("pr.view", .obj(["workspace": .string(ws.id), "repo": .string(repo), "number": .number(Double(number)), "fresh": fresh ? .bool(true) : nil]), machine: m) { [weak self] err in
             self?.repoHub.loading.remove(key); self?.repoHub.errors[key] = err
         }
     }
 
-    func repoOverview(_ ws: String, _ repo: String) -> RepoOverviewInfo? {
-        repoHub.overviews[RepoHub.key(machine(of: ws), ws, repo)]
+    func repoOverview(_ ws: WorkspaceRef, _ repo: String) -> RepoOverviewInfo? {
+        repoHub.overviews[RepoHub.key(ws.machine, ws.id, repo)]
     }
 
-    func repoPage(_ ws: String, _ repo: String, _ state: PRState) -> PRPage? {
-        repoHub.pages[RepoHub.key(machine(of: ws), ws, repo, state.wire)]
+    func repoPage(_ ws: WorkspaceRef, _ repo: String, _ state: PRState) -> PRPage? {
+        repoHub.pages[RepoHub.key(ws.machine, ws.id, repo, state.wire)]
     }
 
-    func ghPRDetail(_ ws: String, _ repo: String, _ number: Int) -> GhPRDetail? {
-        repoHub.details[RepoHub.key(machine(of: ws), ws, repo, String(number))]
+    func ghPRDetail(_ ws: WorkspaceRef, _ repo: String, _ number: Int) -> GhPRDetail? {
+        repoHub.details[RepoHub.key(ws.machine, ws.id, repo, String(number))]
     }
 
-    func repoCheck(_ ws: String, _ repo: String) -> RepoCheckResultInfo? {
-        repoHub.checks[RepoHub.key(machine(of: ws), ws, repo)]
+    func repoCheck(_ ws: WorkspaceRef, _ repo: String) -> RepoCheckResultInfo? {
+        repoHub.checks[RepoHub.key(ws.machine, ws.id, repo)]
     }
 }
 
@@ -379,12 +379,12 @@ private struct RepoSummaryRow: View {
     let repo: String
 
     var body: some View {
-        let o = store.repoOverview(ws.id, repo)
+        let o = store.repoOverview(ws.ref, repo)
         Row(icon: "github", title: repo.repoName,
             detail: o.map { ["\($0.counts?.open ?? $0.prs.count) open PRs", repoStatusLine($0.status)].joined(separator: "\n") }, detailLines: nil) {
             if o == nil { ProgressView().controlSize(.small) } else { Chevron() }
         }
-        .task { store.loadRepoOverview(ws.id, repo) }
+        .task { store.loadRepoOverview(ws.ref, repo) }
     }
 }
 
@@ -401,11 +401,11 @@ private struct RepoDetail: View {
     @State private var checkDraft = ""
     @State private var showAllCheckOutput = false
 
-    private var key: String { RepoHub.key(store.machine(of: ws.id), ws.id, repo) }
+    private var key: String { RepoHub.key(ws.machine, ws.id, repo) }
     private let branchPreview = 8
 
     var body: some View {
-        let o = store.repoOverview(ws.id, repo)
+        let o = store.repoOverview(ws.ref, repo)
         VStack(alignment: .leading, spacing: 26) {
             header(o)
             gitActions(o)
@@ -426,7 +426,7 @@ private struct RepoDetail: View {
                 Card(padding: 16) {
                     if let err = store.repoHub.errors[key] {
                         Text(err).font(.sans(15)).foregroundStyle(T.ink2)
-                    } else if store.link(of: store.machine(of: ws.id)) != .live {
+                    } else if store.link(of: ws.machine) != .live {
                         Text("Waiting for your Mac").font(.sans(15)).foregroundStyle(T.ink2)
                     } else {
                         HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Reading the repo on your Mac").font(.sans(15)).foregroundStyle(T.ink2) }
@@ -435,16 +435,16 @@ private struct RepoDetail: View {
             }
         }
         .task(id: key) {
-            store.loadRepoOverview(ws.id, repo)
-            store.repoHub.watch(key) { store.loadRepoOverview(ws.id, repo, fresh: true) }
+            store.loadRepoOverview(ws.ref, repo)
+            store.repoHub.watch(key) { store.loadRepoOverview(ws.ref, repo, fresh: true) }
         }
         .onDisappear { store.repoHub.unwatch(key) }
         .alert("Local test command for \(repo.repoName)", isPresented: $editingCheck) {
             TextField("e.g. npm test or swift test", text: $checkDraft)
-            Button("Save") { store.setCheck(for: repo, in: ws.id, command: checkDraft) }
+            Button("Save") { store.setCheck(for: repo, in: ws.ref, command: checkDraft) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Runs locally on \(store.machineName(for: ws.id)) inside this repo — saves GitHub Actions minutes.")
+            Text("Runs locally on \(store.machineLabel(ws.machine)) inside this repo — saves GitHub Actions minutes.")
         }
         .confirmationDialog(branchChoice?.name ?? "",
                             isPresented: Binding(get: { branchChoice != nil }, set: { if !$0 { branchChoice = nil } }),
@@ -454,7 +454,7 @@ private struct RepoDetail: View {
                     Button("Checkout \(b.name)") { checkout(b.name) }
                 }
                 if let n = b.pr {
-                    Button("Open PR #\(n)") { push(.ghPR(workspace: ws.id, repo: repo, number: n)) }
+                    Button("Open PR #\(n)") { push(.ghPR(workspace: ws.ref, repo: repo, number: n)) }
                 }
             }
         }
@@ -466,13 +466,13 @@ private struct RepoDetail: View {
                 detail: o.map { o in [o.defaultBehind > 0 ? "\(o.defaultBehind) commit\(o.defaultBehind == 1 ? "" : "s") behind origin" : nil,
                                       repoStatusLine(o.status)].compactMap { $0 }.joined(separator: "\n") }, detailLines: nil)
             Hairline()
-            Button { push(.files(workspace: ws.id, path: ws.dir(of: repo))) } label: { Row(icon: "folder", title: "Browse files") { Chevron() } }.buttonStyle(.plain)
+            Button { push(.files(workspace: ws.ref, path: ws.dir(of: repo))) } label: { Row(icon: "folder", title: "Browse files") { Chevron() } }.buttonStyle(.plain)
             Hairline()
-            Button { push(.commitGraph(workspace: ws.id, repo: repo)) } label: { Row(icon: "git-merge", title: "Commit graph", detail: "Branches & commit history") { Chevron() } }.buttonStyle(.plain)
+            Button { push(.commitGraph(workspace: ws.ref, repo: repo)) } label: { Row(icon: "git-merge", title: "Commit graph", detail: "Branches & commit history") { Chevron() } }.buttonStyle(.plain)
             if !ws.isMultiRepo {
                 Hairline()
-                Button { push(.terminal(workspace: ws.id)) } label: {
-                    Row(icon: "terminal", title: "Open terminal", detail: "A shell on \(store.machineName(for: ws.id))", detailLines: nil) { Chevron() }
+                Button { push(.terminal(workspace: ws.ref)) } label: {
+                    Row(icon: "terminal", title: "Open terminal", detail: "A shell on \(store.machineLabel(ws.machine))", detailLines: nil) { Chevron() }
                 }
                 .buttonStyle(.plain)
                 .needsMac("Terminal")
@@ -530,7 +530,7 @@ private struct RepoDetail: View {
     private func localTests() -> some View {
         let cmd = ws.checks[repo]
         let running = store.repoHub.runningChecks.contains(key)
-        let res = store.repoCheck(ws.id, repo)
+        let res = store.repoCheck(ws.ref, repo)
         return VStack(alignment: .leading, spacing: 26) {
             SectionLabel(text: "Local checks", actionTitle: cmd == nil ? "Set" : "Edit") {
                 checkDraft = cmd ?? ""
@@ -544,7 +544,7 @@ private struct RepoDetail: View {
                     .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 10)
                     Hairline(inset: 16)
                     Button { runTests() } label: {
-                        Row(icon: "play", title: running ? "Running on \(store.machineName(for: ws.id))…" : "Run tests on \(store.machineName(for: ws.id))",
+                        Row(icon: "play", title: running ? "Running on \(store.machineLabel(ws.machine))…" : "Run tests on \(store.machineLabel(ws.machine))",
                             detail: "Runs locally — saves GitHub minutes",
                             iconColor: T.accent, titleColor: T.accent) {
                             if running { ProgressView().controlSize(.small) } else { Chevron() }
@@ -604,10 +604,10 @@ private struct RepoDetail: View {
             defer { syncingGit = nil }
             do {
                 if mode == "fetch" {
-                    try await store.fetchRepo(ws.id, repo)
+                    try await store.fetchRepo(ws.ref, repo)
                     store.flash("Fetched \(repo.repoName)")
                 } else {
-                    try await store.pullRepo(ws.id, repo)
+                    try await store.pullRepo(ws.ref, repo)
                     store.flash("Pulled \(repo.repoName)")
                 }
             } catch {
@@ -622,7 +622,7 @@ private struct RepoDetail: View {
         Task {
             defer { syncingGit = nil }
             do {
-                try await store.checkoutBranch(ws.id, repo, branch: branch)
+                try await store.checkoutBranch(ws.ref, repo, branch: branch)
                 store.flash("Checked out \(branch)")
             } catch {
                 store.flash(error.localizedDescription, error: true)
@@ -633,8 +633,8 @@ private struct RepoDetail: View {
     private func runTests() {
         Task {
             do {
-                try await store.runRepoCheck(ws.id, repo)
-                if let res = store.repoCheck(ws.id, repo) {
+                try await store.runRepoCheck(ws.ref, repo)
+                if let res = store.repoCheck(ws.ref, repo) {
                     store.flash(res.ok ? "Tests passed" : "Tests exited \(res.exitCode)", error: !res.ok)
                 }
             } catch {
@@ -644,7 +644,7 @@ private struct RepoDetail: View {
     }
 
     private func open(_ pr: GhPR) {
-        push(.ghPR(workspace: ws.id, repo: repo, number: pr.number))
+        push(.ghPR(workspace: ws.ref, repo: repo, number: pr.number))
     }
 
     private func pulls(_ o: RepoOverviewInfo) -> some View {
@@ -658,7 +658,7 @@ private struct RepoDetail: View {
                 }
                 if let c = o.counts, c.open + c.merged + c.closed > 0 {
                     Hairline()
-                    Button { push(.repoPRs(workspace: ws.id, repo: repo)) } label: {
+                    Button { push(.repoPRs(workspace: ws.ref, repo: repo)) } label: {
                         Row(icon: "list", title: "See all \(c.open + c.merged + c.closed)", detail: "\(c.open) open · \(c.merged) merged · \(c.closed) closed") { Chevron() }
                     }
                     .buttonStyle(.plain)
@@ -692,7 +692,7 @@ private struct RepoDetail: View {
         if !b.current {
             branchChoice = b
         } else if let n = b.pr {
-            push(.ghPR(workspace: ws.id, repo: repo, number: n))
+            push(.ghPR(workspace: ws.ref, repo: repo, number: n))
         }
     }
 
@@ -763,21 +763,21 @@ private struct BranchRow: View {
 struct RepoPRsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.push) private var push
-    let workspace: String
+    let workspace: WorkspaceRef
     let repo: String
     @State private var state: PRState
 
-    init(workspace: String, repo: String, initialState: PRState = .open) {
+    init(workspace: WorkspaceRef, repo: String, initialState: PRState = .open) {
         self.workspace = workspace
         self.repo = repo
         _state = State(initialValue: initialState)
     }
 
-    private var key: String { RepoHub.key(store.machine(of: workspace), workspace, repo, state.wire) }
-    private var watchKey: String { RepoHub.key("prs", store.machine(of: workspace), workspace, repo, state.wire) }
+    private var key: String { RepoHub.key(workspace.machine, workspace.id, repo, state.wire) }
+    private var watchKey: String { RepoHub.key("prs", workspace.machine, workspace.id, repo, state.wire) }
 
     var body: some View {
-        let machine = store.machine(of: workspace)
+        let machine = workspace.machine
         let page = store.repoPage(workspace, repo, state)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
@@ -806,9 +806,9 @@ struct RepoPRsView: View {
                                     .buttonStyle(.oasis(.secondary, compact: true))
                             }
                         } else if store.link(of: machine) != .live {
-                            Text("Waiting for \(store.machineName(for: workspace))").font(.sans(15)).foregroundStyle(T.ink2)
+                            Text("Waiting for \(store.machineLabel(workspace.machine))").font(.sans(15)).foregroundStyle(T.ink2)
                         } else {
-                            HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Reading from \(store.machineName(for: workspace))").font(.sans(15)).foregroundStyle(T.ink2) }
+                            HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Reading from \(store.machineLabel(workspace.machine))").font(.sans(15)).foregroundStyle(T.ink2) }
                         }
                     }
                 }
@@ -841,7 +841,7 @@ struct RepoPRsView: View {
 struct GhPRDetailView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openURL) private var openURL
-    let workspace: String
+    let workspace: WorkspaceRef
     let repo: String
     let number: Int
 
@@ -851,7 +851,7 @@ struct GhPRDetailView: View {
     @State private var confirmClose = false
 
     private var activeMethod: MergeMethod { method ?? store.mergeMethod }
-    private var key: String { RepoHub.key(store.machine(of: workspace), workspace, repo, String(number)) }
+    private var key: String { RepoHub.key(workspace.machine, workspace.id, repo, String(number)) }
     private var url: URL { store.ghPRDetail(workspace, repo, number)?.pr.url ?? URL(string: "https://github.com/\(repo)/pull/\(number)")! }
 
     var body: some View {
@@ -957,13 +957,13 @@ struct GhPRDetailView: View {
                 .buttonStyle(.oasis(.primary))
                 .disabled(busyAction != nil)
                 .needsMac("Merging pull requests")
-                .environment(\.machine, store.machine(of: workspace))
+                .environment(\.machine, workspace.machine)
 
                 Button("Close pull request") { confirmClose = true }
                     .buttonStyle(.oasis(.destructive))
                     .disabled(busyAction != nil)
                     .needsMac("Closing pull requests")
-                    .environment(\.machine, store.machine(of: workspace))
+                    .environment(\.machine, workspace.machine)
             }
             .environment(\.fullWidthButtons, true)
         }

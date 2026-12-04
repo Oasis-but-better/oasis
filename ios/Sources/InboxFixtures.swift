@@ -6,6 +6,8 @@ import UIKit
 /// without a daemon. DEBUG only; it never ships in Release. Commands act on local data (`InboxHub.fixtureMode`).
 enum InboxFixtures {
     static let machineID = "mac-mini"
+    /// Added by `-fixtureMacs 2`: a second Mac that holds a workspace with the same id (`pebble`) as the first.
+    static let secondMachineID = "macbook-pro"
 
     private static func ago(_ minutes: Double) -> Date { Date.now.addingTimeInterval(-minutes * 60) }
     private static func iso(_ minutes: Double) -> String { ISO8601DateFormatter().string(from: ago(minutes)) }
@@ -18,10 +20,13 @@ enum InboxFixtures {
         store.inbox.fixtureMode = true
         current = store
         store.userName = "Hiten"
+        let two = UserDefaults.standard.integer(forKey: "fixtureMacs") >= 2
         store.machines = [Machine(id: machineID, model: "Mac mini", icon: "sf.macmini", address: "mac-mini.tail1234.ts.net", paired: "Nov 20", version: "0.1", name: "Mac mini")]
-        store.selectedMachineRaw = machineID
-        store.liveLinks = [machineID: .live]
-        store.liveSynced = [machineID: .now]
+        if two {
+            store.machines.append(Machine(id: secondMachineID, model: "MacBook Pro", icon: "sf.laptopcomputer", address: "macbook-pro.tail1234.ts.net", paired: "Dec 1", version: "0.1", name: "MacBook Pro"))
+        }
+        store.liveLinks = [machineID: .live, secondMachineID: .live]
+        store.liveSynced = [machineID: .now, secondMachineID: .now]
         store.machineStartedAt = [machineID: ago(60 * 24 * 12)]
         store.machineGithubLogins = [machineID: "pebble-dev"]
         store.machineWorkspaceRoots = [machineID: "/Users/hiten/Workspaces"]
@@ -37,11 +42,17 @@ enum InboxFixtures {
             Workspace(id: "japan-trip", name: "japan-trip", repo: "local", folder: "/Users/hiten/Workspaces/japan-trip", machine: machineID,
                       repos: ["local"], agentFlags: ["antigravity": false]),
         ]
-        let list = threads
+        var list = threads
+        if two {
+            store.workspaces.append(Workspace(id: "pebble", name: "pebble", repo: "pebble/pebble-swift", folder: "/Users/hiten/Workspaces/pebble", machine: secondMachineID,
+                                              repos: ["pebble/pebble-swift"]))
+            store.machineWorkerClis[secondMachineID] = store.machineWorkerClis[machineID]
+            list += secondMacThreads
+        }
         store.inbox.setThreads(list.map(\.0))
-        for (t, msgs) in list { store.inbox.messages[t.id] = msgs }
-        store.inbox.sessions["p2"] = InboxSession(
-            thread: "p2", agent: .antigravity, vendorSession: "7c1d9a52-0e3b-4f8e-9a4c-2b6d51e0f3aa", folder: "/Users/hiten/Workspaces/pebble",
+        for (t, msgs) in list { store.inbox.messages[t.ref] = msgs }
+        store.inbox.sessions[ThreadRef(machine: machineID, id: "p2")] = InboxSession(
+            thread: "p2", machine: machineID, agent: .antigravity, vendorSession: "7c1d9a52-0e3b-4f8e-9a4c-2b6d51e0f3aa", folder: "/Users/hiten/Workspaces/pebble",
             resumeCommand: "cd ~/Workspaces/pebble && agy --resume 7c1d9a52-0e3b-4f8e-9a4c-2b6d51e0f3aa",
             runs: [.init(id: "run-1", state: "ended", outcome: "replied", exitCode: 0, denials: [], startedAt: ago(60 * 24 * 2 + 14), endedAt: ago(60 * 24 * 2))])
         seedHubs(store)
@@ -122,9 +133,9 @@ enum InboxFixtures {
                      workedMs: min * 60_000, synthesized: false, attachments: images, createdAt: ago(minutes), readAt: unread ? nil : ago(minutes))
     }
 
-    private static func thread(_ id: String, _ ws: String, _ agent: Provider, status: ThreadStatus, last: InboxMessage, first: InboxMessage, unread: Bool,
+    private static func thread(_ id: String, _ ws: String, _ agent: Provider, machine: String = machineID, status: ThreadStatus, last: InboxMessage, first: InboxMessage, unread: Bool,
                                done: Bool = false) -> InboxThread {
-        InboxThread(id: id, workspace: ws, agent: agent, title: first.body.split(separator: "\n").first.map(String.init) ?? first.body, status: status,
+        InboxThread(id: id, machine: machine, workspace: ws, agent: agent, title: first.body.split(separator: "\n").first.map(String.init) ?? first.body, status: status,
                     done: done, unread: unread, lastSender: last.sender, lastKind: last.kind, preview: plain(last.body), lastAt: last.createdAt,
                     workedMs: last.workedMs, prURL: last.prURL, forwardedFrom: nil, createdAt: first.createdAt, updatedAt: last.createdAt)
     }
@@ -187,6 +198,13 @@ enum InboxFixtures {
         return out
     }
 
+    /// With `-fixtureMacs 2`: a thread on the second Mac, in a workspace that shares its id with one on the first.
+    static var secondMacThreads: [(InboxThread, [InboxMessage])] {
+        let a = owner("m2a", 1, "Check that the streak fix also builds on the MacBook.", at: 90)
+        let b = agent("m2a", 2, "## Builds clean\nThe streak fix builds and its tests pass on this Mac.", worked: 7, at: 80, unread: true)
+        return [(thread("m2a", "pebble", .claude, machine: secondMachineID, status: .replied, last: b, first: a, unread: true), [a, b])]
+    }
+
     // MARK: Blobs
 
     static func blobData(_ sha: String) -> Data? {
@@ -200,43 +218,44 @@ enum InboxFixtures {
     // MARK: Commands on local data
 
     @MainActor
-    static func send(workspace: String, agent: Provider, text: String, in store: AppStore) -> String {
+    static func send(workspace: WorkspaceRef, agent: Provider, text: String, in store: AppStore) -> ThreadRef {
         let id = "n\(Int(Date.now.timeIntervalSince1970))"
+        let ref = ThreadRef(machine: workspace.machine, id: id)
         let ask = owner(id, 1, text, at: 0)
-        store.inbox.messages[id] = [ask]
-        store.inbox.threads[id] = thread(id, workspace, agent, status: .working, last: ask, first: ask, unread: false)
-        answer(id, after: 5)
-        return id
+        store.inbox.messages[ref] = [ask]
+        store.inbox.threads[ref] = thread(id, workspace.id, agent, machine: workspace.machine, status: .working, last: ask, first: ask, unread: false)
+        answer(ref, after: 5)
+        return ref
     }
 
     @MainActor
-    static func reply(thread id: String, text: String, in store: AppStore) {
-        guard var t = store.inbox.threads[id] else { return }
-        let seq = (store.inbox.messages[id]?.last?.seq ?? 0) + 1
-        let m = owner(id, seq, text, at: 0)
-        store.inbox.messages[id, default: []].append(m)
+    static func reply(thread ref: ThreadRef, text: String, in store: AppStore) {
+        guard var t = store.inbox.threads[ref] else { return }
+        let seq = (store.inbox.messages[ref]?.last?.seq ?? 0) + 1
+        let m = owner(ref.id, seq, text, at: 0)
+        store.inbox.messages[ref, default: []].append(m)
         t.done = false; t.status = .working; t.lastSender = .owner; t.lastKind = .ask; t.preview = plain(text); t.updatedAt = .now; t.lastAt = .now
-        store.inbox.threads[id] = t
-        answer(id, after: 4)
+        store.inbox.threads[ref] = t
+        answer(ref, after: 4)
     }
 
     @MainActor
-    static func forward(thread id: String, to agent: Provider, note: String?, in store: AppStore) -> String {
-        guard let old = store.inbox.threads[id] else { return id }
-        return send(workspace: old.workspace, agent: agent, text: old.title, in: store)
+    static func forward(thread ref: ThreadRef, to agent: Provider, note: String?, in store: AppStore) -> ThreadRef {
+        guard let old = store.inbox.threads[ref] else { return ref }
+        return send(workspace: old.workspaceRef, agent: agent, text: old.title, in: store)
     }
 
     @MainActor
-    private static func answer(_ id: String, after seconds: Double) {
+    private static func answer(_ ref: ThreadRef, after seconds: Double) {
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(seconds))
-            guard let store = Self.current, var t = store.inbox.threads[id] else { return }
-            let seq = (store.inbox.messages[id]?.last?.seq ?? 0) + 1
+            guard let store = Self.current, var t = store.inbox.threads[ref] else { return }
+            let seq = (store.inbox.messages[ref]?.last?.seq ?? 0) + 1
             let body = "## Done\n\(t.title.trimmingCharacters(in: CharacterSet(charactersIn: "."))): built and checked.\n\n### Changes\n- [x] New code on branch `feat/task-\(seq)`\n- [x] verify.sh --full: **PASS**"
-            let m = agent(id, seq, body, worked: 4, at: 0, unread: true)
-            store.inbox.messages[id, default: []].append(m)
+            let m = agent(ref.id, seq, body, worked: 4, at: 0, unread: true)
+            store.inbox.messages[ref, default: []].append(m)
             t.status = .replied; t.unread = true; t.lastSender = .agent; t.lastKind = .reply; t.preview = plain(body); t.updatedAt = .now; t.lastAt = .now
-            store.inbox.threads[id] = t
+            store.inbox.threads[ref] = t
         }
     }
 

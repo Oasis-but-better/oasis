@@ -5,9 +5,6 @@ extension AppStore {
         liveLinks[machine] ?? .unavailable
     }
 
-    var link: LinkState { link(of: selectedMachineID) }
-    var macOffline: Bool { link != .live }
-
     func macUptime(for m: String) -> String? {
         guard link(of: m) == .live, let start = macStartedAt(for: m) else { return nil }
         let secs = Int(Date.now.timeIntervalSince(start))
@@ -38,11 +35,7 @@ extension AppStore {
     }
 
     func revoke(_ id: String) {
-        let wasSelected = selectedMachineID == id
         live?.revoke(id)
-        if wasSelected, let next = machines.first {
-            selectedMachineRaw = next.id
-        }
         flash("\(id) forgotten")
     }
 }

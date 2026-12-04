@@ -172,4 +172,11 @@ WHERE title LIKE '%…'
   ) = 1;
 `,
   },
+  {
+    id: 6,
+    name: "threads_updated_index",
+    sql: `
+CREATE INDEX threads_updated ON threads (updated_at, id);
+`,
+  },
 ];

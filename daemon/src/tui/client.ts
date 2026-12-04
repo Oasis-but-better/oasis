@@ -235,8 +235,8 @@ export class DaemonClient implements Commander {
   }
 
   /** Read helpers: the reply arrives as a state frame that fills `state.threads`, `state.messages`, `state.inboxSessions`. */
-  readInboxThreads(workspace: string, filter: InboxFilter): Promise<Ack> {
-    return this.command("inbox.threads", { workspace, filter });
+  readInboxThreads(workspace: string | undefined, filter: InboxFilter): Promise<Ack> {
+    return this.command("inbox.threads", { ...(workspace ? { workspace } : {}), filter });
   }
 
   readInboxThread(thread: string): Promise<Ack> {

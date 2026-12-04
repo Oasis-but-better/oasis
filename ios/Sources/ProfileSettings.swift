@@ -15,14 +15,11 @@ struct SettingsTab: View {
         Page(onRefresh: { await store.refreshLive() }) {
             ProfileHeader()
 
-            MacSetupCard()
+            MacSetupCards()
             SectionLabel(text: "Machines")
             Card {
                 ForEach(store.machines) { m in
-                    Button {
-                        store.selectedMachineRaw = m.id
-                        push(.settings(.mac))
-                    } label: {
+                    Button { push(.settings(.mac(m.id))) } label: {
                         Row(icon: m.icon, title: m.label, detail: store.detail(of: m)) {
                             HStack(spacing: 10) { StatusDot(color: store.link(of: m.id).color); Chevron() }
                         }
@@ -154,13 +151,13 @@ struct SettingsPageView: View {
     let page: SettingsPage
 
     var body: some View {
-        Page(onRefresh: page == .mac ? { await store.refreshLive() } : nil) { content }
+        Page(onRefresh: page.isMac ? { await store.refreshLive() } : nil) { content }
             .floatingHeader { BackButton() } center: { HeaderTitle(title: title) } trailing: { HeaderSpacer() }
     }
 
     private var title: String {
         switch page {
-        case .mac: store.selectedMachine?.label ?? "Mac"
+        case .mac(let id): store.machineLabel(id)
         case .about: "About"
         }
     }
@@ -168,14 +165,18 @@ struct SettingsPageView: View {
     @ViewBuilder private var content: some View {
         @Bindable var store = store
         switch page {
-        case .mac:
-            MacSettings()
+        case .mac(let id):
+            MacSettings(mid: id).id(id)
 
         case .about:
             VStack(spacing: 8) {
                 Text("Oasis").font(.serif(34)).foregroundStyle(T.ink)
                 Text("App \(store.appVersionLong)").font(.mono(13)).foregroundStyle(T.ink2)
-                if let v = store.macVersion { Text("Mac \(v)").font(.mono(13)).foregroundStyle(T.ink2) }
+                ForEach(store.machines) { m in
+                    if let v = store.macVersion(for: m.id) {
+                        Text(store.multiMac ? "\(m.label) \(v)" : "Mac \(v)").font(.mono(13)).foregroundStyle(T.ink2)
+                    }
+                }
             }
             .frame(maxWidth: .infinity).padding(.vertical, 12)
             Card {
@@ -187,24 +188,24 @@ struct SettingsPageView: View {
     }
 }
 
-/// The selected Mac's connection, Workspace Home, keep-awake, CLIs and tools.
+/// One Mac's page: connection, Workspace Home, checks, power, CLIs, GitHub accounts and tools.
 struct MacSettings: View {
     @Environment(AppStore.self) private var store
+    let mid: String
     @State private var confirmDisconnect = false
 
     var body: some View {
-        let mid = store.selectedMachineID
-        let label = store.selectedMachine?.label ?? store.primaryMachineLabel
+        let label = store.machineLabel(mid)
         Card {
-            Row(icon: store.selectedMachine?.icon ?? "sf.laptopcomputer", title: label, detail: store.macDetail) {
+            Row(icon: store.machine(for: mid)?.icon ?? "sf.laptopcomputer", title: label, detail: store.macDetail(for: mid)) {
                 StatusDot(color: store.link(of: mid).color)
             }
             Hairline()
             Row(icon: "tailscale", title: "Tailscale") {
-                Text(store.selectedMachine?.address ?? "—").font(.mono(13)).foregroundStyle(T.ink2)
+                Text(store.machine(for: mid)?.address ?? "—").font(.mono(13)).foregroundStyle(T.ink2)
             }
             Hairline()
-            DaemonAddressRow()
+            DaemonAddressRow(mid: mid)
         }
 
         SectionLabel(text: "Workspace Home")
@@ -216,9 +217,9 @@ struct MacSettings: View {
             }
         }
 
-        PowerSection()
-        MacStatusSection()
-        ReadinessSection()
+        PowerSection(mid: mid)
+        MacStatusSection(mid: mid)
+        ReadinessSection(mid: mid)
 
         SectionLabel(text: "Agent apps and CLIs")
         Card {
@@ -229,6 +230,27 @@ struct MacSettings: View {
         }
         Text("Oasis finds the agent apps on this Mac, then verifies their CLIs and reads their plan limits.")
             .font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4).padding(.top, -14)
+
+        let accounts = store.githubAccounts(for: mid)
+        SectionLabel(text: "GitHub")
+        Card {
+            if accounts.isEmpty {
+                Row(icon: "github", title: store.githubLogin(for: mid).map { "@\($0)" } ?? "Not signed in",
+                    detail: store.githubLogin(for: mid) != nil ? "Signed in with gh" : "Run gh auth login on this Mac") {
+                    StatusDot(color: store.githubLogin(for: mid) != nil ? T.success : T.warning)
+                }
+            }
+            ForEach(Array(accounts.enumerated()), id: \.element.id) { i, a in
+                if i > 0 { Hairline() }
+                Button { if !a.active { store.githubSwitch(to: a.login, on: mid) } } label: {
+                    Row(icon: "github", title: "@\(a.login)", detail: a.active ? "Active" : "Signed in") {
+                        if a.active { Icon("check", size: 20, color: T.accent) }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(a.active ? .isSelected : [])
+            }
+        }
 
         SectionLabel(text: "Tools")
         Card {
@@ -309,9 +331,10 @@ private struct GitHubSection: View {
         let rows = store.machines.flatMap { m in (store.machineGithubAccounts[m.id] ?? []).map { (m, $0) } }
         Card {
             if rows.isEmpty {
-                Row(icon: "github", title: store.githubHandle.map { "@\($0)" } ?? "Not signed in",
-                    detail: store.githubConnected ? "Signed in with gh" : "Run gh auth login on your Mac") {
-                    StatusDot(color: store.githubConnected ? T.success : T.warning)
+                let handle = store.machines.compactMap { store.githubLogin(for: $0.id) }.first
+                Row(icon: "github", title: handle.map { "@\($0)" } ?? "Not signed in",
+                    detail: handle != nil ? "Signed in with gh" : "Run gh auth login on your Mac") {
+                    StatusDot(color: handle != nil ? T.success : T.warning)
                 }
             }
             ForEach(Array(rows.enumerated()), id: \.offset) { i, r in

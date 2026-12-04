@@ -49,6 +49,14 @@ describe("frame guards", () => {
 describe("workspace and github commands", () => {
   const frame = (cmd: string, args: unknown) => parseClientFrame({ type: "command", id: "1", cmd, args });
 
+  it("inbox.threads takes an optional workspace", () => {
+    expect(frame("inbox.threads", { filter: "all" }).ok).toBe(true);
+    expect(frame("inbox.threads", { workspace: "w", filter: "done", cursor: "a|b" }).ok).toBe(true);
+    expect(frame("inbox.threads", { workspace: 5, filter: "all" }).ok).toBe(false);
+    expect(frame("inbox.threads", { workspace: "w" }).ok).toBe(false);
+    expect(frame("inbox.threads", { workspace: "w", filter: "bogus" }).ok).toBe(false);
+  });
+
   it("validates workspace.create, update, inspect, github.repos, fs.browse, repo.attach_github", () => {
     expect(COMMAND_NAMES).toContain("github.repos");
     expect(COMMAND_NAMES).toContain("fs.browse");

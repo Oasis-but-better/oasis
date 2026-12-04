@@ -35,7 +35,10 @@ struct InboxMessage: Identifiable, Hashable {
 }
 
 struct InboxThread: Identifiable, Hashable {
+    /// The daemon's thread id: unique per Mac only. Use `ref` as the app-wide identity.
     let id: String
+    /// The Mac that holds the thread.
+    var machine: String
     var workspace: String
     var agent: Provider
     var title: String
@@ -53,6 +56,8 @@ struct InboxThread: Identifiable, Hashable {
     var updatedAt: Date
 
     var isWorking: Bool { status == .working || status == .queued }
+    var ref: ThreadRef { ThreadRef(machine: machine, id: id) }
+    var workspaceRef: WorkspaceRef { WorkspaceRef(machine: machine, id: workspace) }
 }
 
 struct InboxSession: Equatable {
@@ -66,6 +71,7 @@ struct InboxSession: Equatable {
         var endedAt: Date?
     }
     var thread: String
+    var machine: String = ""
     var agent: Provider
     var vendorSession: String?
     var folder: String
@@ -80,10 +86,9 @@ enum InboxFilter: String, CaseIterable {
 
 /// Pure list rules, so they can be tested without a view.
 enum InboxMath {
-    /// Threads of one workspace for a filter, newest first. All and Unread hide done threads; Done shows only them.
-    static func list(_ threads: [InboxThread], workspace: String, filter: InboxFilter) -> [InboxThread] {
+    /// Threads of every workspace on every Mac for a filter, newest first. All and Unread hide done threads; Done shows only them.
+    static func list(_ threads: [InboxThread], filter: InboxFilter) -> [InboxThread] {
         threads
-            .filter { $0.workspace == workspace }
             .filter {
                 switch filter {
                 case .all: !$0.done
@@ -91,12 +96,22 @@ enum InboxMath {
                 case .done: $0.done
                 }
             }
-            .sorted { ($0.updatedAt, $0.id) > ($1.updatedAt, $1.id) }
+            .sorted { ($0.updatedAt, $0.machine, $0.id) > ($1.updatedAt, $1.machine, $1.id) }
     }
 
-    /// Unread threads that are not done, per workspace.
-    static func unreadCounts(_ threads: [InboxThread]) -> [String: Int] {
-        threads.filter { !$0.done && $0.unread }.reduce(into: [:]) { $0[$1.workspace, default: 0] += 1 }
+    /// Unread threads that are not done, per workspace. Two Macs with the same workspace id stay apart.
+    static func unreadCounts(_ threads: [InboxThread]) -> [WorkspaceRef: Int] {
+        threads.filter { !$0.done && $0.unread }.reduce(into: [:]) { $0[$1.workspaceRef, default: 0] += 1 }
+    }
+
+    /// "<workspace>", plus " · <Mac>" only when 2 or more Macs are paired.
+    static func place(workspace: String, mac: String, multiMac: Bool) -> String {
+        multiMac ? "\(workspace) · \(mac)" : workspace
+    }
+
+    /// A row's label: "<Agent> · <workspace>", plus " · <Mac>" only when 2 or more Macs are paired.
+    static func rowLabel(agent: String, workspace: String, mac: String, multiMac: Bool) -> String {
+        "\(agent) · \(place(workspace: workspace, mac: mac, multiMac: multiMac))"
     }
 
     /// "Worked 14 min": nil when unknown, "under a minute" below 60 s, minutes up to two hours, then hours.
@@ -116,103 +131,104 @@ enum InboxMath {
 @MainActor
 @Observable
 final class InboxHub {
-    var threads: [String: InboxThread] = [:]
-    var messages: [String: [InboxMessage]] = [:]
-    var sessions: [String: InboxSession] = [:]
+    var threads: [ThreadRef: InboxThread] = [:]
+    var messages: [ThreadRef: [InboxMessage]] = [:]
+    var sessions: [ThreadRef: InboxSession] = [:]
+    /// Read errors by `ThreadRef.key`; the session reads use "session-<key>".
     var errors: [String: String] = [:]
     /// Set by the DEBUG fixtures (`-inboxFixtures 1`): commands act on local data instead of a Mac.
     var fixtureMode = false
-    private var snapshotIDs: Set<String> = []
+    private var snapshotIDs: Set<ThreadRef> = []
 
     var all: [InboxThread] { Array(threads.values) }
-    func unreadCount(workspace: String) -> Int { InboxMath.unreadCounts(all)[workspace] ?? 0 }
-    func list(workspace: String, filter: InboxFilter) -> [InboxThread] { InboxMath.list(all, workspace: workspace, filter: filter) }
+    func unreadCount(_ ws: WorkspaceRef) -> Int { InboxMath.unreadCounts(all)[ws] ?? 0 }
+    /// Unread threads that are not done, across every Mac: the Inbox tab badge.
+    var totalUnread: Int { all.filter { !$0.done && $0.unread }.count }
+    func list(filter: InboxFilter) -> [InboxThread] { InboxMath.list(all, filter: filter) }
 
     /// Replaces the snapshot's threads. Threads that came only from a read stay.
     func setThreads(_ list: [InboxThread]) {
-        let ids = Set(list.map(\.id))
+        let ids = Set(list.map(\.ref))
         for gone in snapshotIDs.subtracting(ids) { threads.removeValue(forKey: gone) }
-        for t in list { threads[t.id] = t }
+        for t in list { threads[t.ref] = t }
         snapshotIDs = ids
     }
 
-    func apply(detail v: JSON) {
-        guard let t = v["thread"].flatMap(Mapper.thread) else { return }
-        threads[t.id] = t
-        messages[t.id] = (v["messages"]?.array ?? []).compactMap(Mapper.message).sorted { $0.seq < $1.seq }
-        errors[t.id] = nil
+    func apply(detail v: JSON, machine: String) {
+        guard let t = v["thread"].flatMap({ Mapper.thread($0, machine: machine) }) else { return }
+        threads[t.ref] = t
+        messages[t.ref] = (v["messages"]?.array ?? []).compactMap(Mapper.message).sorted { $0.seq < $1.seq }
+        errors[t.ref.key] = nil
     }
 
-    func apply(message v: JSON) {
+    func apply(message v: JSON, machine: String) {
         guard let m = Mapper.message(v) else { return }
-        var list = messages[m.thread] ?? []
+        let ref = ThreadRef(machine: machine, id: m.thread)
+        var list = messages[ref] ?? []
         if let i = list.firstIndex(where: { $0.id == m.id }) { list[i] = m } else { list.append(m) }
-        messages[m.thread] = list.sorted { $0.seq < $1.seq }
+        messages[ref] = list.sorted { $0.seq < $1.seq }
     }
 
-    func apply(session v: JSON) {
-        if let s = Mapper.session(v) { sessions[s.thread] = s }
+    func apply(session v: JSON, machine: String) {
+        if let s = Mapper.session(v, machine: machine) { sessions[ThreadRef(machine: machine, id: s.thread)] = s }
     }
 }
 
 // MARK: - Commands
 
 extension AppStore {
-    func machine(ofThread id: String) -> String {
-        inbox.threads[id].map { machine(of: $0.workspace) } ?? selectedMachineID
-    }
-
-    /// `inbox.send`: returns the new thread's id.
-    func sendInbox(workspace: String, agent: Provider, text: String) async throws -> String {
+    /// `inbox.send` on the workspace's own Mac: returns the new thread.
+    func sendInbox(workspace: WorkspaceRef, agent: Provider, text: String) async throws -> ThreadRef {
         #if DEBUG
         if inbox.fixtureMode { return InboxFixtures.send(workspace: workspace, agent: agent, text: text, in: self) }
         #endif
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
-        let r = try await live.commandAsync("inbox.send", .obj(["workspace": .string(workspace), "agent": .string(agent.wire), "text": .string(text)]),
-                                            machine: machine(of: workspace), timeoutSeconds: 30)
+        let r = try await live.commandAsync("inbox.send", .obj(["workspace": .string(workspace.id), "agent": .string(agent.wire), "text": .string(text)]),
+                                            machine: workspace.machine, timeoutSeconds: 30)
         guard let id = r?["thread"]?["id"]?.string ?? r?["thread"]?.string else { throw ConnectError.daemon("The Mac sent an unexpected reply") }
-        if let t = r?["thread"].flatMap(Mapper.thread) { inbox.threads[t.id] = t }
-        return id
+        let ref = ThreadRef(machine: workspace.machine, id: id)
+        if let t = r?["thread"].flatMap({ Mapper.thread($0, machine: workspace.machine) }) { inbox.threads[t.ref] = t }
+        return ref
     }
 
-    func replyInbox(_ thread: String, text: String, fresh: Bool = false) {
+    func replyInbox(_ thread: ThreadRef, text: String, fresh: Bool = false) {
         #if DEBUG
         if inbox.fixtureMode { InboxFixtures.reply(thread: thread, text: text, in: self); return }
         #endif
-        live?.command("inbox.reply", .obj(["thread": .string(thread), "text": .string(text), "fresh": fresh ? .bool(true) : nil]),
-                      machine: machine(ofThread: thread), label: "Reply")
+        live?.command("inbox.reply", .obj(["thread": .string(thread.id), "text": .string(text), "fresh": fresh ? .bool(true) : nil]),
+                      machine: thread.machine, label: "Reply")
     }
 
-    func doneInbox(_ thread: String) {
+    func doneInbox(_ thread: ThreadRef) {
         inbox.threads[thread]?.done = true
         #if DEBUG
         if inbox.fixtureMode { return }
         #endif
-        live?.command("inbox.done", .obj(["thread": .string(thread)]), machine: machine(ofThread: thread), label: "Mark done")
+        live?.command("inbox.done", .obj(["thread": .string(thread.id)]), machine: thread.machine, label: "Mark done")
     }
 
-    func reopenInbox(_ thread: String) {
+    func reopenInbox(_ thread: ThreadRef) {
         inbox.threads[thread]?.done = false
         #if DEBUG
         if inbox.fixtureMode { return }
         #endif
-        live?.command("inbox.reopen", .obj(["thread": .string(thread)]), machine: machine(ofThread: thread), label: "Reopen")
+        live?.command("inbox.reopen", .obj(["thread": .string(thread.id)]), machine: thread.machine, label: "Reopen")
     }
 
-    func forwardInbox(_ thread: String, to agent: Provider, note: String?) async throws -> String {
+    func forwardInbox(_ thread: ThreadRef, to agent: Provider, note: String?) async throws -> ThreadRef {
         #if DEBUG
         if inbox.fixtureMode { return InboxFixtures.forward(thread: thread, to: agent, note: note, in: self) }
         #endif
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
-        let r = try await live.commandAsync("inbox.forward", .obj(["thread": .string(thread), "agent": .string(agent.wire),
+        let r = try await live.commandAsync("inbox.forward", .obj(["thread": .string(thread.id), "agent": .string(agent.wire),
                                                                   "note": note.flatMap { $0.isEmpty ? nil : JSON.string($0) }]),
-                                            machine: machine(ofThread: thread), timeoutSeconds: 30)
+                                            machine: thread.machine, timeoutSeconds: 30)
         guard let id = r?["thread"]?["id"]?.string ?? r?["thread"]?.string else { throw ConnectError.daemon("The Mac sent an unexpected reply") }
-        return id
+        return ThreadRef(machine: thread.machine, id: id)
     }
 
     /// Opening a thread: marks it read here and on the Mac.
-    func readInbox(_ thread: String) {
+    func readInbox(_ thread: ThreadRef) {
         inbox.threads[thread]?.unread = false
         if inbox.messages[thread] != nil {
             inbox.messages[thread] = inbox.messages[thread]?.map { var m = $0; m.readAt = m.readAt ?? .now; return m }
@@ -220,31 +236,34 @@ extension AppStore {
         #if DEBUG
         if inbox.fixtureMode { return }
         #endif
-        live?.command("inbox.read", .obj(["thread": .string(thread)]), machine: machine(ofThread: thread))
+        live?.command("inbox.read", .obj(["thread": .string(thread.id)]), machine: thread.machine)
     }
 
-    func loadInboxThreads(_ ws: String, filter: InboxFilter) {
+    /// `inbox.threads` without `workspace` on every live Mac: the pages merge into one list. Offline Macs keep their cache.
+    func loadInboxThreads(filter: InboxFilter) {
         #if DEBUG
         if inbox.fixtureMode { return }
         #endif
-        live?.read("inbox.threads", .obj(["workspace": .string(ws), "filter": .string(filter.rawValue)]), machine: machine(of: ws))
-    }
-
-    func loadInboxThread(_ id: String) {
-        #if DEBUG
-        if inbox.fixtureMode { return }
-        #endif
-        live?.read("inbox.thread", .obj(["thread": .string(id)]), machine: machine(ofThread: id)) { [weak self] err in
-            self?.inbox.errors[id] = err
+        for m in machines where link(of: m.id) == .live {
+            live?.read("inbox.threads", .obj(["filter": .string(filter.rawValue)]), machine: m.id)
         }
     }
 
-    func loadInboxSession(_ id: String) {
+    func loadInboxThread(_ ref: ThreadRef) {
         #if DEBUG
         if inbox.fixtureMode { return }
         #endif
-        live?.read("inbox.session", .obj(["thread": .string(id)]), machine: machine(ofThread: id)) { [weak self] err in
-            self?.inbox.errors["session-\(id)"] = err
+        live?.read("inbox.thread", .obj(["thread": .string(ref.id)]), machine: ref.machine) { [weak self] err in
+            self?.inbox.errors[ref.key] = err
+        }
+    }
+
+    func loadInboxSession(_ ref: ThreadRef) {
+        #if DEBUG
+        if inbox.fixtureMode { return }
+        #endif
+        live?.read("inbox.session", .obj(["thread": .string(ref.id)]), machine: ref.machine) { [weak self] err in
+            self?.inbox.errors["session-\(ref.key)"] = err
         }
     }
 }
@@ -265,15 +284,14 @@ extension Date {
 
 struct InboxView: View {
     @Environment(AppStore.self) private var store
+    @Environment(Nav.self) private var nav
     @Environment(\.push) private var push
-    let ws: Workspace
     @State private var filter: InboxFilter = .all
-    @State private var draftAgent: Provider?
     @State private var sending = false
 
     var body: some View {
-        let rows = store.inbox.list(workspace: ws.id, filter: filter)
-        let unread = store.inbox.unreadCount(workspace: ws.id)
+        let rows = store.inbox.list(filter: filter)
+        let unread = store.inbox.totalUnread
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
@@ -287,9 +305,9 @@ struct InboxView: View {
                                detail: filter == .done ? "Threads you mark done land here." : "Type @ below to give an agent a job.")
                 } else {
                     Card {
-                        ForEach(Array(rows.enumerated()), id: \.element.id) { i, t in
+                        ForEach(Array(rows.enumerated()), id: \.element.ref) { i, t in
                             if i > 0 { Hairline(inset: 70) }
-                            Button { push(.thread(t.id)) } label: { InboxRow(thread: t) }.buttonStyle(.plain)
+                            Button { push(.thread(t.ref)) } label: { InboxRow(thread: t) }.buttonStyle(.plain)
                         }
                     }
                 }
@@ -298,14 +316,15 @@ struct InboxView: View {
         }
         .background(T.canvas)
         .scrollDismissesKeyboard(.interactively)
-        .task(id: filter) { if filter == .done { store.loadInboxThreads(ws.id, filter: .done) } }
+        .task(id: filter) { if filter == .done { store.loadInboxThreads(filter: .done) } }
         .tabBarComposer {
-            Composer(ws: ws, sending: sending) { agent, text in
+            Composer(sending: sending) { ws, agent, text in
                 sending = true
                 defer { sending = false }
                 do {
-                    let id = try await store.sendInbox(workspace: ws.id, agent: agent, text: text)
-                    push(.thread(id))
+                    let ref = try await store.sendInbox(workspace: ws, agent: agent, text: text)
+                    nav.composeWorkspace = ws
+                    push(.thread(ref))
                     return true
                 } catch {
                     store.flash(error.localizedDescription, error: true)
@@ -317,14 +336,20 @@ struct InboxView: View {
 }
 
 private struct InboxRow: View {
+    @Environment(AppStore.self) private var store
     let thread: InboxThread
+
+    private var label: String {
+        let name = store.workspace(thread.workspaceRef)?.name ?? thread.workspace
+        return InboxMath.rowLabel(agent: thread.agent.shortName, workspace: name, mac: store.machineLabel(thread.machine), multiMac: store.multiMac)
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             AgentAvatar(provider: thread.agent, size: 42)
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    Text(thread.agent.shortName).font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                    Text(label).font(.sans(15, .semibold)).foregroundStyle(T.ink).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
                     Text(thread.lastAt.inboxStamp).font(.sans(12, relativeTo: .caption)).foregroundStyle(T.ink3)
                 }

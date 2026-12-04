@@ -57,7 +57,10 @@ The branch daemon runs beside the installed one and never writes `~/.oasis`.
 ```sh
 scripts/dev-daemon.sh seed          # copy the live DB read-only into ~/.oasis-dev, mint ~/.oasis-dev/dev-token
 scripts/dev-daemon.sh run [--fake]  # 127.0.0.1:7879 only, no Bonjour, no tailnet; --fake = fake agents
+scripts/dev-daemon.sh init          # like seed, with an empty DB (a second "Mac", see ../ios/README.md)
 ```
+
+Env: `OASIS_DEV_HOME`, `OASIS_DEV_PORT`, `OASIS_DEV_SUFFIX` (machine host `<LocalHostName>-<suffix>`, default `dev`), `OASIS_DEV_WORKSPACES` (default `~/Workspaces`).
 
 `OASIS_DEV=1` (set by the script) binds loopback only (it still reads the Tailscale owner and devices, read-only). `OASIS_USER_HOME=$HOME` keeps agent sign-in and quota probes on the real home. Never run `autostart`, `update` or `setup` with these variables. Real agents against it: `cd daemon && OASIS_E2E_REAL=1 npx vitest run src/agents/real.e2e.test.ts` (registers a throwaway `oasis-e2e` workspace in the dev DB, folder `~/Scratch/oasis-e2e`).
 

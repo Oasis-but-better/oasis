@@ -68,7 +68,7 @@ export type Command =
   | { cmd: "inbox.reopen"; args: { thread: string } }
   | { cmd: "inbox.forward"; args: { thread: string; agent: InboxAgent; note?: string } }
   | { cmd: "inbox.read"; args: { thread: string } }
-  | { cmd: "inbox.threads"; args: { workspace: string; filter: InboxFilter; cursor?: string } }
+  | { cmd: "inbox.threads"; args: { workspace?: string; filter: InboxFilter; cursor?: string } }
   | { cmd: "inbox.thread"; args: { thread: string } }
   | { cmd: "inbox.session"; args: { thread: string } }
   | { cmd: "inbox.search"; args: { workspace?: string; query: string; limit?: number } }

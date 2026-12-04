@@ -1,7 +1,9 @@
 import SwiftUI
 
 struct InboxSearchHit: Identifiable, Equatable {
-    var id: String { message }
+    var id: String { "\(machine)/\(message)" }
+    /// The Mac that answered.
+    let machine: String
     let thread: String
     let workspace: String
     let title: String
@@ -9,6 +11,7 @@ struct InboxSearchHit: Identifiable, Equatable {
     let sender: InboxMessage.Sender
     let snippet: String
     let at: Date
+    var threadRef: ThreadRef { ThreadRef(machine: machine, id: thread) }
 }
 
 struct InboxSearchResult: Equatable {
@@ -41,10 +44,10 @@ struct SearchSheet: View {
     /// Hits from every Mac for the current query only, one per thread; replies for older queries are ignored.
     private var messageHits: [InboxSearchHit] {
         guard typed.count >= 2 else { return [] }
-        var seen = Set<String>()
+        var seen = Set<ThreadRef>()
         // One row per thread: its newest matching message.
         return store.inboxSearch.values.filter { $0.query == typed }.flatMap(\.hits).sorted { $0.at > $1.at }
-            .filter { seen.insert($0.thread).inserted }
+            .filter { seen.insert($0.threadRef).inserted }
     }
 
     private var q: String { query.trimmingCharacters(in: .whitespaces).lowercased() }
@@ -64,13 +67,9 @@ struct SearchSheet: View {
 
     private func open(_ hit: InboxSearchHit) {
         dismiss()
-        if store.inbox.threads[hit.thread] == nil, let m = store.workspace(hit.workspace)?.machine {
-            let id = hit.thread
-            store.live?.read("inbox.thread", .obj(["thread": .string(id)]), machine: m) { [weak store] err in
-                store?.inbox.errors[id] = err
-            }
-        }
-        nav.openThread(hit.thread, workspace: hit.workspace)
+        let ref = hit.threadRef
+        if store.inbox.threads[ref] == nil { store.loadInboxThread(ref) }
+        nav.openThread(ref)
     }
 
     var body: some View {
@@ -99,13 +98,15 @@ struct SearchSheet: View {
                     if !workspaces.isEmpty {
                         SectionLabel(text: "Workspaces")
                         Card {
-                            ForEach(Array(workspaces.enumerated()), id: \.element.id) { i, ws in
+                            ForEach(Array(workspaces.enumerated()), id: \.element.ref) { i, ws in
                                 if i > 0 { Hairline() }
                                 Button {
                                     dismiss()
-                                    nav.show(.workspace(ws.id))
+                                    nav.show(.workspace(ws.ref))
                                 } label: {
-                                    Row(icon: ws.hasGithubRepo ? "github" : "folder", title: ws.name, detail: ws.folder.abbreviatingHome, detailLines: nil, titleLines: nil) { Chevron() }
+                                    Row(icon: ws.hasGithubRepo ? "github" : "folder", title: ws.name,
+                                        detail: store.multiMac ? "\(store.machineLabel(ws.machine)) · \(ws.folder.abbreviatingHome)" : ws.folder.abbreviatingHome,
+                                        detailLines: nil, titleLines: nil) { Chevron() }
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -118,10 +119,12 @@ struct SearchSheet: View {
                                 if i > 0 { Hairline() }
                                 Button {
                                     dismiss()
-                                    if item.workspace.isMultiRepo { nav.initialRepos[item.workspace.id] = item.repo }
-                                    nav.show(.workspace(item.workspace.id))
+                                    if item.workspace.isMultiRepo { nav.initialRepos[item.workspace.ref] = item.repo }
+                                    nav.show(.workspace(item.workspace.ref))
                                 } label: {
-                                    Row(icon: "github", title: item.repo, detail: item.workspace.name, detailLines: nil, titleLines: nil) { Chevron() }
+                                    Row(icon: "github", title: item.repo,
+                                        detail: store.multiMac ? "\(item.workspace.name) · \(store.machineLabel(item.workspace.machine))" : item.workspace.name,
+                                        detailLines: nil, titleLines: nil) { Chevron() }
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -165,7 +168,7 @@ private struct MessageHitRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            if let agent = store.inbox.threads[hit.thread]?.agent {
+            if let agent = store.inbox.threads[hit.threadRef]?.agent {
                 AgentAvatar(provider: agent, size: 28)
             } else {
                 Icon("chat-bubble", size: 20, color: T.ink2).frame(width: 28, height: 28)

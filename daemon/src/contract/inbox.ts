@@ -84,7 +84,8 @@ export interface Message {
 }
 
 export interface InboxThreadsPage {
-  workspace: string;
+  /** Absent when the page spans every workspace of this Mac. */
+  workspace?: string;
   filter: InboxFilter;
   threads: Thread[];
   next_cursor?: string;
