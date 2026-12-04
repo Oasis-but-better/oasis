@@ -84,14 +84,6 @@ struct TailnetDevice: Identifiable, Equatable {
     }
 }
 
-/// A device that paired with a code instead of Tailscale.
-struct PairedDevice: Identifiable, Equatable {
-    var id: String { machine + "|" + device }
-    let device: String
-    let createdAt: Date?
-    let machine: String
-}
-
 struct Machine: Identifiable, Equatable, Hashable {
     let id: String
     var model: String
@@ -307,7 +299,6 @@ final class AppStore {
     var machineTailnet: [String: String] = [:]
     var tailnetOwner: TailnetOwner?
     var tailnetDevices: [TailnetDevice] = []
-    var pairedDevices: [PairedDevice] = []
     var machineVersion: [String: String] = [:]
 
     /// Live browse/discovery caches from the daemon.
@@ -436,9 +427,11 @@ final class AppStore {
 
     func listedProviders(for m: String) -> [Provider] {
         let clis = workerClis(for: m)
-        if clis.isEmpty { return Provider.allCases }
-        let active = Provider.allCases.filter { clis[$0]?.installed == true || clis[$0]?.signedIn == true || clis[$0]?.appName != nil }
-        return active.isEmpty ? Provider.allCases : active
+        // Only the agents Oasis runs; Codex is not one of them.
+        let all = Provider.taggable
+        if clis.isEmpty { return all }
+        let active = all.filter { clis[$0]?.installed == true || clis[$0]?.signedIn == true || clis[$0]?.appName != nil }
+        return active.isEmpty ? all : active
     }
 
     // Convenience accessors scoped to the currently selected machine
@@ -465,7 +458,7 @@ final class AppStore {
     var usageGroups: [PlanLimits] {
         var best: [String: PlanLimits] = [:]
         for m in machines {
-            for l in livePlanLimits[m.id] ?? [] {
+            for l in livePlanLimits[m.id] ?? [] where Provider.taggable.contains(l.provider) {
                 guard let cur = best[l.id] else { best[l.id] = l; continue }
                 var next = l.updated > cur.updated ? l : cur
                 next.machines = cur.machines + l.machines

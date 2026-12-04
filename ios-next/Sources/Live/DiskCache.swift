@@ -64,7 +64,6 @@ struct MachineState: Codable {
     var machineVersion: String?
     var owner: JSON?
     var devices: JSON?
-    var paired: JSON?
     var syncedAt: Date?
 }
 

@@ -30,8 +30,16 @@ struct SettingsTab: View {
                     Hairline()
                 }
                 Button { pairing = true } label: {
-                    Row(icon: "plus", title: "Connect a Mac", detail: "Tailscale name or QR code",
-                        iconColor: T.accent, titleColor: T.accent) { EmptyView() }
+                    HStack(spacing: 14) {
+                        AddDeviceIcon().frame(width: 22)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Connect a Mac").font(.sans(16, relativeTo: .body)).foregroundStyle(T.accent)
+                            Text("Tailscale name or QR code").font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2)
+                        }
+                        Spacer(minLength: 8)
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 13)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -90,42 +98,41 @@ struct SettingsTab: View {
     }
 }
 
-/// The owner, from Tailscale: photo, name and login. Falls back to the name set on the Mac.
+/// The owner, from Tailscale: photo, name and login, centred like the system Settings account header.
 private struct ProfileHeader: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
         let owner = store.tailnetOwner
         let name = owner?.name ?? (store.name.isEmpty ? "Oasis" : store.name)
-        HStack(spacing: 16) {
+        VStack(spacing: 10) {
             ZStack {
-                Avatar(name: name, size: 56)
+                Avatar(name: name, size: 76)
                 if let url = owner?.avatarURL {
                     AsyncImage(url: url) { img in img.resizable().scaledToFill() } placeholder: { Color.clear }
-                        .frame(width: 56, height: 56).clipShape(Circle())
+                        .frame(width: 76, height: 76).clipShape(Circle())
                 }
             }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(name).font(.sans(20, .bold, relativeTo: .title3)).foregroundStyle(T.ink).lineLimit(1)
+            VStack(spacing: 2) {
+                Text(name).font(.sans(22, .bold, relativeTo: .title2)).foregroundStyle(T.ink).lineLimit(1)
                 Text(owner?.login ?? "Tailscale not read yet")
                     .font(.sans(14, relativeTo: .subheadline)).foregroundStyle(T.ink2).lineLimit(1).minimumScaleFactor(0.8)
             }
-            Spacer(minLength: 0)
         }
-        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 4).padding(.bottom, 6)
         .accessibilityElement(children: .combine)
     }
 }
 
-/// Every device signed in to the owner's tailnet, plus devices paired with a code.
+/// Every device signed in to the owner's tailnet.
 private struct SignedInDevices: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
         let devices = store.tailnetDevices
-        let paired = store.pairedDevices
         Card {
-            if devices.isEmpty && paired.isEmpty {
+            if devices.isEmpty {
                 Row(icon: "network", title: "No devices yet", detail: "The Mac lists your tailnet once Tailscale runs") { EmptyView() }
             }
             ForEach(Array(devices.enumerated()), id: \.element.id) { i, d in
@@ -135,14 +142,6 @@ private struct SignedInDevices: View {
                     else if d.oasis { Tag(text: "Runs Oasis", color: T.accent) }
                     else { StatusDot(color: d.online ? T.success : T.ink3) }
                 }
-            }
-            let groups = Dictionary(grouping: paired, by: \.device).sorted { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }
-            ForEach(Array(groups.enumerated()), id: \.element.key) { i, g in
-                if i > 0 || !devices.isEmpty { Hairline() }
-                let latest = g.value.compactMap(\.createdAt).max()
-                Row(icon: "key", title: g.key == "terminal" ? "Terminal on the Mac" : g.key,
-                    detail: ["Paired with a code", g.value.count > 1 ? "\(g.value.count) sessions" : nil,
-                             latest.map { $0.formatted(.dateTime.month(.abbreviated).day()) }].compactMap { $0 }.joined(separator: " · ")) { EmptyView() }
             }
         }
     }
@@ -291,5 +290,20 @@ struct MacSettings: View {
         return Row(icon: t.name == "github" ? "github" : "terminal", title: t.name, detail: t.installed ? (v ?? "Installed") : "Not installed") {
             StatusDot(color: t.installed ? T.success : (t.name == "xcodebuild" ? T.ink3 : T.warning))
         }
+    }
+}
+
+/// A laptop with a small plus badge: "add a device".
+private struct AddDeviceIcon: View {
+    var body: some View {
+        Icon("sf.laptopcomputer", size: 20, color: T.accent)
+            .overlay(alignment: .topTrailing) {
+                Image(systemName: "plus.circle.fill")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(T.accent)
+                    .background(Circle().fill(T.card).padding(-1.5))
+                    .offset(x: 5, y: -5)
+            }
+            .accessibilityHidden(true)
     }
 }

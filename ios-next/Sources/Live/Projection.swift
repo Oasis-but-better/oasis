@@ -104,11 +104,6 @@ enum Mapper {
                              oasis: j["oasis"]?.bool ?? false, connected: j["connected"]?.bool ?? false)
     }
 
-    static func paired(_ j: JSON, machine: String) -> PairedDevice? {
-        guard let device = j["device"]?.string else { return nil }
-        return PairedDevice(device: device, createdAt: j["created_at"]?.string.flatMap(Wire.date), machine: machine)
-    }
-
     static func keepAwake(_ j: JSON) -> KeepAwakeState? {
         guard let held = j["held"]?.bool else { return nil }
         return KeepAwakeState(held: held, reason: j["reason"]?.string ?? "", onBattery: j["on_battery"]?.bool ?? false, until: j["until"]?.string.flatMap(Wire.date))

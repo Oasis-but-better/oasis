@@ -294,7 +294,6 @@ final class LiveSync {
         if let r = snap["readiness"] { s.readiness = r }
         s.owner = snap["owner"] ?? s.owner
         s.devices = snap["devices"] ?? s.devices
-        s.paired = snap["paired"] ?? s.paired
         if let list = snap["threads"]?.array {
             s.threads = list.reduce(into: [:]) { out, t in if let id = t["id"]?.string { out[id] = t } }
         }
@@ -333,8 +332,6 @@ final class LiveSync {
             s.owner = value
         case "devices":
             s.devices = value
-        case "paired":
-            s.paired = value
         case "thread":
             if let value, value != .null { s.threads = (s.threads ?? [:]).merging([id: value]) { _, new in new } }
             else { s.threads?.removeValue(forKey: id) }
@@ -587,7 +584,6 @@ final class LiveSync {
         var threads: [InboxThread] = []
         var owner: TailnetOwner?
         var devices: [String: TailnetDevice] = [:]
-        var paired: [PairedDevice] = []
 
         for pm in machines {
             guard let s = states[pm.id] else { continue }
@@ -624,7 +620,6 @@ final class LiveSync {
                     devices[d.id] = d
                 }
             }
-            paired += (s.paired?.array ?? []).compactMap { Mapper.paired($0, machine: pm.id) }
         }
 
         store.machines = machines.map { pm in
@@ -659,7 +654,6 @@ final class LiveSync {
             if a.online != b.online { return a.online }
             return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
         }
-        store.pairedDevices = paired
 
         let primary = states[machines.first?.id ?? ""] ?? states.values.first
         if let settings = primary?.settings { applySettings(settings) }
