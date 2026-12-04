@@ -38,10 +38,13 @@ struct SearchSheet: View {
     /// Trimmed query as typed, sent to the Macs.
     private var typed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    /// Hits from every Mac for the current query only; replies for older queries are ignored.
+    /// Hits from every Mac for the current query only, one per thread; replies for older queries are ignored.
     private var messageHits: [InboxSearchHit] {
         guard typed.count >= 2 else { return [] }
+        var seen = Set<String>()
+        // One row per thread: its newest matching message.
         return store.inboxSearch.values.filter { $0.query == typed }.flatMap(\.hits).sorted { $0.at > $1.at }
+            .filter { seen.insert($0.thread).inserted }
     }
 
     private var q: String { query.trimmingCharacters(in: .whitespaces).lowercased() }
@@ -62,7 +65,10 @@ struct SearchSheet: View {
     private func open(_ hit: InboxSearchHit) {
         dismiss()
         if store.inbox.threads[hit.thread] == nil, let m = store.workspace(hit.workspace)?.machine {
-            store.live?.read("inbox.thread", .obj(["thread": .string(hit.thread)]), machine: m)
+            let id = hit.thread
+            store.live?.read("inbox.thread", .obj(["thread": .string(id)]), machine: m) { [weak store] err in
+                store?.inbox.errors[id] = err
+            }
         }
         nav.openThread(hit.thread, workspace: hit.workspace)
     }

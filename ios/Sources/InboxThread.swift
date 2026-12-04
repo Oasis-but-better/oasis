@@ -9,10 +9,16 @@ struct InboxThreadView: View {
     @State private var fresh = false
     @State private var forwarding = false
     @State private var showSession = false
+    @State private var gaveUp = false
 
     var body: some View {
         if let t = store.inbox.threads[id] {
             content(t)
+        } else if store.inbox.errors[id] == nil && !gaveUp {
+            // A thread opened from search may still be on its way from the Mac.
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(T.canvas)
+                .floatingHeader { BackButton() } center: { EmptyView() } trailing: { HeaderSpacer() }
+                .task { try? await Task.sleep(for: .seconds(8)); gaveUp = true }
         } else {
             EmptyState(icon: "mail", title: "Thread not found", detail: "It may have been removed on your Mac.")
                 .floatingHeader { BackButton() } center: { EmptyView() } trailing: { HeaderSpacer() }
