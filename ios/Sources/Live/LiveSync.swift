@@ -443,7 +443,8 @@ final class LiveSync {
     // MARK: Commands, reads & outbox
 
     @discardableResult
-    func command(_ cmd: String, _ args: JSON, machine: String, label: String? = nil) -> OutCommand? {
+    /// `quiet`: background bookkeeping (marking read) that skips without a toast while the Mac is not live.
+    func command(_ cmd: String, _ args: JSON, machine: String, label: String? = nil, quiet: Bool = false) -> OutCommand? {
         let c = OutCommand(machine: machine, cmd: cmd, args: args)
         if let label { commandLabels[c.id] = label }
         if c.queueable {
@@ -451,7 +452,7 @@ final class LiveSync {
             cache.saveOutbox(outbox)
         } else {
             guard links[machine] == .live else {
-                store.flash("\(label ?? "This") needs \(machine) to be online", error: true)
+                if !quiet { store.flash("\(label ?? "This") needs \(store.machineLabel(machine)) to be online", error: true) }
                 return nil
             }
             inflight[c.id] = c

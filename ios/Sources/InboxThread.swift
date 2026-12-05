@@ -107,6 +107,8 @@ struct InboxThreadView: View {
             }
         }
         .toolbarVisibility(.hidden, for: .tabBar)
+        // Marked read while it is open, also when the Mac connects after the thread opened.
+        .onChange(of: t.unread) { if t.unread { store.readInbox(id) } }
         .task(id: id) {
             store.loadInboxThread(id)
             store.readInbox(id)

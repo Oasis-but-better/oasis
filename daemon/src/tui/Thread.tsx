@@ -92,7 +92,7 @@ export function ThreadView({ client, workspace, threadId, onBack }: { client: Da
         {messages.map((m, i) => (
           <Box key={m.id} flexDirection="column">
             {i > 0 ? <Box marginBottom={1}><Text dimColor>{"─".repeat(24)}</Text></Box> : null}
-            <MessageView m={m} agent={thread.agent} />
+            <MessageView m={m} agent={thread.agent} subject={i === 0 ? thread.title : undefined} />
           </Box>
         ))}
       </Box>
@@ -124,7 +124,7 @@ export function ThreadView({ client, workspace, threadId, onBack }: { client: Da
   );
 }
 
-function MessageView({ m, agent }: { m: Message; agent: InboxAgent }) {
+function MessageView({ m, agent, subject }: { m: Message; agent: InboxAgent; subject?: string }) {
   if (m.sender === "system") return <Box marginBottom={1}><Text dimColor>· {m.body}</Text></Box>;
   const own = m.sender === "owner";
   return (
@@ -134,7 +134,7 @@ function MessageView({ m, agent }: { m: Message; agent: InboxAgent }) {
         {!own && m.kind === "question" ? <Text color="yellow"> asks</Text> : null}
         <Text dimColor>  {relTime(m.created_at)}</Text>
       </Text>
-      <Markdown body={m.body} />
+      <Markdown body={bodyUnderSubject(m.body, subject)} />
       {m.pr_url ? <Text>PR: <Text underline>{m.pr_url}</Text></Text> : null}
       {m.attachments.map((a) => (
         <Text key={a.id} dimColor>  attachment: {a.name} ({a.sha256.slice(0, 8)}, {a.mime}, {size(a.bytes)}{a.width ? `, ${a.width}x${a.height}` : ""})</Text>
@@ -174,4 +174,14 @@ function Session({ client, threadId }: { client: DaemonClient; threadId: string 
       <Hint>Esc back</Hint>
     </Box>
   );
+}
+
+/** A message body without its first line when that line is the thread's subject (shown above it already). */
+export function bodyUnderSubject(body: string, subject?: string): string {
+  if (!subject) return body;
+  const lines = body.split("\n");
+  if (lines[0]?.trim() !== subject.trim()) return body;
+  lines.shift();
+  while (lines.length > 0 && lines[0]!.trim() === "") lines.shift();
+  return lines.join("\n");
 }

@@ -267,7 +267,7 @@ extension AppStore {
         #if DEBUG
         if inbox.fixtureMode { return }
         #endif
-        live?.command("inbox.read", .obj(["thread": .string(thread.id)]), machine: thread.machine)
+        live?.command("inbox.read", .obj(["thread": .string(thread.id)]), machine: thread.machine, quiet: true)
     }
 
     /// `inbox.threads` without `workspace` on every live Mac: the pages merge into one list. Offline Macs keep their cache.

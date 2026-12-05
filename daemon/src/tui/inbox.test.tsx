@@ -375,3 +375,12 @@ describe("Agents tab", () => {
     expect(ups[1]).toEqual({ workspace: "pebble", preapproved: { checks: true, push_pr: false } });
   });
 });
+
+describe("bodyUnderSubject", () => {
+  it("drops only a first line equal to the subject", async () => {
+    const { bodyUnderSubject } = await import("./Thread.tsx");
+    expect(bodyUnderSubject("Fix it.\n\n## Check", "Fix it.")).toBe("## Check");
+    expect(bodyUnderSubject("Other\nFix it.", "Fix it.")).toBe("Other\nFix it.");
+    expect(bodyUnderSubject("Fix it.", undefined)).toBe("Fix it.");
+  });
+});
