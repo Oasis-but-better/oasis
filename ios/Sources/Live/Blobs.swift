@@ -5,11 +5,19 @@ import UIKit
 /// whole blobs are kept on disk by sha256 (content-addressed, so a copy never goes stale) and in memory as images.
 @MainActor
 final class BlobHub {
-    private let cache = DiskCache()
+    typealias ChunkReader = (_ sha: String, _ offset: Int, _ machine: String, _ onFail: @escaping (String) -> Void) -> Void
+
+    private let cache: DiskCache
     private let memory = NSCache<NSString, UIImage>()
-    private var pending: [String: CheckedContinuation<JSON, Error>] = [:]
+    private var pending: [String: (machine: String, cont: CheckedContinuation<JSON, Error>)] = [:]
     private var inflight: [String: Task<Data, Error>] = [:]
+    var readChunk: ChunkReader?
+    var chunkTimeoutSeconds: Double = 20
     weak var store: AppStore?
+
+    init(cache: DiskCache = DiskCache()) {
+        self.cache = cache
+    }
 
     func image(_ sha: String, machine: String) async -> UIImage? {
         if let hit = memory.object(forKey: sha as NSString) { return hit }
@@ -42,19 +50,41 @@ final class BlobHub {
     }
 
     private func chunk(_ sha: String, offset: Int, machine: String) async throws -> JSON {
-        guard let live = store?.live else { throw ConnectError.daemon("Not connected to a Mac") }
         let key = "\(sha)|\(offset)"
+        let timeout = chunkTimeoutSeconds
         return try await withCheckedThrowingContinuation { cont in
-            pending[key] = cont
-            live.read("blob.read", .obj(["sha256": .string(sha), "offset": .number(Double(offset))]), machine: machine) { [weak self] err in
-                self?.pending.removeValue(forKey: key)?.resume(throwing: ConnectError.daemon(err))
+            pending[key] = (machine, cont)
+            let onFail: (String) -> Void = { [weak self] err in
+                self?.pending.removeValue(forKey: key)?.cont.resume(throwing: ConnectError.daemon(err))
             }
+            if let readChunk {
+                readChunk(sha, offset, machine, onFail)
+            } else if let live = store?.live {
+                live.read("blob.read", .obj(["sha256": .string(sha), "offset": .number(Double(offset))]), machine: machine, onFail: onFail)
+            } else {
+                onFail("Not connected to a Mac")
+                return
+            }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(timeout))
+                guard let entry = self?.pending.removeValue(forKey: key) else { return }
+                entry.cont.resume(throwing: ConnectError.daemon("Timed out reading from \(machine)"))
+            }
+        }
+    }
+
+    /// Fails every pending chunk read for `machine` so a socket drop after `ack` never leaves `inflight` hung.
+    func linkDown(_ machine: String) {
+        let dropped = pending.filter { $0.value.machine == machine }
+        for (key, entry) in dropped {
+            pending.removeValue(forKey: key)
+            entry.cont.resume(throwing: ConnectError.daemon("\(machine) disconnected"))
         }
     }
 
     /// A `blob` state frame.
     func apply(chunk v: JSON, id: String) {
-        pending.removeValue(forKey: id)?.resume(returning: v)
+        pending.removeValue(forKey: id)?.cont.resume(returning: v)
     }
 }
 
@@ -127,8 +157,10 @@ struct BlobImage: View {
         .task(id: LoadKey(sha: attachment.sha256, live: store.link(of: machine) == .live, retry: retry)) {
             guard image == nil else { return }
             failed = false
-            image = await store.blobs.image(attachment.sha256, machine: machine)
-            failed = image == nil
+            let loaded = await store.blobs.image(attachment.sha256, machine: machine)
+            guard !Task.isCancelled else { return }
+            image = loaded
+            failed = loaded == nil
         }
     }
 }

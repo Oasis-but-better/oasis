@@ -89,6 +89,7 @@ final class LiveSync {
         links[id] = l
         if l != .live {
             store.terminalHub.linkDown(id)
+            store.blobs.linkDown(id)
             let label = machines.first(where: { $0.id == id })?.name ?? id
             let dropped = readHandlers.filter { $0.value.machine == id }
             for (cmdId, entry) in dropped {

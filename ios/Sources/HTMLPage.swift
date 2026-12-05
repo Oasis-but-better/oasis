@@ -120,8 +120,12 @@ struct HTMLAttachmentCard: View {
             failed = false
             do {
                 let d = try await store.blobs.data(attachment.sha256, machine: machine)
+                guard !Task.isCancelled else { return }
                 html = String(decoding: d, as: UTF8.self)
-            } catch { failed = true }
+            } catch {
+                guard !Task.isCancelled else { return }
+                failed = true
+            }
         }
     }
 }
