@@ -1,0 +1,40 @@
+[enter]
+oasis  1 Machine  2 Workspace  3 Inbox  s Settings
+Inbox · workspace: oasis
+
+Explain how live activity works in the daemon
+oasis · MacBook Pro
+
+You to Antigravity  1m
+Explain how live activity works in the daemon
+
+Read oasis/daemon/src/agents/activity.ts, oasis/daemon/src/agents/runner.ts and oasis/daemon/src/agents/runner.test.ts, and search
+ for setActivity. Do not edit any file.
+
+Reply with:
+• How a tool step becomes an activity line (2 bullets)
+• When it is throttled and cleared (2 bullets)
+
+────────────────────────
+
+Antigravity to you  now
+How a tool step becomes an activity line
+• Each adapter's parse(line, cwd, home) maps tool events (agyToolActivity for Antigravity step_update, claudeToolActivity for
+Claude tool_use) into { kind: "activity", text } labels (Reading ..., Editing ..., Running ..., Searching for ..., Listing ..., or
+ Using <tool>), shortening paths relative to cwd or ~ (relPath) and trimming commands/queries to 80 chars on their first line
+(firstLineTrim).
+• Bookkeeping tools (update_steps, manage_task, TodoWrite) and Oasis MCP tools (reply, ask, search_mail, or oasis* servers) return
+ undefined and are skipped; Runner writes the rest via inbox.setActivity(t.id, text) and inbox.publish(undefined, t.id) (its only
+call site, daemon/src/agents/runner.ts:347).
+
+When it is throttled and cleared
+• Runner throttles updates to at most once per 1,000 ms: an event ≥1,000 ms after lastActivityAt emits immediately, while events
+inside the window overwrite pendingActivity and schedule one trailing timer for 1000 - elapsed ms.
+• On process exit, finally runs cancelActivityTimer() to drop any pending trailing update, and Runner.finish calls
+inbox.clearActivity(run.thread) inside its final transaction before inbox.publish—clearing activity on reply, ask, failure, stop,
+or cap.
+
+
+r reply · R reply in a new session · d done · F forward · i session · Esc back
+
+1/2/3 lanes · w switch workspace · s settings · q quit

@@ -1,0 +1,31 @@
+[3]
+oasis  1 Machine  2 Workspace  3 Inbox  s Settings
+Inbox · workspace: pebble
+
+Inbox
+
+ All    Unread    Done 
+
+> ● Antigravity · oasis  now  Explain how live activity works in the daemon
+        How a tool step becomes an activity line · Each adapter's parse(line, cwd, home) maps tool events (agyToolActivity for Ant…
+  ● Antigravity · oasis  1m   ping
+        pong
+  ● Antigravity · oasis  6m   Thread view, half B: live activity, word-boundary previews, and the TUI thread as an email thread
+        Done. Committed on feat/thread-view-tui (b42d7d8). Sender line: daemon/src/tui/Thread.tsx now renders "You to <Agent>" and…
+    Antigravity · oasis  10h  Handover receive, round 3: never lose a file the target ignores.
+        Commit: 1385e5f on fix/handover-verify · Unicode normalization: ignoredClash normalizes paths to NFC before case folding a…
+  ● Antigravity · handoff  15h  Handed over from MacBook Pro. Branch feat/greeting is checked out in: oasis-test/handoff.
+        Handoff note for feat/greeting (879031f) in oasis-test/handoff. No files changed. Done · Branched feat/greeting from main …
+  ● Antigravity · pebble  20h  List the two repos in this workspace and the branch each is on.
+        Repos · pebble-backend: main · pebble-swift: fix/prune-past-days
+    Antigravity · pebble  20h  In two short sentences: what does the pebble-backend repo do? Reply in Markdown.
+        The pebble-backend repo is the Django API and waitlist site for Pebble, a strength training journal.
+  ● Claude · oasis  1d   [fake:question] Pick a plan
+        Done. You said: sta
+  … 1 more
+
+Enter open · f filter · c or @ new ask · w current workspace
+
+1/2/3 lanes · w switch workspace · s settings · q quit
+
+=====
