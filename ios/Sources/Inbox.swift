@@ -58,6 +58,8 @@ struct InboxThread: Identifiable, Hashable {
     var handoffFrom: HandoffLink?
     /// Set on the source thread once it was handed over: the new thread on the other Mac.
     var handoffTo: HandoffLink?
+    /// What the agent is doing now, while a run is active ("Editing src/app.ts"). Nil when idle or unknown.
+    var activity: String? = nil
 
     var isWorking: Bool { status == .working || status == .queued }
     var ref: ThreadRef { ThreadRef(machine: machine, id: id) }
@@ -73,6 +75,11 @@ struct InboxSession: Equatable {
         var denials: [String]
         var startedAt: Date?
         var endedAt: Date?
+        /// How long the run took, for Session details. Nil while it runs.
+        var workedMs: Int? {
+            guard let s = startedAt, let e = endedAt, e >= s else { return nil }
+            return Int(e.timeIntervalSince(s) * 1000)
+        }
     }
     var thread: String
     var machine: String = ""
@@ -119,6 +126,16 @@ enum InboxMath {
     }
 
     /// "Worked 14 min": nil when unknown, "under a minute" below 60 s, minutes up to two hours, then hours.
+    /// A message body without its first line when that line is the thread's subject (shown above it already).
+    static func bodyUnderSubject(_ body: String, subject: String?) -> String {
+        guard let subject, !subject.isEmpty else { return body }
+        var lines = body.components(separatedBy: "\n")
+        guard let first = lines.first, first.trimmingCharacters(in: .whitespaces) == subject.trimmingCharacters(in: .whitespaces) else { return body }
+        lines.removeFirst()
+        while let l = lines.first, l.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeFirst() }
+        return lines.joined(separator: "\n")
+    }
+
     static func worked(_ ms: Int?) -> String? {
         guard let ms else { return nil }
         if ms < 60_000 { return "under a minute" }

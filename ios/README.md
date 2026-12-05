@@ -53,7 +53,7 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 | `Sources/WorkspaceLane.swift` | Workspace lane: repo chips (All, then each repo); All adds Browse files and Open terminal |
 | `Sources/Agents.swift` | Taggable agents (avatar, role, per-workspace flags) and the Agents section |
 | `Sources/Inbox.swift` | Thread and message models, `InboxHub`, `inbox.*` commands, the Inbox list |
-| `Sources/InboxThread.swift` | Thread view, session details, forward picker |
+| `Sources/InboxThread.swift` | Thread view as an email thread (subject, then sender line and Markdown body per entry; live `activity` on the working line), session details with run durations, forward picker |
 | `Sources/Composer.swift` | New-job bar with the `@` agent picker; reply bar |
 | `Sources/MarkdownView.swift` | Markdown blocks as views, image resolver, PR link chip |
 | `Sources/ImageViewer.swift` | Full-screen image viewer with zoom, paging and swipe-down close |

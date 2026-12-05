@@ -189,8 +189,18 @@ enum InboxFixtures {
                         images: [img("home", "home-streak-kept.png"), img("workspace", "workspace-view.png"), img("repo", "repo-view.png"), img("files", "files-view.png")])
         out.append((thread("p2", "pebble", .antigravity, status: .replied, last: p2b, first: p2a, unread: false), [p2a, p2b]))
 
-        let p3a = owner("p3", 1, "Review PR #42 before I merge it.", at: 4)
-        out.append((thread("p3", "pebble", .claude, status: .working, last: p3a, first: p3a, unread: false), [p3a]))
+        let p3a = owner("p3", 1, """
+        Review PR #42 before I merge it.
+
+        ## Check
+        - The **streak** survives a missed day.
+        - `PlanStore` keeps the order.
+
+        Reply with *blockers* first.
+        """, at: 4)
+        var p3 = thread("p3", "pebble", .claude, status: .working, last: p3a, first: p3a, unread: false)
+        p3.activity = "Reading Sources/Plan/PlanStore.swift"
+        out.append((p3, [p3a]))
 
         let o1a = owner("o1", 1, "Update the ws dependency to the latest patch.", at: 140)
         let o1b = agent("o1", 2, "I need to run `npm install` in `daemon/`. It changes `package-lock.json`.\n\nIs that okay?", worked: 2, at: 133, question: true, unread: true)
