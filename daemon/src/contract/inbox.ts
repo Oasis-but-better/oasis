@@ -30,7 +30,7 @@ export interface Preapproved {
 export const DEFAULT_PREAPPROVED: Preapproved = { checks: true, push_pr: true };
 
 export const ATTACHMENT_LIMITS = { files: 10, bytes: 20 * 1024 * 1024 } as const;
-export const BLOB_CHUNK_BYTES = 1024 * 1024;
+export const BLOB_CHUNK_BYTES = 512 * 1024;
 /** Max raw bytes for a single `blob.put` upload (fits inside the 16 MiB WebSocket frame limit after base64). */
 export const BLOB_PUT_MAX_BYTES = 10 * 1024 * 1024;
 export const INBOX_PAGE = 50;

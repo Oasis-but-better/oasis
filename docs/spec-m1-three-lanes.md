@@ -113,7 +113,7 @@ New section "Inbox". All commands need a live Mac ("Queues while away": No).
 | `inbox_threads` (read) | `<workspace>\|<filter>\|<cursor or 0>` | `{ workspace, filter, threads: Thread[], next_cursor? }` |
 | `inbox_thread` (read) | thread id | `{ thread: Thread, messages: Message[] }` |
 | `inbox_session` (read) | thread id | `{ thread, agent, vendor_session?, folder, resume_command?, runs: [{ id, state, outcome?, exit_code?, denials, started_at?, ended_at?, log_path }] }` |
-| `blob` (read) | `<sha256>\|<offset>` | `{ sha256, mime, bytes, offset, data (base64, 1 MiB max), eof }` |
+| `blob` (read) | `<sha256>\|<offset>` | `{ sha256, mime, bytes, offset, data (base64, 512 KiB raw at most), eof }` |
 
 `status`: `queued`, `working` ("<Agent> is on it"), `replied`, `question`, `failed`, `stopped`. `done` is separate. `preview` is plain text, Markdown stripped, max 140 chars.
 

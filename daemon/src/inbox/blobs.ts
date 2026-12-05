@@ -162,7 +162,7 @@ export class BlobStore {
     return removed;
   }
 
-  /** One chunk of at most 1 MiB. */
+  /** One chunk of at most `BLOB_CHUNK_BYTES` (512 KiB). */
   readChunk(sha256: string, offset: number): { data: Buffer; bytes: number; eof: boolean } {
     const path = this.pathOf(sha256);
     const bytes = statSync(path).size;
