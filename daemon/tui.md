@@ -18,12 +18,12 @@ The header shows the lanes, the current lane and the current workspace. `oasis` 
 
 ## Inbox lane (`3`)
 
-Threads of the current workspace (`w` switches). Filters All, Unread, Done; `f` cycles. Rows show a `●` for unread, the agent, age, the ask (first line), and the reply preview, `Sent`, or `<Agent> is on it`. The list comes from `snapshot.threads`, live `thread` and `message` frames, and `inbox.threads` reads.
+Threads of every workspace of this Mac, newest first (`w` sets the current workspace for the Workspace lane and is the default for a new ask). Filters All, Unread, Done; `f` cycles. Rows show a `●` for unread, the agent, the workspace name, age, the ask (first line), and the reply preview, `Sent`, or `<Agent> is on it`. The list comes from `snapshot.threads`, live `thread` and `message` frames, and `inbox.threads` reads without `workspace`.
 
 | Key | Action |
 |---|---|
 | `Enter` / `→` | Open the thread (sends `inbox.read`) |
-| `c` or `@` | New ask: pick an enabled agent, type the text, `Enter` sends `inbox.send` |
+| `c` or `@` | New ask: pick an agent (enabled in at least one workspace), pick the workspace (the current one is preselected; only workspaces where the agent is on), type the text, `Enter` sends `inbox.send` |
 | `f` | Next filter |
 
 **Thread view** (`Thread.tsx`): owner messages, `<Agent> worked N min`, agent replies as terminal Markdown (`markdown.tsx`: bold headings, lists, `[x]`/`[ ]` task boxes, aligned tables, dimmed code, quotes, `[image: alt]`), the PR link, attachment names with a sha prefix (images do not open in the TUI), dimmed system notes.

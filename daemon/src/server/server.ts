@@ -62,7 +62,7 @@ function readId(cmd: ReadCommandName, args: unknown): string {
     case "fs.read": return `${a.workspace}|${a.path}|${a.offset ?? 0}`;
     case "repo.graph": return `${a.workspace}|${a.repo}|${a.cursor ?? "0"}`;
     case "repo.commit": return `${a.workspace}|${a.repo}|${a.sha}`;
-    case "inbox.threads": return `${a.workspace}|${a.filter}|${a.cursor ?? "0"}`;
+    case "inbox.threads": return `${a.workspace ?? ""}|${a.filter}|${a.cursor ?? "0"}`;
     case "inbox.thread":
     case "inbox.session": return a.thread ?? "";
     case "inbox.search": return `${a.workspace ?? ""}|${a.query ?? ""}|${a.limit ?? 0}`;

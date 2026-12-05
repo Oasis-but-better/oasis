@@ -129,14 +129,14 @@ struct ReadinessCheck: Equatable, Identifiable {
     ]
 }
 
-/// Power source, the keep-awake setting and its state, and what the Mac can do now. All for the selected Mac.
+/// Power source, the keep-awake setting and its state, and what the Mac can do now. All for one Mac.
 struct PowerSection: View {
     @Environment(AppStore.self) private var store
+    let mid: String
 
-    private var mid: String { store.selectedMachineID }
     private var setting: KeepAwakeSetting { store.machineKeepAwake[mid] ?? KeepAwakeSetting() }
     private var state: String {
-        guard let s = store.keepAwakeState else { return setting.mode.note }
+        guard let s = store.keepAwakeState(for: mid) else { return setting.mode.note }
         if s.held, let until = s.until { return "Held awake until \(until.formatted(date: .omitted, time: .shortened))" }
         if s.held { return "Held awake · \(s.reason.lowercasedFirst)" }
         return s.reason == "Off" ? setting.mode.note : "Not holding · \(s.reason.lowercasedFirst)"
@@ -175,12 +175,13 @@ struct PowerSection: View {
     }
 }
 
-/// Load, memory, disk and uptime of the selected Mac.
+/// Load, memory, disk and uptime of one Mac.
 struct MacStatusSection: View {
     @Environment(AppStore.self) private var store
+    let mid: String
 
     var body: some View {
-        if let s = store.machineStatus[store.selectedMachineID] {
+        if let s = store.machineStatus[mid] {
             SectionLabel(text: "Status")
             Card {
                 row("cpu", "Load", s.loadText)
@@ -193,7 +194,7 @@ struct MacStatusSection: View {
                 Hairline()
                 row("clock", "Up for", s.uptimeText)
             }
-            if store.link(of: store.selectedMachineID) != .live, let at = s.readAt {
+            if store.link(of: mid) != .live, let at = s.readAt {
                 Text("Read \(at.shortAgo)").font(.sans(13)).foregroundStyle(T.ink3).padding(.horizontal, 4).padding(.top, -14)
             }
         }
@@ -207,6 +208,7 @@ struct MacStatusSection: View {
 /// The Mac's readiness checks: a dot per check, a hint for the ones to fix.
 struct ReadinessSection: View {
     @Environment(AppStore.self) private var store
+    let mid: String
 
     private func color(_ s: ReadinessCheck.Status) -> Color {
         switch s { case .ok: T.success; case .warn: T.warning; case .fail: T.danger }
@@ -215,10 +217,11 @@ struct ReadinessSection: View {
     var body: some View {
         SectionLabel(text: "Setup")
         Card {
-            if store.readiness.isEmpty {
+            let checks = store.readiness(for: mid)
+            if checks.isEmpty {
                 Row(icon: nil, title: "Not read yet", detail: "The Mac checks itself when it starts")
             }
-            ForEach(Array(store.readiness.enumerated()), id: \.element.id) { i, c in
+            ForEach(Array(checks.enumerated()), id: \.element.id) { i, c in
                 if i > 0 { Hairline(inset: 16) }
                 HStack(alignment: .top, spacing: 12) {
                     StatusDot(color: color(c.status)).padding(.top, 7)
@@ -238,12 +241,13 @@ struct ReadinessSection: View {
     }
 }
 
-/// The daemon's `ws://` address on the selected Mac's page.
+/// The daemon's `ws://` address on a Mac's page.
 struct DaemonAddressRow: View {
     @Environment(AppStore.self) private var store
+    let mid: String
 
     private var address: String {
-        guard let host = store.selectedMachine?.address, !host.isEmpty else { return "—" }
+        guard let host = store.machine(for: mid)?.address, !host.isEmpty else { return "—" }
         return PairedMachine.url(for: host)?.absoluteString ?? host
     }
 

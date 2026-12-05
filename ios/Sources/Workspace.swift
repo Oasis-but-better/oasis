@@ -18,8 +18,8 @@ struct WorkspaceReposTab: View {
         if ws.hasGithubRepo {
             RepoView(ws: ws, picked: $selectedRepo)
                 .refreshable {
-                    for r in ws.allRepos where r != "local" { store.loadRepoOverview(ws.id, r, fresh: true) }
-                    store.loadFolder(ws.id, "", hidden: false)
+                    for r in ws.allRepos where r != "local" { store.loadRepoOverview(ws.ref, r, fresh: true) }
+                    store.loadFolder(ws.ref, "", hidden: false)
                 }
         } else {
             Page(spacing: 22) {
@@ -29,13 +29,13 @@ struct WorkspaceReposTab: View {
                         Tag(text: "Local only", color: T.warning)
                     }
                     Hairline()
-                    Button { push(.files(workspace: ws.id, path: "")) } label: {
-                        Row(icon: "page", title: "Browse files", detail: "Inspect files on \(store.machineName(for: ws.id))") { Chevron() }
+                    Button { push(.files(workspace: ws.ref, path: "")) } label: {
+                        Row(icon: "page", title: "Browse files", detail: "Inspect files on \(store.machineLabel(ws.machine))") { Chevron() }
                     }
                     .buttonStyle(.plain)
                     Hairline()
-                    Button { push(.terminal(workspace: ws.id)) } label: {
-                        Row(icon: "terminal", title: "Terminal", detail: "Open a shell on \(store.machineName(for: ws.id))") { Chevron() }
+                    Button { push(.terminal(workspace: ws.ref)) } label: {
+                        Row(icon: "terminal", title: "Terminal", detail: "Open a shell on \(store.machineLabel(ws.machine))") { Chevron() }
                     }
                     .buttonStyle(.plain)
                 }
@@ -63,12 +63,12 @@ extension View {
         self
             .sheet(item: sheet) { s in
                 switch s {
-                case .delete: DeleteWorkspaceSheet(id: ws.id, done: onGone)
-                case .attach: AttachGitHubSheet(workspaceID: ws.id, path: nil)
+                case .delete: DeleteWorkspaceSheet(ref: ws.ref, done: onGone)
+                case .attach: AttachGitHubSheet(workspaceRef: ws.ref, path: nil)
                 case .archive: EmptyView()
                 }
             }
-            .archiveDialog(id: ws.id, isPresented: Binding(get: { sheet.wrappedValue == .archive },
+            .archiveDialog(ref: ws.ref, isPresented: Binding(get: { sheet.wrappedValue == .archive },
                                                            set: { if !$0 && sheet.wrappedValue == .archive { sheet.wrappedValue = nil } }),
                            done: onGone)
     }
@@ -86,8 +86,8 @@ func workspaceMenuItems(_ ws: Workspace, store: AppStore, push: @escaping (Route
             guard store.reachable("Open \(p.shortName)", on: ws.machine) else { return }
             Task {
                 do {
-                    let withFolder = try await store.openApp(ws.id, p)
-                    let mac = store.machineName(for: ws.id)
+                    let withFolder = try await store.openApp(ws.ref, p)
+                    let mac = store.machineLabel(ws.machine)
                     store.flash(withFolder ? "Opened \(p.shortName) on \(mac)" : "Opened \(p.shortName) on \(mac). It cannot open a folder: pick \(ws.name) there")
                 } catch {
                     store.flash(error.localizedDescription, error: true)
@@ -95,13 +95,13 @@ func workspaceMenuItems(_ ws: Workspace, store: AppStore, push: @escaping (Route
             }
         })
     }
-    items.append(MenuItem(title: "Workspace settings", icon: "settings") { push(.workspaceSettings(ws.id)) })
+    items.append(MenuItem(title: "Workspace settings", icon: "settings") { push(.workspaceSettings(ws.ref)) })
     if !ws.hasGithubRepo {
         items.append(MenuItem(title: "Attach GitHub repo", icon: "github") {
             if store.reachable("Attach GitHub repo", on: ws.machine) { sheet(.attach) }
         })
     } else if let target = repo ?? (!ws.isMultiRepo ? ws.allRepos.first : nil),
-              let url = store.repoOverview(ws.id, target)?.url ?? URL(string: "https://github.com/\(target)") {
+              let url = store.repoOverview(ws.ref, target)?.url ?? URL(string: "https://github.com/\(target)") {
         items.append(MenuItem(title: ws.isMultiRepo ? "Open \(target.repoName) on GitHub" : "Open on GitHub", icon: "open-new-window") { openURL(url) })
     } else if let url = URL(string: "https://github.com") {
         items.append(MenuItem(title: "Open GitHub", icon: "open-new-window") { openURL(url) })
@@ -115,7 +115,7 @@ struct AttachGitHubSheet: View {
 
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    let workspaceID: String
+    let workspaceRef: WorkspaceRef
     let path: String?
 
     @State private var mode: Mode = .createNew
@@ -125,8 +125,8 @@ struct AttachGitHubSheet: View {
     @State private var busy = false
     @State private var errorText: String?
 
-    private var ws: Workspace? { store.workspace(workspaceID) }
-    private var machine: String { ws?.machine ?? store.selectedMachineID }
+    private var ws: Workspace? { store.workspace(workspaceRef) }
+    private var machine: String { workspaceRef.machine }
     private var handle: String? { store.githubLogin(for: machine) }
 
     private var slug: String {
@@ -224,7 +224,7 @@ struct AttachGitHubSheet: View {
         let priv = isPrivate
         Task { @MainActor in
             do {
-                try await store.attachGithubRepo(workspace: workspaceID, path: path, repo: target, isPrivate: priv, create: creating)
+                try await store.attachGithubRepo(workspace: workspaceRef, path: path, repo: target, isPrivate: priv, create: creating)
                 busy = false
                 dismiss()
                 store.flash("Attached \(target)")

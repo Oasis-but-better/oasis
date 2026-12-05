@@ -16,7 +16,6 @@ struct OasisApp: App {
                 .environment(store)
                 .preferredColorScheme(store.appearance.colorScheme)
                 .dynamicTypeSize(.xSmall ... .accessibility2)
-                .onOpenURL { store.handleOpenURL($0) }
         }
     }
 }
@@ -35,26 +34,72 @@ extension EnvironmentValues {
 }
 
 /// Where `show` lands: the Workspace lane on its first workspace, or on a given one.
-enum Screen: Equatable { case home, workspace(String) }
+enum Screen: Equatable { case home, workspace(WorkspaceRef) }
+
+/// Turns a bare id from an older build or a launch arg into a ref once the workspaces are known.
+struct NavResolver {
+    var workspace: (String) -> WorkspaceRef?
+    var thread: (String) -> ThreadRef?
+    static let none = NavResolver(workspace: { _ in nil }, thread: { _ in nil })
+}
 
 @MainActor
 @Observable
 final class Nav {
+    static let workspaceKey = "oasis.workspace"
+    static let composeKey = "oasis.inbox.composeWorkspace"
+
     var lane: Lane = .inbox {
         didSet { if oldValue != lane { Haptics.play(.selection) } }
     }
-    /// The workspace the Workspace and Inbox lanes show. Remembered between launches.
-    var currentWorkspace: String? = UserDefaults.standard.string(forKey: "oasis.workspace") {
-        didSet { UserDefaults.standard.set(currentWorkspace, forKey: "oasis.workspace") }
+    /// The workspace the Workspace tab shows. Remembered between launches as `<mac>/<id>`.
+    var currentWorkspace: WorkspaceRef? {
+        didSet { defaults.set(currentWorkspace?.key, forKey: Self.workspaceKey) }
     }
-    var initialRepos: [String: String] = [:]
+    /// The last workspace a job was sent to: the Inbox compose chip's default.
+    var composeWorkspace: WorkspaceRef? {
+        didSet { defaults.set(composeWorkspace?.key, forKey: Self.composeKey) }
+    }
+    var initialRepos: [WorkspaceRef: String] = [:]
     var initialPRState: PRState = .open
     private var pendingQuotasLaunch = false
+    /// A bare workspace id stored by an older build, and a launch arg with a bare id, wait here until the workspaces load.
+    private var pendingBare: String?
+    private var pendingStart: String?
+    private let defaults: UserDefaults
     /// One navigation stack per lane, as in a native tab bar.
     private var paths: [Lane: [Route]] = [:]
 
-    init() {
-        guard let arg = UserDefaults.standard.string(forKey: "start") else { return }
+    init(defaults: UserDefaults = .standard, start: String? = nil) {
+        self.defaults = defaults
+        if let stored = defaults.string(forKey: Self.workspaceKey) {
+            if let r = WorkspaceRef(key: stored) { currentWorkspace = r } else { pendingBare = stored }
+        }
+        composeWorkspace = defaults.string(forKey: Self.composeKey).flatMap(WorkspaceRef.init(key:))
+        guard let arg = start ?? defaults.string(forKey: "start") else { return }
+        pendingStart = arg
+        if apply(start: arg, resolve: .none) { pendingStart = nil }
+    }
+
+    /// Resolves what waited for the workspaces: a bare stored id (then rewritten as `<mac>/<id>`) and a bare launch arg.
+    func resolvePending(_ resolve: NavResolver) {
+        if let bare = pendingBare, let r = resolve.workspace(bare) {
+            pendingBare = nil
+            // A qualified launch arg already picked the workspace; the stored id only gets rewritten.
+            if currentWorkspace == nil { currentWorkspace = r }
+        }
+        if let arg = pendingStart, apply(start: arg, resolve: resolve) { pendingStart = nil }
+    }
+
+    /// Applies a `-start` value. Returns false when a bare id could not resolve yet (the lane is still set).
+    @discardableResult
+    func apply(start arg: String, resolve: NavResolver) -> Bool {
+        var complete = true
+        func ws(_ token: String) -> WorkspaceRef? {
+            let r = WorkspaceRef(key: token) ?? resolve.workspace(token)
+            if r == nil { complete = false }
+            return r
+        }
         switch arg {
         case "home": lane = .inbox
         case "settings", "profile": lane = .settings
@@ -65,48 +110,67 @@ final class Nav {
             lane = .workspace
         case let s where s.hasPrefix("inbox:"):
             lane = .inbox
-            currentWorkspace = String(s.dropFirst(6))
+            if let r = ws(String(s.dropFirst(6))) { composeWorkspace = r }
         case let s where s.hasPrefix("thread:"):
             lane = .inbox
-            paths[.inbox] = [.thread(String(s.dropFirst(7)))]
+            let token = String(s.dropFirst(7))
+            if let t = ThreadRef(key: token) ?? resolve.thread(token) { paths[.inbox] = [.thread(t)] } else { complete = false }
         case let s where s.hasPrefix("workspace:"):
             lane = .workspace
-            currentWorkspace = String(s.dropFirst(10))
+            if let r = ws(String(s.dropFirst(10))) { currentWorkspace = r }
         case let s where s.hasPrefix("repo:"):
             let parts = String(s.dropFirst(5)).split(separator: "|", maxSplits: 1).map(String.init)
             if parts.count == 2 {
                 lane = .workspace
-                currentWorkspace = parts[0]
-                initialRepos[parts[0]] = parts[1]
+                if let r = ws(parts[0]) { currentWorkspace = r; initialRepos[r] = parts[1] }
             }
         case let s where s.hasPrefix("workspaceSettings:"):
-            let id = String(s.dropFirst(18))
             lane = .workspace
-            currentWorkspace = id
-            paths[.workspace] = [.workspaceSettings(id)]
+            if let r = ws(String(s.dropFirst(18))) {
+                currentWorkspace = r
+                paths[.workspace] = [.workspaceSettings(r)]
+            }
         case let s where s.hasPrefix("files:"):
-            let id = String(s.dropFirst(6))
             lane = .workspace
-            currentWorkspace = id
-            paths[.workspace] = [.files(workspace: id, path: "")]
+            if let r = ws(String(s.dropFirst(6))) {
+                currentWorkspace = r
+                paths[.workspace] = [.files(workspace: r, path: "")]
+            }
         case let s where s.hasPrefix("commitGraph:"):
             let parts = String(s.dropFirst(12)).split(separator: "|", maxSplits: 1).map(String.init)
             if parts.count == 2 {
                 lane = .workspace
-                currentWorkspace = parts[0]
-                paths[.workspace] = [.commitGraph(workspace: parts[0], repo: parts[1])]
+                if let r = ws(parts[0]) {
+                    currentWorkspace = r
+                    paths[.workspace] = [.commitGraph(workspace: r, repo: parts[1])]
+                }
             }
         case let s where s.hasPrefix("repoPRs:"):
             let parts = String(s.dropFirst(8)).split(separator: "|", maxSplits: 2).map(String.init)
             if parts.count >= 2 {
                 lane = .workspace
-                currentWorkspace = parts[0]
-                let st: PRState = parts.count > 2 && parts[2] == "merged" ? .merged : parts.count > 2 && parts[2] == "closed" ? .closed : .open
-                paths[.workspace] = [.repoPRs(workspace: parts[0], repo: parts[1])]
-                if st != .open { initialPRState = st }
+                if let r = ws(parts[0]) {
+                    currentWorkspace = r
+                    let st: PRState = parts.count > 2 && parts[2] == "merged" ? .merged : parts.count > 2 && parts[2] == "closed" ? .closed : .open
+                    paths[.workspace] = [.repoPRs(workspace: r, repo: parts[1])]
+                    if st != .open { initialPRState = st }
+                }
             }
         default: break
         }
+        return complete
+    }
+
+    /// The workspace the Inbox compose chip starts on: the last one sent to, else the Workspace tab's, else the first active.
+    static func composeTarget(stored: WorkspaceRef?, current: WorkspaceRef?, active: [Workspace]) -> Workspace? {
+        for r in [stored, current] {
+            if let r, let w = active.first(where: { $0.ref == r }) { return w }
+        }
+        return active.first
+    }
+
+    func composeTarget(in store: AppStore) -> Workspace? {
+        Self.composeTarget(stored: composeWorkspace, current: currentWorkspace, active: store.activeWorkspaces)
     }
 
     func path(_ lane: Lane) -> Binding<[Route]> { Binding(get: { self.paths[lane] ?? [] }, set: { self.paths[lane] = $0 }) }
@@ -120,18 +184,45 @@ final class Nav {
         withAnimation(.snappy(duration: 0.30, extraBounce: 0)) {
             switch new {
             case .home: currentWorkspace = nil; lane = .workspace
-            case .workspace(let id): currentWorkspace = id; lane = .workspace
+            case .workspace(let ref): currentWorkspace = ref; lane = .workspace
             }
             paths[lane] = []
         }
     }
 
-    /// Opens a thread in the Inbox lane of its workspace.
-    func openThread(_ id: String, workspace: String) {
+    /// Opens a thread in the Inbox lane, on the Mac that holds it.
+    func openThread(_ ref: ThreadRef) {
         withAnimation(.snappy(duration: 0.30, extraBounce: 0)) {
-            currentWorkspace = workspace
             lane = .inbox
-            paths[.inbox] = [.thread(id)]
+            paths[.inbox] = [.thread(ref)]
+        }
+    }
+
+    /// Opens a workspace or thread link. Toasts when the Mac is not paired or the target is not on it.
+    func open(_ link: DeepLink, store: AppStore) {
+        switch link {
+        case .connect: break
+        case .workspace(let mac, let id, let repo):
+            guard store.machine(for: mac) != nil else { store.flash("That Mac is not paired", error: true); return }
+            let ref = WorkspaceRef(machine: mac, id: id)
+            guard store.workspace(ref) != nil else { store.flash("Not found on \(store.machineLabel(mac))", error: true); return }
+            if let repo { initialRepos[ref] = repo }
+            show(.workspace(ref))
+        case .thread(let mac, let id):
+            guard store.machine(for: mac) != nil else { store.flash("That Mac is not paired", error: true); return }
+            let ref = ThreadRef(machine: mac, id: id)
+            if store.inbox.threads[ref] != nil { openThread(ref); return }
+            guard store.link(of: mac) == .live else { store.flash("\(store.machineLabel(mac)) is not connected", error: true); return }
+            let failed = Flag()
+            store.live?.read("inbox.thread", .obj(["thread": .string(id)]), machine: mac) { _ in failed.value = true }
+            Task { @MainActor in
+                for _ in 0..<50 {
+                    if store.inbox.threads[ref] != nil { openThread(ref); return }
+                    if failed.value { break }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                store.flash("Not found on \(store.machineLabel(mac))", error: true)
+            }
         }
     }
 
@@ -139,6 +230,9 @@ final class Nav {
         paths[lane, default: []].append(route)
     }
 }
+
+/// A flag a read's failure handler can set from a closure.
+@MainActor private final class Flag { var value = false }
 
 struct RootView: View {
     @Environment(AppStore.self) private var store
@@ -155,6 +249,9 @@ struct RootView: View {
         }
         .animation(.smooth(duration: 0.35), value: store.onboarded)
         .environment(nav)
+        .onOpenURL { url in
+            if let link = DeepLink.parse(url), !link.isConnect { nav.open(link, store: store) } else { store.handleOpenURL(url) }
+        }
         .onChange(of: phase) { _, now in
             if now == .active {
                 Task { await store.refreshLive() }
@@ -182,11 +279,14 @@ struct Shell: View {
                 }
             }
             .sheet(isPresented: $newWorkspace) {
-                NewWorkspaceSheet { id in nav.show(.workspace(id)) }
+                NewWorkspaceSheet { ref in nav.show(.workspace(ref)) }
             }
             .onChange(of: store.openNewWorkspace) { _, open in
                 if open { store.openNewWorkspace = false; newWorkspace = true }
             }
+            .onAppear { nav.resolvePending(store.navResolver) }
+            .onChange(of: store.workspaces) { nav.resolvePending(store.navResolver) }
+            .onChange(of: store.inbox.threads.count) { nav.resolvePending(store.navResolver) }
     }
 }
 
@@ -212,8 +312,9 @@ struct ScreenStack: View {
 
     var body: some View {
         @Bindable var nav = nav
-        let ws = nav.currentWorkspace ?? store.activeWorkspaces.first?.id
-        let machine = nav.lane == .settings ? store.selectedMachineID : store.machine(of: ws ?? "")
+        let ws = nav.currentWorkspace.flatMap { store.workspace($0) } ?? store.activeWorkspaces.first
+        // The Workspace tab's Mac. Settings and the Inbox name their own Mac where they need one.
+        let machine = nav.lane == .workspace ? (ws?.machine ?? "your Mac") : "your Mac"
         // Inbox, Workspace and Settings are a native tab bar. Each lane keeps its own navigation stack.
         TabView(selection: $nav.lane) {
             ForEach(Lane.allCases, id: \.self) { lane in
@@ -223,7 +324,7 @@ struct ScreenStack: View {
                             .tabFadeIn(active: nav.lane == lane)
                             .navigationDestination(for: Route.self) { route in
                                 switch route {
-                                case .workspaceSettings(let id): WorkspaceSettingsView(id: id)
+                                case .workspaceSettings(let ref): WorkspaceSettingsView(ref: ref)
                                 case .repoPRs(let ws, let repo): RepoPRsView(workspace: ws, repo: repo, initialState: nav.initialPRState)
                                 case .ghPR(let ws, let repo, let number): GhPRDetailView(workspace: ws, repo: repo, number: number)
                                 case .files(let ws, let path): FileBrowserView(workspace: ws, path: path)
@@ -232,12 +333,12 @@ struct ScreenStack: View {
                                 case .commitGraph(let ws, let repo): CommitGraphView(workspace: ws, repo: repo)
                                 case .commit(let ws, let repo, let sha): CommitDetailView(workspace: ws, repo: repo, sha: sha)
                                 case .settings(let page): SettingsPageView(page: page)
-                                case .thread(let id): InboxThreadView(id: id)
+                                case .thread(let ref): InboxThreadView(id: ref)
                                 }
                             }
                     }
                 }
-                .badge(lane == .inbox ? (ws.map { store.inbox.unreadCount(workspace: $0) } ?? 0) : lane == .settings ? store.macsNeedingAttention : 0)
+                .badge(lane == .inbox ? store.inbox.totalUnread : lane == .settings ? store.macsNeedingAttention : 0)
             }
         }
         .tint(T.accent)

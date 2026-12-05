@@ -48,19 +48,33 @@ extension View {
     }
 }
 
-/// The inbox's new-job bar. Typing `@` lists the agents enabled in this workspace; picking one shows a chip.
+/// The inbox's new-job bar. A chip names the workspace the job goes to. Typing `@` lists the agents enabled in that
+/// workspace; picking one shows a chip. Send starts a fresh session on that workspace's Mac.
 struct Composer: View {
     @Environment(AppStore.self) private var store
-    let ws: Workspace
+    @Environment(Nav.self) private var nav
     var sending = false
     /// Returns true when the job was sent, so the bar clears.
-    var onSend: (Provider, String) async -> Bool
+    var onSend: (WorkspaceRef, Provider, String) async -> Bool
 
     @State private var text = ""
     @State private var agent: Provider?
+    @State private var picking = false
+    @State private var picked: WorkspaceRef?
+    /// Set when a workspace pick cleared the agent: "<Agent> is off in <workspace>".
+    @State private var note: String?
     @FocusState private var focused: Bool
 
-    private var enabled: [Provider] { store.enabledAgents(in: ws) }
+    /// A pick in this bar wins until the next send or launch arg; only a send is remembered (`nav.composeWorkspace`).
+    private var target: Workspace? {
+        picked.flatMap { store.workspace($0) }.flatMap { $0.archived ? nil : $0 } ?? nav.composeTarget(in: store)
+    }
+    private var enabled: [Provider] { target.map { store.enabledAgents(in: $0) } ?? [] }
+    private var live: Bool { target.map { store.link(of: $0.machine) == .live } ?? false }
+    private var offlineNote: String? {
+        guard let t = target, !live else { return nil }
+        return "\(store.machineLabel(t.machine)) is not connected"
+    }
     private var mentionPrefix: String? {
         guard agent == nil, let at = text.lastIndex(of: "@") else { return nil }
         let tail = text[text.index(after: at)...]
@@ -70,21 +84,28 @@ struct Composer: View {
         guard let p = mentionPrefix else { return [] }
         return enabled.filter { p.isEmpty || $0.shortName.lowercased().hasPrefix(p) }
     }
-    private var canSend: Bool { agent != nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending }
+    private var canSend: Bool { target != nil && live && agent != nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending }
 
     var body: some View {
         VStack(spacing: 8) {
             if mentionPrefix != nil { picker }
             VStack(alignment: .leading, spacing: 8) {
-                if let agent {
-                    HStack(spacing: 6) {
-                        AgentAvatar(provider: agent, size: 20)
-                        Text(agent.shortName).font(.sans(14, .semibold)).foregroundStyle(T.ink)
-                        Button { self.agent = nil } label: { Icon("xmark", size: 14, color: T.ink2) }
-                            .buttonStyle(.plain).accessibilityLabel("Remove \(agent.shortName)")
+                HStack(spacing: 8) {
+                    workspaceChip
+                    if let agent {
+                        HStack(spacing: 6) {
+                            AgentAvatar(provider: agent, size: 20)
+                            Text(agent.shortName).font(.sans(14, .semibold)).foregroundStyle(T.ink)
+                            Button { self.agent = nil } label: { Icon("xmark", size: 14, color: T.ink2) }
+                                .buttonStyle(.plain).accessibilityLabel("Remove \(agent.shortName)")
+                        }
+                        .padding(.leading, 6).padding(.trailing, 10).frame(height: 30)
+                        .background(T.well, in: Capsule())
                     }
-                    .padding(.leading, 6).padding(.trailing, 10).frame(height: 30)
-                    .background(T.well, in: Capsule())
+                    Spacer(minLength: 0)
+                }
+                if let line = offlineNote ?? note {
+                    Text(line).font(.sans(13)).foregroundStyle(offlineNote != nil ? T.danger : T.ink2).padding(.leading, 4)
                 }
                 HStack(spacing: 10) {
                     TextField(agent.map { "What should \($0.shortName) do?" } ?? "Type @ to pick an agent", text: $text, axis: .vertical)
@@ -105,6 +126,44 @@ struct Composer: View {
         }
         .padding(.horizontal, 12).padding(.bottom, 6).padding(.top, 4)
         .animation(.snappy(duration: 0.2), value: mentionPrefix != nil)
+        .sheet(isPresented: $picking) { workspacePicker }
+        .onChange(of: nav.composeWorkspace) { picked = nil }
+    }
+
+    /// The workspace the job goes to; the Mac label shows with 2 or more Macs paired.
+    private var workspaceChip: some View {
+        Button { picking = true } label: {
+            HStack(spacing: 6) {
+                Icon("folder", size: 14, color: T.ink2)
+                Text(target.map { InboxMath.place(workspace: $0.name, mac: store.machineLabel($0.machine), multiMac: store.multiMac) } ?? "No workspace")
+                    .font(.sans(14, .semibold)).foregroundStyle(T.ink).lineLimit(1)
+                Icon("nav-arrow-down", size: 12, color: T.ink3)
+            }
+            .padding(.horizontal, 10).frame(height: 30)
+            .background(T.well, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Workspace: \(target?.name ?? "none"). Change workspace")
+    }
+
+    /// Workspaces grouped by Mac.
+    private var workspacePicker: some View {
+        let sections = store.machines.compactMap { m -> (header: String?, choices: [Choice])? in
+            let list = store.activeWorkspaces.filter { $0.machine == m.id }
+            guard !list.isEmpty else { return nil }
+            let off = store.link(of: m.id) != .live
+            return (header: m.label + (off ? " · not connected" : ""), choices: list.map { Choice(id: $0.ref.key, title: $0.name, detail: $0.folder.abbreviatingHome) })
+        }
+        return ChoiceSheet(title: "Send to", sections: sections, selected: target?.ref.key ?? "") { key in
+            guard let ref = WorkspaceRef(key: key), let ws = store.workspace(ref) else { return }
+            picked = ref
+            if let a = agent, !store.enabledAgents(in: ws).contains(a) {
+                agent = nil
+                note = "\(a.shortName) is off in \(ws.name)"
+            } else {
+                note = nil
+            }
+        }
     }
 
     private var picker: some View {
@@ -137,6 +196,7 @@ struct Composer: View {
 
     private func pick(_ p: Provider) {
         agent = p
+        note = nil
         if let at = text.lastIndex(of: "@") { text.removeSubrange(at...) }
         text = text.trimmingCharacters(in: CharacterSet(charactersIn: "@ "))
         focused = true
@@ -144,10 +204,10 @@ struct Composer: View {
 
     private func send() {
         Haptics.play(.tap)
-        guard canSend, let agent else { return }
+        guard canSend, let agent, let ws = target else { return }
         let ask = text.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
-            if await onSend(agent, ask) { text = ""; self.agent = nil }
+            if await onSend(ws.ref, agent, ask) { text = ""; self.agent = nil }
         }
     }
 }

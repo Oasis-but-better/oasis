@@ -53,7 +53,7 @@ struct LanesView: View {
             case .workspace:
                 if let ws { WorkspaceLane(ws: ws, selectedRepo: $selectedRepo, sheet: $wsSheet) } else { noWorkspace }
             case .inbox:
-                if let ws { InboxView(ws: ws).id(ws.id) } else { noWorkspace }
+                InboxView()
             case .settings:
                 SettingsTab()
             }
@@ -64,7 +64,8 @@ struct LanesView: View {
         } center: {
             switch lane {
             case .settings: HeaderTitle(title: "Settings")
-            default: workspacePill
+            case .inbox: HeaderTitle(title: "Inbox")
+            case .workspace: workspacePill
             }
         } trailing: {
             trailing
@@ -72,9 +73,9 @@ struct LanesView: View {
         .sheet(isPresented: $showSwitcher) { WorkspaceSwitcherSheet() }
         .sheet(isPresented: $showSearch) { SearchSheet() }
         .modifier(WorkspaceSheetsModifier(ws: ws, sheet: $wsSheet) { nav.show(.home) })
-        .onChange(of: ws?.id) { _, id in selectedRepo = id.flatMap { nav.initialRepos[$0] } ?? (self.ws.map { $0.isMultiRepo ? nil : $0.allRepos.first } ?? nil) }
+        .onChange(of: ws?.ref) { _, ref in selectedRepo = ref.flatMap { nav.initialRepos[$0] } ?? (self.ws.map { $0.isMultiRepo ? nil : $0.allRepos.first } ?? nil) }
         .onAppear {
-            if let ws, selectedRepo == nil { selectedRepo = nav.initialRepos[ws.id] ?? (ws.isMultiRepo ? nil : ws.allRepos.first) }
+            if let ws, selectedRepo == nil { selectedRepo = nav.initialRepos[ws.ref] ?? (ws.isMultiRepo ? nil : ws.allRepos.first) }
         }
     }
 
@@ -96,12 +97,17 @@ struct LanesView: View {
     }
 
     private var workspacePill: some View {
-        let others = store.activeWorkspaces.filter { $0.id != ws?.id }.reduce(0) { $0 + store.inbox.unreadCount(workspace: $1.id) }
+        let others = store.activeWorkspaces.filter { $0.ref != ws?.ref }.reduce(0) { $0 + store.inbox.unreadCount($1.ref) }
         return Button { showSwitcher = true } label: {
             HStack(spacing: 8) {
                 if let ws { WorkspaceAvatar(name: ws.name, size: 24) }
                 if let ws, store.link(of: ws.machine) != .live { StatusDot(color: store.link(of: ws.machine).color) }
-                Text(ws?.name ?? "No workspace").font(.sans(15, .semibold)).foregroundStyle(T.ink).lineLimit(1)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(ws?.name ?? "No workspace").font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                    // The Mac goes under the name, so neither is cut short.
+                    if let ws, store.multiMac { Text(store.machineLabel(ws.machine)).font(.sans(11)).foregroundStyle(T.ink3) }
+                }
+                .lineLimit(1).minimumScaleFactor(0.75)
                 Icon("nav-arrow-down", size: 14, color: T.ink3)
                 if others > 0 {
                     Text("\(others)").font(.sans(12, .semibold)).monospacedDigit().foregroundStyle(T.onAccent)
@@ -142,7 +148,7 @@ struct WorkspaceSwitcherSheet: View {
     @State private var showArchived = false
 
     var body: some View {
-        let current = nav.currentWorkspace ?? store.activeWorkspaces.first?.id
+        let current = nav.currentWorkspace ?? store.activeWorkspaces.first?.ref
         let groups = store.machines.map { m in (m, store.activeWorkspaces.filter { $0.machine == m.id }) }
         let orphans = store.activeWorkspaces.filter { w in !store.machines.contains { $0.id == w.machine } }
         NavigationStack {
@@ -198,11 +204,11 @@ struct WorkspaceSwitcherSheet: View {
         .presentationBackground(T.canvas)
     }
 
-    @ViewBuilder private func rows(_ list: [Workspace], current: String?) -> some View {
-        ForEach(Array(list.enumerated()), id: \.element.id) { i, w in
+    @ViewBuilder private func rows(_ list: [Workspace], current: WorkspaceRef?) -> some View {
+        ForEach(Array(list.enumerated()), id: \.element.ref) { i, w in
             if i > 0 { Hairline(inset: 64) }
             Button {
-                nav.currentWorkspace = w.id
+                nav.currentWorkspace = w.ref
                 dismiss()
             } label: {
                 HStack(spacing: 14) {
@@ -212,14 +218,15 @@ struct WorkspaceSwitcherSheet: View {
                         Text(w.folder.abbreviatingHome).font(.mono(11.5)).foregroundStyle(T.ink3).lineLimit(1).truncationMode(.middle)
                     }
                     Spacer(minLength: 8)
-                    let u = store.inbox.unreadCount(workspace: w.id)
+                    let u = store.inbox.unreadCount(w.ref)
                     if u > 0 {
                         Text("\(u)").font(.sans(12, .semibold)).monospacedDigit().foregroundStyle(T.onAccent)
                             .padding(.horizontal, 7).frame(minWidth: 20, minHeight: 20).background(T.accent, in: Capsule())
                     }
-                    if w.id == current { Icon("check", size: 20, color: T.accent) }
+                    if w.ref == current { Icon("check", size: 20, color: T.accent) }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12).contentShape(Rectangle())
+                .opacity(store.link(of: w.machine) == .live ? 1 : 0.5)
             }
             .buttonStyle(.plain)
         }

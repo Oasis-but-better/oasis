@@ -157,9 +157,13 @@ export class InboxStore {
   }
 
   /** `all` = threads not done. `unread` = any thread with an unread agent or system message. `done` = done threads. Newest first. */
-  page(workspace: string, filter: InboxFilter, cursor?: string): InboxThreadsPage {
-    const where = ["workspace = ?"];
-    const args: (string | number)[] = [workspace];
+  page(workspace: string | undefined, filter: InboxFilter, cursor?: string): InboxThreadsPage {
+    const where: string[] = [];
+    const args: (string | number)[] = [];
+    if (workspace !== undefined) {
+      where.push("workspace = ?");
+      args.push(workspace);
+    }
     if (filter === "all") where.push("done_at IS NULL");
     if (filter === "done") where.push("done_at IS NOT NULL");
     if (filter === "unread") where.push("EXISTS (SELECT 1 FROM messages m WHERE m.thread = threads.id AND m.sender != 'owner' AND m.read_at IS NULL)");
@@ -171,13 +175,13 @@ export class InboxStore {
       }
     }
     const rows = this.db
-      .prepare(`SELECT * FROM threads WHERE ${where.join(" AND ")} ORDER BY updated_at DESC, id DESC LIMIT ?`)
+      .prepare(`SELECT * FROM threads ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY updated_at DESC, id DESC LIMIT ?`)
       .all(...args, INBOX_PAGE + 1) as unknown as ThreadRow[];
     const more = rows.length > INBOX_PAGE;
     const slice = more ? rows.slice(0, INBOX_PAGE) : rows;
     const lastRow = slice[slice.length - 1];
     return {
-      workspace,
+      ...(workspace !== undefined ? { workspace } : {}),
       filter,
       threads: slice.map((r) => this.project(r)),
       ...(more && lastRow ? { next_cursor: `${lastRow.updated_at}|${lastRow.id}` } : {}),

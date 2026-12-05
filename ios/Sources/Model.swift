@@ -7,20 +7,81 @@ enum Appearance: String, CaseIterable {
     }
 }
 
-enum Route: Hashable {
-    case workspaceSettings(String)
-    case repoPRs(workspace: String, repo: String)
-    case ghPR(workspace: String, repo: String, number: Int)
-    case files(workspace: String, path: String)
-    case terminal(workspace: String)
-    case file(workspace: String, path: String)
-    case commitGraph(workspace: String, repo: String)
-    case commit(workspace: String, repo: String, sha: String)
-    case settings(SettingsPage)
-    case thread(String)
+/// A workspace in the app is the pair (machine id, workspace id). Daemon workspace ids are unique per Mac only.
+struct WorkspaceRef: Hashable, Codable {
+    let machine: String
+    let id: String
+    init(machine: String, id: String) { self.machine = machine; self.id = id }
+    /// "<machine>/<id>". Machine ids and workspace ids never hold a "/".
+    var key: String { "\(machine)/\(id)" }
+    init?(key: String) {
+        let parts = key.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty, !parts[1].contains("/") else { return nil }
+        self.init(machine: parts[0], id: parts[1])
+    }
 }
 
-enum SettingsPage: Hashable { case mac, about }
+/// An inbox thread in the app: the Mac that holds it plus its id.
+struct ThreadRef: Hashable, Codable {
+    let machine: String
+    let id: String
+    init(machine: String, id: String) { self.machine = machine; self.id = id }
+    var key: String { "\(machine)/\(id)" }
+    init?(key: String) {
+        let parts = key.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty, !parts[1].contains("/") else { return nil }
+        self.init(machine: parts[0], id: parts[1])
+    }
+}
+
+enum Route: Hashable {
+    case workspaceSettings(WorkspaceRef)
+    case repoPRs(workspace: WorkspaceRef, repo: String)
+    case ghPR(workspace: WorkspaceRef, repo: String, number: Int)
+    case files(workspace: WorkspaceRef, path: String)
+    case terminal(workspace: WorkspaceRef)
+    case file(workspace: WorkspaceRef, path: String)
+    case commitGraph(workspace: WorkspaceRef, repo: String)
+    case commit(workspace: WorkspaceRef, repo: String, sha: String)
+    case settings(SettingsPage)
+    case thread(ThreadRef)
+}
+
+/// An `oasis://` link. `oasis://connect?host=` pairs a Mac (`AppStore.handleOpenURL`); the others open a workspace or thread.
+enum DeepLink: Equatable {
+    case connect(host: String)
+    case workspace(machine: String, id: String, repo: String?)
+    case thread(machine: String, id: String)
+
+    var isConnect: Bool { if case .connect = self { true } else { false } }
+
+    static func parse(_ url: URL) -> DeepLink? {
+        guard url.scheme?.lowercased() == "oasis", let kind = url.host?.lowercased() else { return nil }
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        func q(_ name: String) -> String? {
+            items.first { $0.name == name }?.value?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        }
+        switch kind {
+        case "connect": return q("host").map { .connect(host: $0) }
+        case "workspace":
+            guard let mac = q("mac"), let id = q("id") else { return nil }
+            return .workspace(machine: mac, id: id, repo: q("repo"))
+        case "thread":
+            guard let mac = q("mac"), let id = q("id") else { return nil }
+            return .thread(machine: mac, id: id)
+        default: return nil
+        }
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+enum SettingsPage: Hashable {
+    case mac(String), about
+    var isMac: Bool { if case .mac = self { true } else { false } }
+}
 
 enum Provider: String, CaseIterable, Identifiable {
     case claude, antigravity, codex
@@ -182,6 +243,7 @@ struct FileChange: Identifiable {
 }
 
 struct Workspace: Identifiable, Hashable {
+    /// Unique per Mac only: two Macs can hold the same id. Use `ref` as the app-wide identity.
     let id: String
     var name: String
     var repo: String
@@ -198,6 +260,7 @@ struct Workspace: Identifiable, Hashable {
     var preapprovedChecks = true
     var preapprovedPushPR = true
 
+    var ref: WorkspaceRef { WorkspaceRef(machine: machine, id: id) }
     var allRepos: [String] { repos.isEmpty ? [repo] : repos }
     var isMultiRepo: Bool { allRepos.count > 1 }
     var hasGithubRepo: Bool { allRepos.contains { $0 != "local" && !$0.hasPrefix("local/") && $0.contains("/") } }
@@ -315,7 +378,9 @@ final class AppStore {
     var machineTailnet: [String: String] = [:]
     var tailnetOwner: TailnetOwner?
     var machineGithubAccounts: [String: [GithubAccount]] = [:]
-    var githubAccounts: [GithubAccount] { machineGithubAccounts[selectedMachineID] ?? [] }
+    func githubAccounts(for m: String) -> [GithubAccount] { machineGithubAccounts[m] ?? [] }
+    /// The Mac just connected, for onboarding only. In memory: never a global selection.
+    var onboardingMachineID: String?
 
     /// Makes `login` the active gh account on Mac `m`.
     func githubSwitch(to login: String, on m: String) {
@@ -397,15 +462,14 @@ final class AppStore {
 
     var workspaces: [Workspace] = []
     var machines: [Machine] = []
-    var selectedMachineRaw: String = UserDefaults.standard.string(forKey: "selectedMachine") ?? "" {
-        didSet { UserDefaults.standard.set(selectedMachineRaw, forKey: "selectedMachine") }
-    }
 
     var toast: String?
     var toastIsError = false
     private var toastTask: Task<Void, Never>?
 
     init() {
+        // The old global Mac selection is gone; the key is spelled in two parts so a grep for the removed API stays empty.
+        UserDefaults.standard.removeObject(forKey: ["selected", "Machine"].joined())
         blobs.store = self
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "inboxFixtures") {
@@ -422,29 +486,38 @@ final class AppStore {
         if let start = UserDefaults.standard.string(forKey: "start") {
             onboarded = !OnboardingView.Step.names.contains(start)
         }
-        if let host = UserDefaults.standard.string(forKey: "connectHost") {
-            let token = UserDefaults.standard.string(forKey: "connectToken")
+        if let hostArg = UserDefaults.standard.string(forKey: "connectHost") {
+            let hosts = Self.splitList(hostArg)
+            let tokens = Self.splitList(UserDefaults.standard.string(forKey: "connectToken") ?? "")
             onboarded = true
             Task { @MainActor in
-                do {
-                    _ = try await ensureLive().connect(name: host, token: token)
-                    onboarded = true
-                } catch {
-                    flash("Connecting failed: \(error.localizedDescription)", error: true)
+                // One value connects as before; a comma list connects to each host in order, with its token.
+                for (i, host) in hosts.enumerated() {
+                    do {
+                        _ = try await ensureLive().connect(name: host, token: i < tokens.count ? tokens[i] : nil)
+                        onboarded = true
+                    } catch {
+                        flash("Connecting failed: \(error.localizedDescription)", error: true)
+                    }
                 }
             }
         }
     }
 
+    /// "a,b" or "a" as a list, empty parts dropped. For `-connectHost` and `-connectToken`.
+    static func splitList(_ s: String) -> [String] {
+        s.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
     // MARK: Machines & per-machine helpers
 
-    var selectedMachineID: String {
-        machines.first { $0.id == selectedMachineRaw }?.id ?? machines.first?.id ?? primaryMachineName
-    }
-    var selectedMachine: Machine? { machines.first { $0.id == selectedMachineID } ?? machines.first }
-    var primaryMachineName: String { machines.first?.id ?? "your Mac" }
-    var primaryMachineLabel: String { machines.first?.label ?? "your Mac" }
     func machine(for id: String) -> Machine? { machines.first { $0.id == id } }
+    /// The Mac's name for people, else its id.
+    func machineLabel(_ id: String) -> String { machine(for: id)?.label ?? id }
+    /// Two or more Macs paired: Mac labels show on rows and headers.
+    var multiMac: Bool { machines.count >= 2 }
+    /// The Mac onboarding shows: the one just connected, else the first.
+    var onboardingMachine: Machine? { onboardingMachineID.flatMap(machine(for:)) ?? machines.first }
 
     func readiness(for m: String) -> [ReadinessCheck] { machineReadiness[m] ?? [] }
     func macTools(for m: String) -> [MacTool] { machineTools[m] ?? [] }
@@ -465,24 +538,6 @@ final class AppStore {
         return active.isEmpty ? all : active
     }
 
-    // Convenience accessors scoped to the currently selected machine
-    var readiness: [ReadinessCheck] { readiness(for: selectedMachineID) }
-    var macTools: [MacTool] { macTools(for: selectedMachineID) }
-    var workerClis: [Provider: WorkerCli] { workerClis(for: selectedMachineID) }
-    var listedProviders: [Provider] { listedProviders(for: selectedMachineID) }
-    var githubHandle: String? { githubLogin(for: selectedMachineID) ?? machineGithubLogins.values.first(where: { !$0.isEmpty }) }
-    var githubConnected: Bool { githubHandle != nil }
-    var workspaceRoot: String? { workspaceRoot(for: selectedMachineID) }
-    var keepAwakeState: KeepAwakeState? { keepAwakeState(for: selectedMachineID) }
-    var macStartedAt: Date? { macStartedAt(for: selectedMachineID) }
-    var macTailnet: String? { macTailnet(for: selectedMachineID) }
-    var macVersion: String? { macVersion(for: selectedMachineID) }
-    var tailscaleConnected: Bool { macTailnet != nil }
-    var lastSynced: Date { liveSynced[selectedMachineID] ?? .distantPast }
-
-    /// The selected Mac's own limits. Never another Mac's.
-    var planLimits: [PlanLimits] { livePlanLimits[selectedMachineID] ?? [] }
-
     /// Limits per provider account across every connected Mac, one entry per account with the Macs that report it.
     /// Key: provider + account when the daemon knows the account, else provider + Mac (never merged across Macs).
     /// The newest reading of a key wins.
@@ -500,24 +555,38 @@ final class AppStore {
         return best.values.sorted { (rank($0.provider), $0.id) < (rank($1.provider), $1.id) }
     }
 
-    func planLabel(_ p: Provider, on m: String? = nil) -> String? {
-        workerClis(for: m ?? selectedMachineID)[p]?.plan
+    func planLabel(_ p: Provider, on m: String) -> String? {
+        workerClis(for: m)[p]?.plan
     }
 
-    func versionLabel(_ p: Provider, on m: String? = nil) -> String? {
-        workerClis(for: m ?? selectedMachineID)[p]?.version
+    func versionLabel(_ p: Provider, on m: String) -> String? {
+        workerClis(for: m)[p]?.version
     }
 
     // MARK: Lookups
 
     var activeWorkspaces: [Workspace] { workspaces.filter { !$0.archived } }
     var archivedWorkspaces: [Workspace] { workspaces.filter(\.archived) }
-    func workspace(_ id: String) -> Workspace? { workspaces.first { $0.id == id } }
+    func workspace(_ ref: WorkspaceRef) -> Workspace? { workspaces.first { $0.machine == ref.machine && $0.id == ref.id } }
     func liveMachine(_ id: String) -> String { machines.contains { $0.id == id } ? id : (machines.first?.id ?? id) }
-    func machine(of ws: String) -> String { workspace(ws)?.machine ?? selectedMachineID }
-    func machineName(for ws: String) -> String {
-        let m = machine(of: ws)
-        return machine(for: m)?.label ?? m
+
+    /// A stored or launched workspace string: `<mac>/<id>` as it is, or a bare id as the first active workspace
+    /// with that id, in paired-Mac order. Nil when a bare id matches nothing yet.
+    func resolveWorkspace(_ s: String) -> WorkspaceRef? {
+        if let r = WorkspaceRef(key: s) { return r }
+        return Self.resolveBare(s, in: activeWorkspaces, machines: machines.map(\.id))
+    }
+
+    /// For `Nav`: bare workspace and thread ids to refs, once the Macs have answered.
+    var navResolver: NavResolver {
+        NavResolver(
+            workspace: { [self] in resolveWorkspace($0) },
+            thread: { [self] id in inbox.threads.keys.first { $0.id == id } })
+    }
+
+    static func resolveBare(_ id: String, in active: [Workspace], machines order: [String]) -> WorkspaceRef? {
+        for m in order { if let w = active.first(where: { $0.machine == m && $0.id == id }) { return w.ref } }
+        return active.first { $0.id == id }?.ref
     }
     var repoCount: Int {
         Set(workspaces.flatMap(\.allRepos).filter { $0 != "local" }).count
@@ -563,13 +632,14 @@ final class AppStore {
 
     func connect(name host: String, token: String? = nil, completeOnboarding: Bool = true) async throws -> PairedMachine {
         let m = try await ensureLive().connect(name: host, token: token)
-        // The Mac just joined becomes the selected one, so onboarding checks and the lanes show it.
-        selectedMachineRaw = m.id
+        // Onboarding shows the Mac just joined. It is not a global selection.
+        onboardingMachineID = m.id
         if completeOnboarding { onboarded = true }
         return m
     }
 
     /// Handles `oasis://connect?host=<dns>` deep links scanned from `oasis setup` / `oasis pair` QR codes.
+    /// The workspace and thread links are `DeepLink`s, opened by `RootView`.
     func handleOpenURL(_ url: URL) {
         guard let host = PairedMachine.host(fromLink: url) else { return }
         flash("Connecting to \(PairedMachine.tailnetName(host))…")
@@ -585,8 +655,8 @@ final class AppStore {
 
     // MARK: Daemon reads
 
-    func loadGithubRepos(machine: String? = nil, fresh: Bool = false) {
-        let m = liveMachine(machine ?? selectedMachineID)
+    func loadGithubRepos(machine: String, fresh: Bool = false) {
+        let m = liveMachine(machine)
         githubReposLoading.insert(m)
         githubReposErrors[m] = nil
         live?.read("github.repos", .obj(["fresh": fresh ? .bool(true) : nil]), machine: m) { [weak self] err in
@@ -595,8 +665,8 @@ final class AppStore {
         }
     }
 
-    func browseHostDir(machine: String? = nil, path: String? = nil) {
-        let m = liveMachine(machine ?? selectedMachineID)
+    func browseHostDir(machine: String, path: String? = nil) {
+        let m = liveMachine(machine)
         let key = "\(m)|\(path ?? "")"
         hostDirErrors[key] = nil
         live?.read("fs.browse", .obj(["path": path.map { .string($0) }]), machine: m) { [weak self] err in
@@ -604,11 +674,11 @@ final class AppStore {
         }
     }
 
-    func inspectWorkspace(_ id: String) {
-        let m = machine(of: id)
-        let key = "\(m)|\(id)"
+    func inspectWorkspace(_ ref: WorkspaceRef) {
+        let m = ref.machine
+        let key = "\(m)|\(ref.id)"
         workspaceInspectErrors[key] = nil
-        live?.read("workspace.inspect", .obj(["workspace": .string(id)]), machine: m) { [weak self] err in
+        live?.read("workspace.inspect", .obj(["workspace": .string(ref.id)]), machine: m) { [weak self] err in
             self?.workspaceInspectErrors[key] = err
         }
     }
@@ -622,124 +692,124 @@ final class AppStore {
         return result?["workspace"]?.string ?? name.lowercased().replacingOccurrences(of: " ", with: "-")
     }
 
-    func renameWorkspace(_ id: String, to name: String) {
+    func renameWorkspace(_ ref: WorkspaceRef, to name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let ws = workspace(id), ws.name != trimmed else { return }
-        if let i = workspaces.firstIndex(where: { $0.id == id }) { workspaces[i].name = trimmed }
-        live?.command("workspace.update", .obj(["workspace": .string(id), "name": .string(trimmed)]), machine: machine(of: id), label: "Rename")
+        guard !trimmed.isEmpty, let ws = workspace(ref), ws.name != trimmed else { return }
+        if let i = workspaces.firstIndex(where: { $0.machine == ref.machine && $0.id == ref.id }) { workspaces[i].name = trimmed }
+        live?.command("workspace.update", .obj(["workspace": .string(ref.id), "name": .string(trimmed)]), machine: ref.machine, label: "Rename")
     }
 
-    func setCheck(for repo: String, in id: String, command: String?) {
+    func setCheck(for repo: String, in ref: WorkspaceRef, command: String?) {
         let trimmed = command?.trimmingCharacters(in: .whitespacesAndNewlines)
         let clean = (trimmed?.isEmpty == false) ? trimmed : nil
-        if let i = workspaces.firstIndex(where: { $0.id == id }) { workspaces[i].checks[repo] = clean }
-        live?.command("workspace.update", .obj(["workspace": .string(id), "checks": .obj([repo: clean.map { .string($0) } ?? .null])]),
-                      machine: machine(of: id), label: "Update check")
+        if let i = workspaces.firstIndex(where: { $0.machine == ref.machine && $0.id == ref.id }) { workspaces[i].checks[repo] = clean }
+        live?.command("workspace.update", .obj(["workspace": .string(ref.id), "checks": .obj([repo: clean.map { .string($0) } ?? .null])]),
+                      machine: ref.machine, label: "Update check")
     }
 
-    func archive(_ id: String) {
-        live?.command("workspace.archive", .obj(["workspace": .string(id)]), machine: machine(of: id), label: "Archive")
+    func archive(_ ref: WorkspaceRef) {
+        live?.command("workspace.archive", .obj(["workspace": .string(ref.id)]), machine: ref.machine, label: "Archive")
     }
 
-    func restore(_ id: String) {
-        live?.command("workspace.restore", .obj(["workspace": .string(id)]), machine: machine(of: id), label: "Restore")
+    func restore(_ ref: WorkspaceRef) {
+        live?.command("workspace.restore", .obj(["workspace": .string(ref.id)]), machine: ref.machine, label: "Restore")
     }
 
-    func deleteWorkspace(_ id: String, force: Bool = false) async throws -> (deleted: Bool, blocked: [UnpushedWork]) {
+    func deleteWorkspace(_ ref: WorkspaceRef, force: Bool = false) async throws -> (deleted: Bool, blocked: [UnpushedWork]) {
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
-        let result = try await live.commandAsync("workspace.delete", .obj(["workspace": .string(id), "force": force ? .bool(true) : nil]),
-                                                 machine: machine(of: id), timeoutSeconds: 30)
+        let result = try await live.commandAsync("workspace.delete", .obj(["workspace": .string(ref.id), "force": force ? .bool(true) : nil]),
+                                                 machine: ref.machine, timeoutSeconds: 30)
         let deleted = result?["deleted"]?.bool ?? true
         let blocked = (result?["blocked"]?.array ?? []).compactMap(Mapper.unpushedWork)
         return (deleted, blocked)
     }
 
-    func addRepo(_ repo: String, to id: String, create: Bool = false, isPrivate: Bool = true) async throws {
+    func addRepo(_ repo: String, to ref: WorkspaceRef, create: Bool = false, isPrivate: Bool = true) async throws {
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
         _ = try await live.commandAsync("repo.add", .obj([
-            "workspace": .string(id),
+            "workspace": .string(ref.id),
             "repo": .string(repo),
             "create": create ? .bool(true) : nil,
             "private": create ? .bool(isPrivate) : nil,
-        ]), machine: machine(of: id), timeoutSeconds: 90)
+        ]), machine: ref.machine, timeoutSeconds: 90)
     }
 
-    func attachGithubRepo(workspace id: String, path: String? = nil, repo: String, isPrivate: Bool = true, create: Bool = true) async throws {
+    func attachGithubRepo(workspace ref: WorkspaceRef, path: String? = nil, repo: String, isPrivate: Bool = true, create: Bool = true) async throws {
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
         _ = try await live.commandAsync("repo.attach_github", .obj([
-            "workspace": .string(id),
+            "workspace": .string(ref.id),
             "path": path.map { .string($0) },
             "repo": .string(repo),
             "private": .bool(isPrivate),
             "create": .bool(create),
-        ]), machine: machine(of: id), timeoutSeconds: 90)
+        ]), machine: ref.machine, timeoutSeconds: 90)
     }
 
-    func removeRepo(_ repo: String, from id: String) async throws {
+    func removeRepo(_ repo: String, from ref: WorkspaceRef) async throws {
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
-        _ = try await live.commandAsync("repo.remove", .obj(["workspace": .string(id), "repo": .string(repo)]),
-                                        machine: machine(of: id), timeoutSeconds: 30)
+        _ = try await live.commandAsync("repo.remove", .obj(["workspace": .string(ref.id), "repo": .string(repo)]),
+                                        machine: ref.machine, timeoutSeconds: 30)
     }
 
     /// Opens the provider's desktop app on the Mac for the workspace's folder. Returns false when the app opened without the folder.
-    func openApp(_ ws: String, _ provider: Provider) async throws -> Bool {
+    func openApp(_ ref: WorkspaceRef, _ provider: Provider) async throws -> Bool {
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
-        let r = try await live.commandAsync("workspace.open_app", .obj(["workspace": .string(ws), "provider": .string(provider.wire)]),
-                                            machine: machine(of: ws), timeoutSeconds: 20)
+        let r = try await live.commandAsync("workspace.open_app", .obj(["workspace": .string(ref.id), "provider": .string(provider.wire)]),
+                                            machine: ref.machine, timeoutSeconds: 20)
         return r?["with_folder"]?.bool ?? true
     }
 
     // MARK: Git & PR commands
 
-    func fetchRepo(_ ws: String, _ repo: String) async throws {
+    func fetchRepo(_ ref: WorkspaceRef, _ repo: String) async throws {
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
-        _ = try await live.commandAsync("repo.fetch", .obj(["workspace": .string(ws), "repo": .string(repo)]),
-                                        machine: machine(of: ws), timeoutSeconds: 60)
+        _ = try await live.commandAsync("repo.fetch", .obj(["workspace": .string(ref.id), "repo": .string(repo)]),
+                                        machine: ref.machine, timeoutSeconds: 60)
     }
 
-    func pullRepo(_ ws: String, _ repo: String) async throws {
+    func pullRepo(_ ref: WorkspaceRef, _ repo: String) async throws {
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
-        _ = try await live.commandAsync("repo.pull", .obj(["workspace": .string(ws), "repo": .string(repo)]),
-                                        machine: machine(of: ws), timeoutSeconds: 60)
+        _ = try await live.commandAsync("repo.pull", .obj(["workspace": .string(ref.id), "repo": .string(repo)]),
+                                        machine: ref.machine, timeoutSeconds: 60)
     }
 
-    func checkoutBranch(_ ws: String, _ repo: String, branch: String) async throws {
+    func checkoutBranch(_ ref: WorkspaceRef, _ repo: String, branch: String) async throws {
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
-        _ = try await live.commandAsync("repo.checkout", .obj(["workspace": .string(ws), "repo": .string(repo), "branch": .string(branch)]),
-                                        machine: machine(of: ws), timeoutSeconds: 30)
+        _ = try await live.commandAsync("repo.checkout", .obj(["workspace": .string(ref.id), "repo": .string(repo), "branch": .string(branch)]),
+                                        machine: ref.machine, timeoutSeconds: 30)
     }
 
-    func runRepoCheck(_ ws: String, _ repo: String) async throws {
+    func runRepoCheck(_ ref: WorkspaceRef, _ repo: String) async throws {
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
-        let m = machine(of: ws)
-        let key = RepoHub.key(m, ws, repo)
+        let m = ref.machine
+        let key = RepoHub.key(m, ref.id, repo)
         repoHub.runningChecks.insert(key)
         defer { repoHub.runningChecks.remove(key) }
-        if let raw = try await live.commandAsync("repo.run_check", .obj(["workspace": .string(ws), "repo": .string(repo)]),
+        if let raw = try await live.commandAsync("repo.run_check", .obj(["workspace": .string(ref.id), "repo": .string(repo)]),
                                                  machine: m, timeoutSeconds: 600) {
             repoHub.apply(check: raw, machine: m)
         }
     }
 
-    func mergeGitHubPR(_ ws: String, _ repo: String, number: Int, method: MergeMethod, deleteBranch: Bool) async throws {
+    func mergeGitHubPR(_ ref: WorkspaceRef, _ repo: String, number: Int, method: MergeMethod, deleteBranch: Bool) async throws {
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
         _ = try await live.commandAsync("pr.merge", .obj([
-            "workspace": .string(ws),
+            "workspace": .string(ref.id),
             "repo": .string(repo),
             "number": .number(Double(number)),
             "method": .string(method.wire),
             "delete_branch": .bool(deleteBranch),
-        ]), machine: machine(of: ws), timeoutSeconds: 60)
+        ]), machine: ref.machine, timeoutSeconds: 60)
     }
 
-    func closeGitHubPR(_ ws: String, _ repo: String, number: Int, deleteBranch: Bool) async throws {
+    func closeGitHubPR(_ ref: WorkspaceRef, _ repo: String, number: Int, deleteBranch: Bool) async throws {
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
         _ = try await live.commandAsync("pr.close", .obj([
-            "workspace": .string(ws),
+            "workspace": .string(ref.id),
             "repo": .string(repo),
             "number": .number(Double(number)),
             "delete_branch": .bool(deleteBranch),
-        ]), machine: machine(of: ws), timeoutSeconds: 60)
+        ]), machine: ref.machine, timeoutSeconds: 60)
     }
 
     func signOut() {

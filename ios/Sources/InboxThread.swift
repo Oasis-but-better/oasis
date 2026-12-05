@@ -4,7 +4,7 @@ import SwiftUI
 struct InboxThreadView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.push) private var push
-    let id: String
+    let id: ThreadRef
     @State private var viewer: ViewerItem?
     @State private var fresh = false
     @State private var forwarding = false
@@ -14,7 +14,7 @@ struct InboxThreadView: View {
     var body: some View {
         if let t = store.inbox.threads[id] {
             content(t)
-        } else if store.inbox.errors[id] == nil && !gaveUp {
+        } else if store.inbox.errors[id.key] == nil && !gaveUp {
             // A thread opened from search may still be on its way from the Mac.
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(T.canvas)
                 .floatingHeader { BackButton() } center: { EmptyView() } trailing: { HeaderSpacer() }
@@ -27,8 +27,9 @@ struct InboxThreadView: View {
 
     private func content(_ t: InboxThread) -> some View {
         let messages = store.inbox.messages[id] ?? []
-        let machine = store.machine(of: t.workspace)
-        let wsName = store.workspace(t.workspace)?.name ?? t.workspace
+        let machine = t.machine
+        let wsName = store.workspace(t.workspaceRef)?.name ?? t.workspace
+        let place = InboxMath.place(workspace: wsName, mac: store.machineLabel(machine), multiMac: store.multiMac)
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
@@ -43,10 +44,10 @@ struct InboxThreadView: View {
                         WorkingLine(text: "\(t.agent.shortName) is on it. You get one reply when it is done.")
                             .padding(.top, 4).id("working")
                     }
-                    if messages.isEmpty && store.inbox.errors[id] == nil && !t.isWorking {
+                    if messages.isEmpty && store.inbox.errors[id.key] == nil && !t.isWorking {
                         ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
                     }
-                    if let err = store.inbox.errors[id], messages.isEmpty {
+                    if let err = store.inbox.errors[id.key], messages.isEmpty {
                         Text(err).font(.sans(14)).foregroundStyle(T.ink2)
                     }
                     Color.clear.frame(height: 1).id("end")
@@ -85,7 +86,7 @@ struct InboxThreadView: View {
         .floatingHeader {
             BackButton()
         } center: {
-            HeaderTitle(title: t.agent.shortName, subtitle: wsName)
+            HeaderTitle(title: t.agent.shortName, subtitle: place)
         } trailing: {
             CircleMenu(icon: "more-horiz", label: "Thread actions", items: menu(t))
         }
@@ -114,7 +115,7 @@ struct InboxThreadView: View {
     }
 
     private func others(_ t: InboxThread) -> [Provider] {
-        guard let ws = store.workspace(t.workspace) else { return [] }
+        guard let ws = store.workspace(t.workspaceRef) else { return [] }
         return store.enabledAgents(in: ws).filter { $0 != t.agent }
     }
 
@@ -246,7 +247,7 @@ private struct SessionSheet: View {
     let thread: InboxThread
 
     var body: some View {
-        let s = store.inbox.sessions[thread.id]
+        let s = store.inbox.sessions[thread.ref]
         NavigationStack {
             Page(spacing: 18) {
                 Card {
@@ -291,7 +292,7 @@ private struct SessionSheet: View {
                 HeaderSpacer()
             }
         }
-        .task { store.loadInboxSession(thread.id) }
+        .task { store.loadInboxSession(thread.ref) }
         .presentationDetents([.medium, .large])
         .presentationBackground(T.canvas)
     }

@@ -76,17 +76,17 @@ struct FileError: LocalizedError {
 // MARK: - Reads
 
 extension AppStore {
-    func loadFolder(_ ws: String, _ path: String, hidden: Bool) {
+    func loadFolder(_ ws: WorkspaceRef, _ path: String, hidden: Bool) {
         guard let live else { return }
-        let m = machine(of: ws)
-        let key = FileHub.key(m, ws, path)
-        live.read("fs.list", .obj(["workspace": .string(ws), "path": .string(path), "hidden": hidden ? .bool(true) : nil]), machine: m) { [weak self] err in
+        let m = ws.machine
+        let key = FileHub.key(m, ws.id, path)
+        live.read("fs.list", .obj(["workspace": .string(ws.id), "path": .string(path), "hidden": hidden ? .bool(true) : nil]), machine: m) { [weak self] err in
             self?.fileHub.errors[key] = err
         }
     }
 
-    func folder(_ ws: String, _ path: String, hidden: Bool) -> FsFolder? {
-        fileHub.dirs[FileHub.key(machine(of: ws), ws, path)]
+    func folder(_ ws: WorkspaceRef, _ path: String, hidden: Bool) -> FsFolder? {
+        fileHub.dirs[FileHub.key(ws.machine, ws.id, path)]
     }
 
     /// Where a file from the Mac is kept on the phone: Caches/OasisFiles/<machine>/<workspace>/<path>.
@@ -96,10 +96,10 @@ extension AppStore {
     }
 
     /// The file on the phone, downloaded from the Mac when the copy here is missing or older (same size and date = current).
-    func fetchFile(_ ws: String, _ path: String, size: Int?, modified: Date?) async throws -> URL {
-        let m = machine(of: ws)
-        let key = FileHub.key(m, ws, path)
-        let url = localURL(m, ws, path)
+    func fetchFile(_ ws: WorkspaceRef, _ path: String, size: Int?, modified: Date?) async throws -> URL {
+        let m = ws.machine
+        let key = FileHub.key(m, ws.id, path)
+        let url = localURL(m, ws.id, path)
         if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
            let s = size, (attrs[.size] as? Int) == s,
            let mod = modified, let have = attrs[.modificationDate] as? Date, abs(have.timeIntervalSince(mod)) < 1 {
@@ -118,7 +118,7 @@ extension AppStore {
                 fileHub.handles[key] = try FileHandle(forWritingTo: part)
                 fileHub.targets[key] = (url, modified)
                 fileHub.downloads[key] = FileDownload(received: 0, size: size ?? 0)
-                live.read("fs.read", .obj(["workspace": .string(ws), "path": .string(path)]), machine: m) { [weak self] err in
+                live.read("fs.read", .obj(["workspace": .string(ws.id), "path": .string(path)]), machine: m) { [weak self] err in
                     self?.fileHub.finish(key, .failure(FileError(message: err)))
                 }
             } catch {
@@ -219,7 +219,7 @@ enum FileSort: String, CaseIterable { case name = "Name", date = "Date", size = 
 struct FileBrowserView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.push) private var push
-    let workspace: String
+    let workspace: WorkspaceRef
     let path: String
     @AppStorage("files.hidden") private var hidden = false
     @AppStorage("files.sort") private var sort: FileSort = .name
@@ -227,8 +227,8 @@ struct FileBrowserView: View {
     @State private var shareURL: URL?
     @State private var shareError: String?
 
-    private var key: String { FileHub.key(store.machine(of: workspace), workspace, path) }
-    private var title: String { path.isEmpty ? (store.workspace(workspace)?.name ?? workspace) : (path as NSString).lastPathComponent }
+    private var key: String { FileHub.key(workspace.machine, workspace.id, path) }
+    private var title: String { path.isEmpty ? (store.workspace(workspace)?.name ?? workspace.id) : (path as NSString).lastPathComponent }
 
     var body: some View {
         let f = store.folder(workspace, path, hidden: hidden)
@@ -243,7 +243,7 @@ struct FileBrowserView: View {
                         Card {
                             ForEach(Array(rows.enumerated()), id: \.element.id) { i, e in
                                 if i > 0 { Hairline() }
-                                Button { open(e) } label: { FileRow(entry: e, download: store.fileHub.downloads[FileHub.key(store.machine(of: workspace), workspace, child(e))]) }
+                                Button { open(e) } label: { FileRow(entry: e, download: store.fileHub.downloads[FileHub.key(workspace.machine, workspace.id, child(e))]) }
                                     .buttonStyle(.plain)
                                     .contextMenu { menu(e) }
                             }
@@ -253,7 +253,7 @@ struct FileBrowserView: View {
                 } else {
                     Card(padding: 16) {
                         if let err = store.fileHub.errors[key] { Text(err).font(.sans(15)).foregroundStyle(T.ink2) }
-                        else if store.link(of: store.machine(of: workspace)) != .live { Text("Waiting for your Mac").font(.sans(15)).foregroundStyle(T.ink2) }
+                        else if store.link(of: workspace.machine) != .live { Text("Waiting for your Mac").font(.sans(15)).foregroundStyle(T.ink2) }
                         else { HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Reading the folder on your Mac").font(.sans(15)).foregroundStyle(T.ink2) } }
                     }
                 }
@@ -367,7 +367,7 @@ extension URL: @retroactive Identifiable { public var id: String { absoluteStrin
 
 struct FilePreviewView: View {
     @Environment(AppStore.self) private var store
-    let workspace: String
+    let workspace: WorkspaceRef
     let path: String
     @State private var url: URL?
     @State private var text: String?
@@ -379,7 +379,7 @@ struct FilePreviewView: View {
     private var name: String { (path as NSString).lastPathComponent }
     private var parent: String { (path as NSString).deletingLastPathComponent }
     private var entry: FsItem? { store.folder(workspace, parent, hidden: true)?.entries.first { $0.name == name } ?? store.folder(workspace, parent, hidden: false)?.entries.first { $0.name == name } }
-    private var key: String { FileHub.key(store.machine(of: workspace), workspace, path) }
+    private var key: String { FileHub.key(workspace.machine, workspace.id, path) }
 
     var body: some View {
         Group {

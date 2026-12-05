@@ -106,7 +106,7 @@ const commandArgs: Record<Command["cmd"], V> = {
   "inbox.reopen": shape({ thread: idText }),
   "inbox.forward": shape({ thread: idText, agent: agentName, note: opt(str) }),
   "inbox.read": shape({ thread: idText }),
-  "inbox.threads": shape({ workspace: idText, filter: oneOf(...INBOX_FILTERS), cursor: opt(str) }),
+  "inbox.threads": shape({ workspace: opt(idText), filter: oneOf(...INBOX_FILTERS), cursor: opt(str) }),
   "inbox.thread": shape({ thread: idText }),
   "inbox.session": shape({ thread: idText }),
   "inbox.search": shape({ workspace: opt(idText), query: (x) => str(x) && x.trim().length > 0 && x.length <= 500, limit: opt(int(1, 50)) }),

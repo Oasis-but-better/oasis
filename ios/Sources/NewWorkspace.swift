@@ -15,8 +15,9 @@ struct NewWorkspaceSheet: View {
     }
 
     @Environment(AppStore.self) private var store
+    @Environment(Nav.self) private var nav
     @Environment(\.dismiss) private var dismiss
-    var onCreated: (String) -> Void
+    var onCreated: (WorkspaceRef) -> Void
 
     @State private var machine = ""
     @State private var name = ""
@@ -31,7 +32,12 @@ struct NewWorkspaceSheet: View {
     @State private var failed: String?
 
     private var activeMachine: String {
-        store.machines.contains { $0.id == machine } ? machine : store.selectedMachineID
+        store.machines.contains { $0.id == machine } ? machine : defaultMachine
+    }
+    /// The Mac of the Workspace tab's current workspace, else the first live Mac, else the first paired one.
+    private var defaultMachine: String {
+        if let m = nav.currentWorkspace?.machine, store.machine(for: m) != nil { return m }
+        return store.machines.first { store.link(of: $0.id) == .live }?.id ?? store.machines.first?.id ?? ""
     }
     private var activeMachineLabel: String {
         store.machine(for: activeMachine)?.label ?? activeMachine
@@ -91,7 +97,7 @@ struct NewWorkspaceSheet: View {
             }
         }
         .task(id: activeMachine) {
-            if machine.isEmpty { machine = store.selectedMachineID }
+            if machine.isEmpty { machine = defaultMachine }
             if store.githubReposByMachine[activeMachine] == nil {
                 store.loadGithubRepos(machine: activeMachine)
             }
@@ -399,7 +405,7 @@ struct NewWorkspaceSheet: View {
                 busy = false
                 dismiss()
                 store.flash("\(cleanName) ready")
-                onCreated(id)
+                onCreated(WorkspaceRef(machine: activeMachine, id: id))
             } catch {
                 busy = false
                 failed = error.localizedDescription

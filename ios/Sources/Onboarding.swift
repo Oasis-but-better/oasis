@@ -161,20 +161,22 @@ struct OnboardingView: View {
         }
     }
 
-    private var synced: Bool { !store.liveSynced.isEmpty }
+    /// The Mac just connected. Onboarding is the one place that is about a single Mac before any workspace exists.
+    private var mid: String { store.onboardingMachine?.id ?? "" }
+    private var synced: Bool { store.liveSynced[mid] != nil }
 
     private var checksView: some View {
-        let name = store.selectedMachine?.label ?? connectModel.host
+        let name = store.onboardingMachine?.label ?? connectModel.host
         return VStack(alignment: .leading, spacing: 20) {
             title("Checking \(name)", "Tools, workspace home, and agent CLIs reported by your Mac.")
             Card {
-                Row(icon: store.selectedMachine?.icon ?? "sf.macmini", title: "Oasis daemon",
-                    detail: synced ? "Connected · \(store.macVersion ?? "")" : "Waiting for the Mac…") {
+                Row(icon: store.onboardingMachine?.icon ?? "sf.macmini", title: "Oasis daemon",
+                    detail: synced ? "Connected · \(store.macVersion(for: mid) ?? "")" : "Waiting for the Mac…") {
                     mark(synced ? true : nil)
                 }
                 Hairline()
-                Row(icon: "folder", title: "Workspace home", detail: store.workspaceRoot?.abbreviatingHome ?? "~/Workspaces") {
-                    mark(store.workspaceRoot != nil ? true : nil)
+                Row(icon: "folder", title: "Workspace home", detail: store.workspaceRoot(for: mid)?.abbreviatingHome ?? "~/Workspaces") {
+                    mark(store.workspaceRoot(for: mid) != nil ? true : nil)
                 }
                 ForEach(orderedTools) { t in
                     Hairline()
@@ -182,7 +184,7 @@ struct OnboardingView: View {
                         mark(t.installed, optional: t.name == "xcodebuild")
                     }
                 }
-                ForEach(store.listedProviders) { p in
+                ForEach(store.listedProviders(for: mid)) { p in
                     Hairline()
                     Row(icon: p.icon, title: p.title, detail: cliDetail(p)) {
                         mark(synced ? cliReady(p) : nil, optional: true)
@@ -197,7 +199,7 @@ struct OnboardingView: View {
     /// Required tools first; xcodebuild is optional and goes last.
     private var orderedTools: [MacTool] {
         let order = ["git", "gh", "tailscale"]
-        return store.macTools.sorted { (order.firstIndex(of: $0.name) ?? order.count) < (order.firstIndex(of: $1.name) ?? order.count) }
+        return store.macTools(for: mid).sorted { (order.firstIndex(of: $0.name) ?? order.count) < (order.firstIndex(of: $1.name) ?? order.count) }
     }
 
     private func toolDetail(_ t: MacTool) -> String {
@@ -215,14 +217,14 @@ struct OnboardingView: View {
     }
 
     private func cliReady(_ p: Provider) -> Bool? {
-        guard let w = store.workerClis[p] else { return false }
+        guard let w = store.workerClis(for: mid)[p] else { return false }
         return w.installed && w.signedIn
     }
 
     private func cliDetail(_ p: Provider) -> String {
         guard synced else { return "Waiting for the Mac…" }
-        guard let w = store.workerClis[p], w.installed else {
-            guard let w = store.workerClis[p], let app = w.appName else { return "Not installed" }
+        guard let w = store.workerClis(for: mid)[p], w.installed else {
+            guard let w = store.workerClis(for: mid)[p], let app = w.appName else { return "Not installed" }
             return w.hint ?? "\(app) app installed, no CLI"
         }
         if !w.signedIn { return w.hint ?? "Not signed in" }
@@ -243,7 +245,7 @@ struct OnboardingView: View {
             Icon("check-circle", size: 56, color: T.success)
                 .padding(.bottom, 4)
             Text("You’re set.").font(.serif(40)).foregroundStyle(T.ink)
-            Text("\(store.selectedMachine?.label ?? "Your Mac") is connected. Ask an agent from the Inbox, or create a workspace.")
+            Text("\(store.onboardingMachine?.label ?? "Your Mac") is connected. Ask an agent from the Inbox, or create a workspace.")
                 .font(.sans(16)).foregroundStyle(T.ink2).lineSpacing(3)
                 .multilineTextAlignment(.center)
         }

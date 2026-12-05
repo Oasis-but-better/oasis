@@ -11,7 +11,9 @@ final class InboxProjectionTests: XCTestCase {
     }
 
     func testThreadFromJSON() throws {
-        let t = try XCTUnwrap(Mapper.thread(thread("t1", unread: true)))
+        let t = try XCTUnwrap(Mapper.thread(thread("t1", unread: true), machine: "mini"))
+        XCTAssertEqual(t.machine, "mini")
+        XCTAssertEqual(t.ref, ThreadRef(machine: "mini", id: "t1"))
         XCTAssertEqual(t.agent, .claude)
         XCTAssertEqual(t.status, .replied)
         XCTAssertTrue(t.unread)
@@ -22,7 +24,7 @@ final class InboxProjectionTests: XCTestCase {
 
     func testThreadWithUnknownAgentIsSkipped() {
         let j = JSON.parse(#"{"id":"t","workspace":"w","agent":"codex-x","status":"replied"}"#)!
-        XCTAssertNil(Mapper.thread(j))
+        XCTAssertNil(Mapper.thread(j, machine: "m"))
     }
 
     func testMessageFromJSONWithAttachments() throws {
@@ -40,18 +42,51 @@ final class InboxProjectionTests: XCTestCase {
         XCTAssertTrue(m.attachments[0].isImage)
     }
 
-    func testUnreadCountsPerWorkspaceSkipDone() {
-        let all = [thread("a", ws: "pebble", unread: true), thread("b", ws: "pebble", unread: true), thread("c", ws: "pebble", done: true, unread: true),
-                   thread("d", ws: "oasis", unread: true), thread("e", ws: "oasis")].compactMap(Mapper.thread)
-        XCTAssertEqual(InboxMath.unreadCounts(all), ["pebble": 2, "oasis": 1])
+    private func threads(_ list: [JSON], machine: String = "mini") -> [InboxThread] {
+        list.compactMap { Mapper.thread($0, machine: machine) }
     }
 
-    func testFilters() {
-        let all = [thread("a", unread: true, updated: "2026-12-03T10:00:00Z"), thread("b", updated: "2026-12-03T11:00:00Z"),
-                   thread("c", done: true), thread("x", ws: "oasis")].compactMap(Mapper.thread)
-        XCTAssertEqual(InboxMath.list(all, workspace: "pebble", filter: .all).map(\.id), ["b", "a"])
-        XCTAssertEqual(InboxMath.list(all, workspace: "pebble", filter: .unread).map(\.id), ["a"])
-        XCTAssertEqual(InboxMath.list(all, workspace: "pebble", filter: .done).map(\.id), ["c"])
+    func testUnreadCountsPerWorkspaceSkipDone() {
+        let all = threads([thread("a", ws: "pebble", unread: true), thread("b", ws: "pebble", unread: true), thread("c", ws: "pebble", done: true, unread: true),
+                           thread("d", ws: "oasis", unread: true), thread("e", ws: "oasis")])
+        XCTAssertEqual(InboxMath.unreadCounts(all), [WorkspaceRef(machine: "mini", id: "pebble"): 2, WorkspaceRef(machine: "mini", id: "oasis"): 1])
+    }
+
+    func testFiltersSpanEveryWorkspace() {
+        let all = threads([thread("a", unread: true, updated: "2026-12-03T10:00:00Z"), thread("b", updated: "2026-12-03T11:00:00Z"),
+                           thread("c", done: true), thread("x", ws: "oasis", updated: "2026-12-03T12:00:00Z")])
+        XCTAssertEqual(InboxMath.list(all, filter: .all).map(\.id), ["x", "b", "a"])
+        XCTAssertEqual(InboxMath.list(all, filter: .unread).map(\.id), ["a"])
+        XCTAssertEqual(InboxMath.list(all, filter: .done).map(\.id), ["c"])
+    }
+
+    func testTheSameThreadJSONFromTwoMachinesGivesTwoRows() {
+        let j = thread("t1", unread: true)
+        let all = threads([j], machine: "mini") + threads([j], machine: "book")
+        XCTAssertEqual(all.map(\.ref).count, 2)
+        XCTAssertEqual(Set(all.map(\.ref)).count, 2)
+        XCTAssertEqual(InboxMath.list(all, filter: .all).count, 2)
+        let counts = InboxMath.unreadCounts(all)
+        XCTAssertEqual(counts[WorkspaceRef(machine: "mini", id: "pebble")], 1)
+        XCTAssertEqual(counts[WorkspaceRef(machine: "book", id: "pebble")], 1)
+    }
+
+    @MainActor func testHubKeepsTwoMachinesApart() throws {
+        let hub = InboxHub()
+        let all = threads([thread("t1", unread: true)], machine: "mini") + threads([thread("t1")], machine: "book")
+        hub.setThreads(all)
+        XCTAssertEqual(hub.threads.count, 2)
+        XCTAssertEqual(hub.totalUnread, 1)
+        hub.apply(message: JSON.parse(#"{"id":"m1","thread":"t1","seq":1,"sender":"agent","kind":"reply","body":"hi","created_at":"2026-12-03T10:00:00Z"}"#)!, machine: "book")
+        XCTAssertEqual(hub.messages[ThreadRef(machine: "book", id: "t1")]?.count, 1)
+        XCTAssertNil(hub.messages[ThreadRef(machine: "mini", id: "t1")])
+    }
+
+    func testMacLabelShowsOnlyWithTwoOrMoreMacs() {
+        XCTAssertEqual(InboxMath.rowLabel(agent: "Claude", workspace: "pebble", mac: "Mac mini", multiMac: false), "Claude · pebble")
+        XCTAssertEqual(InboxMath.rowLabel(agent: "Claude", workspace: "pebble", mac: "Mac mini", multiMac: true), "Claude · pebble · Mac mini")
+        XCTAssertEqual(InboxMath.place(workspace: "pebble", mac: "Mac mini", multiMac: false), "pebble")
+        XCTAssertEqual(InboxMath.place(workspace: "pebble", mac: "Mac mini", multiMac: true), "pebble · Mac mini")
     }
 
     func testWorkspaceAgentFlagsAndPreapproved() throws {
@@ -72,7 +107,8 @@ final class InboxProjectionTests: XCTestCase {
         {"thread":{"id":"t1"},"agent":"antigravity","vendor_session":"abc","folder":"/w","resume_command":"agy --resume abc",
          "runs":[{"id":"r1","state":"ended","outcome":"replied","exit_code":0,"denials":["Bash"],"started_at":"2026-12-03T10:00:00Z"}]}
         """)!
-        let s = try XCTUnwrap(Mapper.session(j))
+        let s = try XCTUnwrap(Mapper.session(j, machine: "mini"))
+        XCTAssertEqual(s.machine, "mini")
         XCTAssertEqual(s.agent, .antigravity)
         XCTAssertEqual(s.runs.first?.denials, ["Bash"])
         XCTAssertEqual(s.resumeCommand, "agy --resume abc")
