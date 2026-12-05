@@ -12,6 +12,8 @@ struct PendingAttachment: Identifiable, Equatable {
     let name: String
     let data: Data
     var thumbnail: UIImage?
+    /// The Photos asset it came from, so the "Add context" pane can show it as added.
+    var source: String? = nil
     var isImage: Bool { thumbnail != nil }
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 }
