@@ -10,8 +10,6 @@ struct InboxThreadView: View {
     @State private var forwarding = false
     @State private var showSession = false
     @State private var gaveUp = false
-    /// Off once the subject at the top scrolls away: the header then carries it.
-    @State private var subjectVisible = true
     /// Messages you opened or closed by hand; the rest follow Gmail: only the newest is open.
     @State private var opened: [String: Bool] = [:]
     @Environment(Nav.self) private var nav
@@ -35,14 +33,17 @@ struct InboxThreadView: View {
         let machine = t.machine
         let wsName = store.workspace(t.workspaceRef)?.name ?? t.workspace
         let place = InboxMath.place(workspace: wsName, mac: store.machineLabel(machine), multiMac: store.multiMac)
-        return ScrollViewReader { proxy in
+        return VStack(spacing: 0) {
+            // The subject stays put above the messages, like an email's subject line; the header keeps the place.
+            Text(t.title).font(.sans(19, .bold, relativeTo: .title3)).foregroundStyle(T.ink)
+                .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 12)
+            Hairline(inset: 0)
+            ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    Text(t.title).font(.sans(19, .bold, relativeTo: .title3)).foregroundStyle(T.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
-                        .padding(.bottom, 14)
-                    .onScrollVisibilityChange(threshold: 0.2) { subjectVisible = $0 }
                     if let from = t.handoffFrom {
                         handoffLine("Handed over from \(store.machineLabel(from.machine))", to: from).padding(.bottom, 10)
                     }
@@ -72,7 +73,7 @@ struct InboxThreadView: View {
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
-                .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 16)
+                .padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 16)
             }
             // Opens at the newest entry; a thread shorter than the screen still starts at the top.
             .defaultScrollAnchor(.top, for: .alignment)
@@ -87,7 +88,9 @@ struct InboxThreadView: View {
                 try? await Task.sleep(for: .milliseconds(120))
                 proxy.scrollTo(last, anchor: .top)
             }
+            }
         }
+        .background(T.canvas)
         .keyboardBar {
             if t.done {
                 HStack {
@@ -117,7 +120,7 @@ struct InboxThreadView: View {
         .floatingHeader {
             BackButton()
         } center: {
-            ThreadHeaderTitle(subject: t.title, place: place, showSubject: !subjectVisible)
+            Text(place).font(.mono(12)).foregroundStyle(T.ink2).lineLimit(1).minimumScaleFactor(0.8)
         } trailing: {
             CircleMenu(icon: "more-horiz", label: "Thread actions", items: menu(t))
         }
@@ -229,12 +232,19 @@ private struct MessageView: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityHint(collapsed ? "Shows the message" : "Hides the message")
             if collapsed {
-                Text(InboxMath.snippet(InboxMath.bodyUnderSubject(message.body, subject: subject)))
-                    .font(.sans(14)).foregroundStyle(T.ink2).lineLimit(1)
-                    // No ellipsis: the line runs on and fades out at the edge.
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(maxWidth: .infinity, alignment: .leading).clipped()
-                    .mask(LinearGradient(stops: [.init(color: .black, location: 0.8), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing))
+                // One line inside the margins; no ellipsis, it fades out at the right edge.
+                // The text sits in an overlay so its natural width never widens the entry.
+                Text("M").font(.sans(14)).hidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .leading) {
+                        Text(InboxMath.snippet(InboxMath.bodyUnderSubject(message.body, subject: subject)))
+                            .font(.sans(14)).foregroundStyle(T.ink2).lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .clipped()
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0.82), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(InboxMath.snippet(InboxMath.bodyUnderSubject(message.body, subject: subject)))
                     .padding(.top, -4)
                     .contentShape(Rectangle()).onTapGesture(perform: toggle)
             } else {
@@ -360,24 +370,6 @@ private struct SessionSheet: View {
 }
 
 // MARK: - Thread pieces
-
-/// The header centre: the place (workspace · Mac) always, sticky; the subject joins it once it scrolls away.
-private struct ThreadHeaderTitle: View {
-    let subject: String
-    let place: String
-    let showSubject: Bool
-    var body: some View {
-        VStack(spacing: 1) {
-            if showSubject {
-                Text(subject).font(.sans(15, .semibold, relativeTo: .headline)).foregroundStyle(T.ink)
-                    .lineLimit(2).minimumScaleFactor(0.85).multilineTextAlignment(.center)
-            }
-            Text(place).font(.mono(12)).foregroundStyle(T.ink2).lineLimit(1).minimumScaleFactor(0.8)
-        }
-        .transition(.opacity)
-        .animation(.snappy, value: showSubject)
-    }
-}
 
 /// The last entry while a run is active: the agent's mark, "<Agent> is working" and what it is doing now.
 private struct WorkingEntry: View {
