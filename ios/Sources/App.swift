@@ -7,6 +7,7 @@ struct OasisApp: App {
 
     init() {
         UIColor.useThemedSystemRed()
+        UIWindow.appearance().backgroundColor = UIColor(T.canvas)
         Fonts.register()
     }
 
@@ -320,9 +321,13 @@ struct ScreenStack: View {
             ForEach(Lane.allCases, id: \.self) { lane in
                 Tab(lane.title, image: lane.icon, value: lane) {
                     NavigationStack(path: nav.path(lane)) {
-                        LanesView(lane: lane)
-                            .tabFadeIn(active: nav.lane == lane)
-                            .navigationDestination(for: Route.self) { route in
+                        ZStack {
+                            T.canvas.ignoresSafeArea()
+                            LanesView(lane: lane)
+                                .tabFadeIn(active: nav.lane == lane)
+                        }
+                        .containerBackground(T.canvas, for: .navigation)
+                        .navigationDestination(for: Route.self) { route in
                                 switch route {
                                 case .workspaceSettings(let ref): WorkspaceSettingsView(ref: ref)
                                 case .repoPRs(let ws, let repo): RepoPRsView(workspace: ws, repo: repo, initialState: nav.initialPRState)

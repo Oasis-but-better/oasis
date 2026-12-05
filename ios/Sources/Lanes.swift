@@ -58,7 +58,7 @@ struct LanesView: View {
                 SettingsTab()
             }
         }
-        .background(T.canvas)
+        .background(T.canvas.ignoresSafeArea())
         .floatingHeader {
             HeaderSpacer()
         } center: {

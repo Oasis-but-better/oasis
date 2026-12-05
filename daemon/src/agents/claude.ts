@@ -27,6 +27,7 @@ export const claudeAdapter: Adapter = {
         "--mcp-config", t.mcpConfigPath,
         // The run's out folder is the one place outside the workspace it may write: pages and images to attach.
         "--add-dir", t.outDir,
+        ...(t.attachmentsDir ? ["--add-dir", t.attachmentsDir] : []),
         "--allowedTools", [...CLAUDE_ALLOWED_TOOLS, `Edit(/${t.outDir}/**)`].join(","),
         "--append-system-prompt", t.rules,
         ...(t.session ? ["--resume", t.session] : []),

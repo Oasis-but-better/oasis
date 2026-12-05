@@ -2,10 +2,10 @@
 // Lifecycle (spec section 6): token and config, spawn, stream, wait for reply or ask, synthesis, resume retry, notes.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, closeSync, mkdirSync, openSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import type { InboxAgent, Message, Workspace } from "../contract/index.ts";
+import { basename, join } from "node:path";
+import type { Attachment, InboxAgent, Message, Workspace } from "../contract/index.ts";
 import type { Bus, Clock } from "../core/interfaces.ts";
 import { InboxStore, type RunRow, type ThreadRow } from "../inbox/store.ts";
 import { hashToken, issueToken } from "../server/pairing.ts";
@@ -262,19 +262,43 @@ export class Runner {
   // ---- One run ----
 
   /** The owner messages not yet given to any run (after the last delivered one, else after the last agent message). */
-  private promptFor(t: ThreadRow, fresh: boolean, from?: number): { prompt: string; upTo: number; from: number } {
+  private promptFor(t: ThreadRow, fresh: boolean, from?: number): { prompt: string; upTo: number; from: number; attachments: Attachment[] } {
     const msgs = this.d.inbox.messages(t.id);
     const lastAgentSeq = msgs.reduce((n, m) => (m.sender === "agent" ? m.seq : n), 0);
     const start = from ?? this.delivered.get(t.id) ?? lastAgentSeq;
     const owner = msgs.filter((m) => m.sender === "owner" && m.seq > start);
     const upTo = owner.reduce((n, m) => Math.max(n, m.seq), start);
-    const text = owner.map((m) => m.body.trim()).join("\n\n");
-    if (!fresh) return { prompt: text, upTo, from: start };
+    const attachments = owner.flatMap((m) => m.attachments);
+    const text = owner.map((m) => m.body.trim()).filter(Boolean).join("\n\n");
+    if (!fresh) return { prompt: text, upTo, from: start, attachments };
     const label = this.d.adapters[t.agent].label;
     const before = owner[0] ? msgs.slice(0, msgs.indexOf(owner[0])) : msgs;
     const source = t.forwarded_from && before.every((m) => m.sender !== "agent") ? this.d.inbox.messages(t.forwarded_from) : [];
     const history = transcriptText([...source, ...before], label);
-    return { prompt: history ? `Earlier in this thread:\n\n${history}\n\n---\nNew message from the owner:\n\n${text}` : text, upTo, from: start };
+    return { prompt: history ? `Earlier in this thread:\n\n${history}\n\n---\nNew message from the owner:\n\n${text}` : text, upTo, from: start, attachments };
+  }
+
+  /** Copies owner attachments into `<runDir>/attachments` so the agent can read them. */
+  private materializeAttachments(runDir: string, list: Attachment[]): { dir?: string; note: string } {
+    if (list.length === 0) return { note: "" };
+    const dir = join(runDir, "attachments");
+    const used = new Set<string>();
+    const lines: string[] = [];
+    for (const a of list) {
+      const src = join(this.d.store.dataDir, "inbox-blobs", a.sha256.slice(0, 2), a.sha256);
+      if (!existsSync(src)) continue;
+      if (lines.length === 0) mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const raw = basename(a.name).replace(/[/\\]/g, "_") || "file";
+      let name = raw;
+      for (let i = 2; used.has(name); i++) name = `${i}-${raw}`;
+      used.add(name);
+      const dest = join(dir, name);
+      copyFileSync(src, dest);
+      chmodSync(dest, 0o400);
+      lines.push(`- ${dest} (${a.mime}, ${a.bytes} bytes)`);
+    }
+    if (lines.length === 0) return { note: "" };
+    return { dir, note: `\n\nAttached files:\n${lines.join("\n")}` };
   }
 
   private async execute(l: Live, kick: Kick): Promise<void> {
@@ -315,14 +339,17 @@ export class Runner {
 
     const built = this.promptFor(t, fresh, kick.from);
     this.delivered.set(t.id, built.upTo);
+    const mat = this.materializeAttachments(runDir, built.attachments);
+    const prompt = (built.prompt + mat.note).trim();
     const turn: Turn = {
       bin,
-      prompt: built.prompt,
+      prompt,
       rules: rulesText({ workspaceName: ws.name, folder: ws.folder, preapproved: ws.preapproved }),
       ...(fresh ? {} : { session: t.session! }),
       cwd: ws.folder,
       runId: run.id,
       outDir,
+      ...(mat.dir ? { attachmentsDir: mat.dir } : {}),
       mcpConfigPath,
       mcp,
     };

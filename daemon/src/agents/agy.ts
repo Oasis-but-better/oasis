@@ -38,7 +38,13 @@ export function agyAdapter(opts: { mcpName?: string; run?: Runner; model?: strin
       return {
         file: t.bin,
         // `--add-dir` lets the run write its attachments (pages, images) to its out folder, outside the workspace.
-        args: ["--output-format", "stream-json", "--model", model, "--settings", settings, "--add-dir", t.outDir, ...(t.session ? ["--conversation", t.session] : []), `-p=${prompt}`],
+        args: [
+          "--output-format", "stream-json", "--model", model, "--settings", settings,
+          "--add-dir", t.outDir,
+          ...(t.attachmentsDir ? ["--add-dir", t.attachmentsDir] : []),
+          ...(t.session ? ["--conversation", t.session] : []),
+          `-p=${prompt}`,
+        ],
         env: { OASIS_RUN_CONFIG: t.mcpConfigPath },
         stdin: "ignore",
       };

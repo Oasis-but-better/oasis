@@ -1,5 +1,7 @@
+import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Lifts a bottom bar above the keyboard from the keyboard's own frame. The system's keyboard avoidance
 /// is not reliable for a bar in a pushed view that was revealed again (the bar stayed behind the keyboard),
@@ -17,7 +19,7 @@ final class KeyboardLift {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-                let screen = window?.bounds.height ?? UIScreen.main.bounds.height
+                let screen = window?.bounds.height ?? 0
                 let h = max(0, screen - end.minY - (window?.safeAreaInsets.bottom ?? 0))
                 withAnimation(.easeOut(duration: duration)) { self.height = h }
             }
@@ -55,7 +57,7 @@ struct Composer: View {
     @Environment(Nav.self) private var nav
     var sending = false
     /// Returns true when the job was sent, so the bar clears.
-    var onSend: (WorkspaceRef, Provider, String) async -> Bool
+    var onSend: (WorkspaceRef, Provider, String, [PendingAttachment]) async -> Bool
 
     @State private var text = ""
     @State private var agent: Provider?
@@ -63,6 +65,9 @@ struct Composer: View {
     @State private var picked: WorkspaceRef?
     /// Set when a workspace pick cleared the agent: "<Agent> is off in <workspace>".
     @State private var note: String?
+    @State private var attachments: [PendingAttachment] = []
+    @State private var pickingPhotos = false
+    @State private var pickingFiles = false
     @FocusState private var focused: Bool
 
     /// A pick in this bar wins until the next send or launch arg; only a send is remembered (`nav.composeWorkspace`).
@@ -84,9 +89,10 @@ struct Composer: View {
         guard let p = mentionPrefix else { return [] }
         return enabled.filter { p.isEmpty || $0.shortName.lowercased().hasPrefix(p) }
     }
-    /// The workspace chip shows while you write a job: focused, an agent picked, or text typed.
-    private var expanded: Bool { focused || agent != nil || !text.isEmpty || picking }
-    private var canSend: Bool { target != nil && live && agent != nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending }
+    /// The workspace chip shows while you write a job: focused, an agent picked, attachments added, or text typed.
+    private var expanded: Bool { focused || agent != nil || !text.isEmpty || !attachments.isEmpty || picking }
+    private var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty }
+    private var canSend: Bool { target != nil && live && agent != nil && hasContent && !sending }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -112,7 +118,13 @@ struct Composer: View {
                     Text(line).font(.sans(13)).foregroundStyle(offlineNote != nil ? T.danger : T.ink2).padding(.leading, 4)
                 }
                 }
+                if !attachments.isEmpty {
+                    AttachmentStrip(attachments: $attachments)
+                }
                 HStack(spacing: 10) {
+                    AttachButton(disabled: attachments.count >= AppStore.maxAttachments || sending,
+                                 onPhotos: { pickingPhotos = true },
+                                 onFiles: { pickingFiles = true })
                     TextField(agent.map { "What should \($0.shortName) do?" } ?? "Type @ to pick an agent", text: $text, axis: .vertical)
                         .font(.sans(16)).lineLimit(1...5).focused($focused)
                         .submitLabel(.send).onSubmit { send() }
@@ -124,7 +136,7 @@ struct Composer: View {
                     .buttonStyle(.plain).disabled(!canSend).accessibilityLabel("Send")
                 }
             }
-            .padding(.horizontal, 14).padding(.vertical, 10)
+            .padding(.horizontal, 10).padding(.vertical, 10)
             .contentShape(Rectangle())
             .onTapGesture { focused = true }
             .glass(26)
@@ -132,7 +144,9 @@ struct Composer: View {
         .padding(.horizontal, 12).padding(.bottom, 6).padding(.top, 4)
         .animation(.snappy(duration: 0.2), value: mentionPrefix != nil)
         .animation(.snappy(duration: 0.2), value: expanded)
+        .animation(.snappy(duration: 0.2), value: attachments.count)
         .sheet(isPresented: $picking) { workspacePicker }
+        .attachmentPickers(attachments: $attachments, pickingPhotos: $pickingPhotos, pickingFiles: $pickingFiles)
         .onChange(of: nav.composeWorkspace) { picked = nil }
     }
 
@@ -212,8 +226,13 @@ struct Composer: View {
         Haptics.play(.tap)
         guard canSend, let agent, let ws = target else { return }
         let ask = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let files = attachments
         Task {
-            if await onSend(ws.ref, agent, ask) { text = ""; self.agent = nil }
+            if await onSend(ws.ref, agent, ask, files) {
+                text = ""
+                self.agent = nil
+                attachments = []
+            }
         }
     }
 }
@@ -224,13 +243,18 @@ struct ReplyBar: View {
     /// The other agents on in this workspace: `@` hands the thread to one of them.
     var others: [Provider] = []
     var fresh = false
-    /// The text, and the agent to hand over to (nil: reply to the current one).
-    var onSend: (String, Provider?) -> Void
+    /// The text, the agent to hand over to (nil: reply to the current one), and any attached files. Returns true on send.
+    var onSend: (String, Provider?, [PendingAttachment]) async -> Bool
     @State private var text = ""
     @State private var handTo: Provider?
+    @State private var attachments: [PendingAttachment] = []
+    @State private var pickingPhotos = false
+    @State private var pickingFiles = false
+    @State private var sending = false
     @FocusState private var focused: Bool
 
-    private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty }
+    private var canSend: Bool { hasContent && !sending }
     private var placeholder: String {
         if let handTo { return "Brief \(handTo.shortName) on what to pick up" }
         return others.isEmpty ? "Reply to \(agent.shortName)" : "Reply to \(agent.shortName), or @ to hand over"
@@ -263,22 +287,32 @@ struct ReplyBar: View {
                 .background(T.well, in: Capsule())
                 .padding(.horizontal, 14)
             }
-            HStack(spacing: 10) {
-                TextField(placeholder, text: $text, axis: .vertical)
-                    .font(.sans(16)).lineLimit(1...5).focused($focused).submitLabel(.send).onSubmit(send)
-                Button(action: send) {
-                    Icon("arrow-up", size: 21, color: canSend ? T.onAccent : T.ink3)
-                        .frame(width: 36, height: 36)
-                        .background(canSend ? T.accent : T.well, in: Circle())
+            VStack(alignment: .leading, spacing: 8) {
+                if !attachments.isEmpty {
+                    AttachmentStrip(attachments: $attachments)
                 }
-                .buttonStyle(.plain).disabled(!canSend).accessibilityLabel("Send reply")
+                HStack(spacing: 10) {
+                    AttachButton(disabled: attachments.count >= AppStore.maxAttachments || sending,
+                                 onPhotos: { pickingPhotos = true },
+                                 onFiles: { pickingFiles = true })
+                    TextField(placeholder, text: $text, axis: .vertical)
+                        .font(.sans(16)).lineLimit(1...5).focused($focused).submitLabel(.send).onSubmit(send)
+                    Button(action: send) {
+                        Icon("arrow-up", size: 21, color: canSend ? T.onAccent : T.ink3)
+                            .frame(width: 36, height: 36)
+                            .background(canSend ? T.accent : T.well, in: Circle())
+                    }
+                    .buttonStyle(.plain).disabled(!canSend).accessibilityLabel("Send reply")
+                }
             }
-            .padding(.horizontal, 14).padding(.vertical, 10)
+            .padding(.horizontal, 10).padding(.vertical, 10)
             .contentShape(Rectangle())
             .onTapGesture { focused = true }
             .glass(26)
         }
         .padding(.horizontal, 12).padding(.bottom, 6).padding(.top, 4)
+        .animation(.snappy(duration: 0.2), value: attachments.count)
+        .attachmentPickers(attachments: $attachments, pickingPhotos: $pickingPhotos, pickingFiles: $pickingFiles)
     }
 
     private var handoverPicker: some View {
@@ -316,8 +350,181 @@ struct ReplyBar: View {
     private func send() {
         Haptics.play(.tap)
         guard canSend else { return }
-        onSend(text.trimmingCharacters(in: .whitespacesAndNewlines), handTo)
-        text = ""
-        handTo = nil
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let to = handTo
+        let files = attachments
+        sending = true
+        Task {
+            defer { sending = false }
+            if await onSend(body, to, files) {
+                text = ""
+                handTo = nil
+                attachments = []
+            }
+        }
+    }
+}
+
+// MARK: - Attachments
+
+/// `+` button on the left edge of a composer bar: opens Photo Library or Files.
+private struct AttachButton: View {
+    var disabled = false
+    var onPhotos: () -> Void
+    var onFiles: () -> Void
+
+    var body: some View {
+        Menu {
+            Button(action: onPhotos) { Label("Photo Library", systemImage: "photo.on.rectangle") }
+            Button(action: onFiles) { Label("Choose Files", systemImage: "folder") }
+        } label: {
+            Icon("plus", size: 20, color: disabled ? T.ink3 : T.ink2)
+                .frame(width: 36, height: 36)
+                .background(T.well, in: Circle())
+        }
+        .disabled(disabled)
+        .accessibilityLabel("Attach photos or files")
+    }
+}
+
+/// Horizontal strip of pending image thumbnails and file chips inside the composer pill.
+private struct AttachmentStrip: View {
+    @Binding var attachments: [PendingAttachment]
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(attachments) { item in
+                    if let thumb = item.thumbnail {
+                        ZStack(alignment: .topTrailing) {
+                            Image(uiImage: thumb).resizable().scaledToFill()
+                                .frame(width: 54, height: 54)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
+                            removeButton(for: item).offset(x: 4, y: -4)
+                        }
+                        .padding(.top, 4).padding(.trailing, 4)
+                    } else {
+                        HStack(spacing: 6) {
+                            Icon("page", size: 15, color: T.ink2)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(item.name).font(.sans(13, .medium)).foregroundStyle(T.ink).lineLimit(1)
+                                Text(ByteCountFormatter.string(fromByteCount: Int64(item.data.count), countStyle: .file))
+                                    .font(.sans(11)).foregroundStyle(T.ink3)
+                            }
+                            .frame(maxWidth: 130, alignment: .leading)
+                            removeButton(for: item)
+                        }
+                        .padding(.leading, 10).padding(.trailing, 6).frame(height: 44)
+                        .background(T.well, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+    }
+
+    private func removeButton(for item: PendingAttachment) -> some View {
+        Button {
+            Haptics.play(.tap)
+            attachments.removeAll { $0.id == item.id }
+        } label: {
+            Icon("xmark", size: 11, color: T.ink2)
+                .frame(width: 20, height: 20)
+                .background(T.card, in: Circle())
+                .overlay(Circle().strokeBorder(T.hairline, lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Remove \(item.name)")
+    }
+}
+
+private struct AttachmentPickersModifier: ViewModifier {
+    @Environment(AppStore.self) private var store
+    @Binding var attachments: [PendingAttachment]
+    @Binding var pickingPhotos: Bool
+    @Binding var pickingFiles: Bool
+    @State private var photoItems: [PhotosPickerItem] = []
+
+    private var remaining: Int { max(1, AppStore.maxAttachments - attachments.count) }
+
+    func body(content: Content) -> some View {
+        content
+            .photosPicker(isPresented: $pickingPhotos, selection: $photoItems, maxSelectionCount: remaining, matching: .images)
+            .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                handleFiles(result)
+            }
+            .onChange(of: photoItems) { _, items in
+                guard !items.isEmpty else { return }
+                photoItems = []
+                Task { await loadPhotos(items) }
+            }
+    }
+
+    @MainActor
+    private func loadPhotos(_ items: [PhotosPickerItem]) async {
+        var added = 0
+        for item in items {
+            guard attachments.count < AppStore.maxAttachments else {
+                store.flash("At most \(AppStore.maxAttachments) attachments per message", error: true)
+                break
+            }
+            do {
+                guard let raw = try await item.loadTransferable(type: Data.self) else { continue }
+                let (data, ext, thumb) = normalizeImage(raw)
+                guard data.count <= AppStore.maxAttachmentBytes else {
+                    store.flash("Image is over 10 MB", error: true)
+                    continue
+                }
+                added += 1
+                attachments.append(PendingAttachment(name: "photo-\(attachments.count + 1).\(ext)", data: data, thumbnail: thumb))
+            } catch {
+                store.flash("Could not load photo", error: true)
+            }
+        }
+        if added > 0 { Haptics.play(.tap) }
+    }
+
+    private func handleFiles(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let err):
+            store.flash(err.localizedDescription, error: true)
+        case .success(let urls):
+            for url in urls {
+                guard attachments.count < AppStore.maxAttachments else {
+                    store.flash("At most \(AppStore.maxAttachments) attachments per message", error: true)
+                    break
+                }
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let data = try Data(contentsOf: url)
+                    guard data.count <= AppStore.maxAttachmentBytes else {
+                        store.flash("\(url.lastPathComponent) is over 10 MB", error: true)
+                        continue
+                    }
+                    let thumb = UIImage(data: data)
+                    attachments.append(PendingAttachment(name: url.lastPathComponent, data: data, thumbnail: thumb))
+                } catch {
+                    store.flash("Could not read \(url.lastPathComponent)", error: true)
+                }
+            }
+        }
+    }
+
+    /// Keeps PNG/JPEG/GIF as-is; converts HEIC/other images to JPEG so the Mac and agent can always view them.
+    private func normalizeImage(_ raw: Data) -> (Data, String, UIImage?) {
+        let thumb = UIImage(data: raw)
+        if raw.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return (raw, "png", thumb) }
+        if raw.starts(with: [0xFF, 0xD8, 0xFF]) { return (raw, "jpg", thumb) }
+        if raw.starts(with: [0x47, 0x49, 0x46]) { return (raw, "gif", thumb) }
+        if let jpeg = thumb?.jpegData(compressionQuality: 0.9) { return (jpeg, "jpg", thumb) }
+        return (raw, "jpg", thumb)
+    }
+}
+
+extension View {
+    func attachmentPickers(attachments: Binding<[PendingAttachment]>, pickingPhotos: Binding<Bool>, pickingFiles: Binding<Bool>) -> some View {
+        modifier(AttachmentPickersModifier(attachments: attachments, pickingPhotos: pickingPhotos, pickingFiles: pickingFiles))
     }
 }

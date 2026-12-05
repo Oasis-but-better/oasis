@@ -89,6 +89,7 @@ export class BlobStore {
   }
 
   putBytes(data: Buffer, name: string): BlobInfo {
+    const clean = basename(name) || "file";
     const sha256 = createHash("sha256").update(data).digest("hex");
     const dest = this.pathOf(sha256);
     if (!existsSync(dest)) {
@@ -98,9 +99,30 @@ export class BlobStore {
       renameSync(tmp, dest);
       chmodSync(dest, 0o600);
     }
-    const mime = mimeOf(name);
+    const mime = mimeOf(clean);
     const size = mime.startsWith("image/") ? imageSize(data) : undefined;
-    return { sha256, name, mime, bytes: data.length, ...(size ?? {}) };
+    return { sha256, name: clean, mime, bytes: data.length, ...(size ?? {}) };
+  }
+
+  /** Metadata for a blob already in the store. Throws `unknown_blob` when missing. */
+  info(sha256: string, name = sha256.slice(0, 12)): BlobInfo {
+    const dest = this.pathOf(sha256);
+    if (!existsSync(dest)) throw new Error("unknown_blob");
+    const clean = basename(name) || sha256.slice(0, 12);
+    const bytes = statSync(dest).size;
+    const mime = mimeOf(clean);
+    let size: { width: number; height: number } | undefined;
+    if (mime.startsWith("image/") && bytes > 0) {
+      const head = Buffer.alloc(Math.min(bytes, 65_536));
+      const fd = openSync(dest, "r");
+      try {
+        const n = readSync(fd, head, 0, head.length, 0);
+        size = imageSize(head.subarray(0, n));
+      } finally {
+        closeSync(fd);
+      }
+    }
+    return { sha256, name: clean, mime, bytes, ...(size ?? {}) };
   }
 
   /** One chunk of at most 1 MiB. */
