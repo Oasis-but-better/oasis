@@ -236,4 +236,17 @@ describe("inbox end to end", () => {
     expect(lastRun.agent).toBe("antigravity");
     expect(lastRun.vendor_session).not.toBe(claudeSession);
   });
+
+  it("inbox.reply with the thread's own agent resumes, with no note", async () => {
+    const sent = await c.cmd("inbox.send", { workspace: "w1", agent: "claude-code", text: "first turn" });
+    const id = sent.result!.thread.id as string;
+    await waitStatus(id, "replied");
+    const session = k.daemon.inbox.thread(id)!.session;
+    expect((await c.cmd("inbox.reply", { thread: id, text: "again", agent: "claude-code" })).ok).toBe(true);
+    await waitStatus(id, "replied");
+    const v = await threadView(id);
+    expect(v.thread.agent).toBe("claude-code");
+    expect(v.messages.some((m) => m.sender === "system")).toBe(false);
+    expect(k.daemon.inbox.runsOf(id).at(-1)!.vendor_session).toBe(session);
+  });
 });
