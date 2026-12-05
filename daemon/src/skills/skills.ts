@@ -1,4 +1,4 @@
-// Agent skills and design tokens live in https://github.com/Oasis-but-better/agent-kit,
+// Agent skills and design tokens live in https://github.com/Oasis-but-better/skills,
 // linked into `~/.agents/skills/<name>/SKILL.md`.
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -8,7 +8,7 @@ import { parse } from "yaml";
 
 export const SKILLS_PATH = "~/.agents/skills";
 export const REQUIRED_SKILLS = ["design-system"] as const;
-export const SKILLS_SETUP_HINT = "Run: git clone https://github.com/Oasis-but-better/agent-kit.git ~/agent-kit && ~/agent-kit/install.sh";
+export const SKILLS_SETUP_HINT = "Run: git clone https://github.com/Oasis-but-better/skills.git ~/skills && ~/skills/install.sh";
 
 export const skillsHome = (): string =>
   process.env.OASIS_SKILLS_DIR || join(process.env.OASIS_USER_HOME ?? homedir(), ".agents", "skills");

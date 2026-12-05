@@ -17,11 +17,11 @@ Oasis: a daemon on each Mac manages local workspaces and git repositories; the i
 
 ## Skills
 
-Playbooks and skills come from agent-kit (`Oasis-but-better/agent-kit`, installed into `~/.agents/skills`). Use them by name: `feature`, `bugfix`, `hotfix`, `refactor`, `review`, `investigate`, `docs`, `chore` for the task; `xcode` for builds, simulators and devices; `design-system` for any UI. This file keeps only what is this project's own.
+Playbooks and skills come from `Oasis-but-better/skills` (`~/skills`, installed into `~/.agents/skills`). Use them by name: `feature`, `bugfix`, `hotfix`, `refactor`, `review`, `investigate`, `docs`, `chore` for the task; `xcode` for builds, simulators and devices; `design-system` for any UI. This file keeps only what is this project's own.
 
 ## App design rules
 
-- Fonts: Plus Jakarta Sans, DM Mono and Bitter; the Bitter serif only for greetings and empty states. Tokens follow the global design system (the `design-system` skill in `~/agent-kit`).
+- Fonts: Plus Jakarta Sans, DM Mono and Bitter; the Bitter serif only for greetings and empty states. Tokens follow the global design system (the `design-system` skill in `~/skills`).
 - Icons: grey Iconoir. Accent: marine in light mode, butter in dark mode. Pastel red for destructive actions.
 - Native Liquid Glass for header circles and menus. `ios/` puts Inbox, Workspace and Settings in a native bottom tab bar; Mac details live in Settings.
 - Main text 16 pt; every font scales with Dynamic Type, capped at xSmall to accessibility2.

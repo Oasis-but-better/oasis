@@ -32,10 +32,10 @@ describe("readiness", () => {
     expect(c.tailscale!.detail).toContain("mac-mini");
   });
 
-  it("skills: ok when ~/.agents/skills is ready, warn with agent-kit hint when not", async () => {
+  it("skills: ok when ~/.agents/skills is ready, warn with skills hint when not", async () => {
     const r = runnerFor(PMSET(0, 1), TS_UP);
     expect(byId(await runReadiness(deps({ runner: r, skillsReady: () => true }))).skills).toMatchObject({ status: "ok" });
-    expect(byId(await runReadiness(deps({ runner: r, skillsReady: () => false }))).skills).toMatchObject({ status: "warn", hint: expect.stringContaining("agent-kit") });
+    expect(byId(await runReadiness(deps({ runner: r, skillsReady: () => false }))).skills).toMatchObject({ status: "warn", hint: expect.stringContaining("Oasis-but-better/skills") });
   });
 
   it("sleep warns with the hint unless held; held makes it ok", async () => {

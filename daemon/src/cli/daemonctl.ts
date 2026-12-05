@@ -96,7 +96,7 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
   const model = await detectMacModel(realRunner);
   const machineId = host.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
   const missing = missingSkills();
-  ctx.io.say(`${ctx.clock.now().toISOString()} agent-kit: ${missing.length ? `missing ${missing.join(", ")}. ${SKILLS_SETUP_HINT}` : "ready"}`);
+  ctx.io.say(`${ctx.clock.now().toISOString()} skills: ${missing.length ? `missing ${missing.join(", ")}. ${SKILLS_SETUP_HINT}` : "ready"}`);
   const daemon = await startDaemonProcess({
     dataDir: ctx.paths.data,
     workspacesRoot: ctx.paths.workspaces,
