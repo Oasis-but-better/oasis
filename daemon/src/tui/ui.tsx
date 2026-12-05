@@ -31,9 +31,10 @@ export interface TextFieldProps {
   placeholder?: string;
   onSubmit: (value: string) => void;
   onCancel?: () => void;
+  onAt?: (value: string) => void;
 }
 
-export function TextField({ label, hidden, initial = "", placeholder, onSubmit, onCancel }: TextFieldProps) {
+export function TextField({ label, hidden, initial = "", placeholder, onSubmit, onCancel, onAt }: TextFieldProps) {
   const [value, setValue] = useState(initial);
   const typing = useContext(TypingContext);
   useEffect(() => {
@@ -46,6 +47,7 @@ export function TextField({ label, hidden, initial = "", placeholder, onSubmit, 
     if (key.backspace || key.delete) return setValue((v) => v.slice(0, -1));
     if (key.ctrl && input === "u") return setValue("");
     if (key.ctrl || key.meta || key.upArrow || key.downArrow || key.leftArrow || key.rightArrow || key.tab) return;
+    if (input === "@" && onAt) return onAt(value);
     if (input) setValue((v) => v + input.replace(/[\r\n]/g, ""));
   });
   const shown = hidden ? "•".repeat(value.length) : value;

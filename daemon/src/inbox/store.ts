@@ -56,6 +56,7 @@ interface MessageRow {
   thread: string;
   seq: number;
   sender: MessageSender;
+  agent: InboxAgent | null;
   kind: MessageKind;
   body: string;
   pr_url: string | null;
@@ -69,6 +70,7 @@ interface MessageRow {
 export interface NewMessage {
   thread: string;
   sender: MessageSender;
+  agent?: InboxAgent;
   kind: MessageKind;
   body: string;
   prUrl?: string;
@@ -130,6 +132,10 @@ export class InboxStore {
 
   setSession(thread: string, session: string | null): void {
     this.db.prepare("UPDATE threads SET session = ? WHERE id = ?").run(session, thread);
+  }
+
+  setAgent(thread: string, agent: InboxAgent): void {
+    this.db.prepare("UPDATE threads SET agent = ?, session = NULL, updated_at = ? WHERE id = ?").run(agent, this.now(), thread);
   }
 
   setDone(thread: string, done: boolean): void {
@@ -238,10 +244,10 @@ export class InboxStore {
     const seq = ((this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS s FROM messages WHERE thread = ?").get(m.thread) as { s: number }).s) + 1;
     this.db
       .prepare(
-        `INSERT INTO messages (id, thread, seq, sender, kind, body, pr_url, worked_ms, run, synthesized, created_at, read_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (id, thread, seq, sender, agent, kind, body, pr_url, worked_ms, run, synthesized, created_at, read_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, m.thread, seq, m.sender, m.kind, body, m.prUrl ? this.store.scrub(m.prUrl) : null, m.workedMs ?? null, m.run ?? null, m.synthesized ? 1 : 0, now, m.sender === "owner" ? now : null);
+      .run(id, m.thread, seq, m.sender, m.agent ?? null, m.kind, body, m.prUrl ? this.store.scrub(m.prUrl) : null, m.workedMs ?? null, m.run ?? null, m.synthesized ? 1 : 0, now, m.sender === "owner" ? now : null);
     for (const a of m.attachments ?? []) {
       this.db
         .prepare("INSERT INTO attachments (id, message, sha256, name, mime, bytes, width, height) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
@@ -270,6 +276,7 @@ export class InboxStore {
       thread: r.thread,
       seq: r.seq,
       sender: r.sender,
+      ...(r.agent ? { agent: r.agent } : {}),
       kind: r.kind,
       body: r.body,
       ...(r.pr_url ? { pr_url: r.pr_url } : {}),

@@ -71,7 +71,7 @@ The owner tags an agent in a workspace (`@Claude`, `@Antigravity`) and sends an 
 | Entity | Id | Value |
 |---|---|---|
 | `thread` | thread id | `{ id, workspace, agent, title, status, done, unread, last: { sender, kind, preview, at }, activity?: { text, at }, worked_ms?, pr_url?, forwarded_from?, handoff_from?: { machine, thread }, handoff_to?: { machine, thread }, created_at, updated_at }`. `handoff_from` and `handoff_to` are set by a [handover](#handover): the machine id and the thread id on the other Mac |
-| `message` | message id | `{ id, thread, seq, sender, kind, body, pr_url?, worked_ms?, synthesized, attachments: [{ id, sha256, name, mime, bytes, width?, height? }], created_at, read_at? }` |
+| `message` | message id | `{ id, thread, seq, sender, agent?, kind, body, pr_url?, worked_ms?, synthesized, attachments: [{ id, sha256, name, mime, bytes, width?, height? }], created_at, read_at? }` |
 | `inbox_threads` (read) | `<workspace or empty>\|<filter>\|<cursor or 0>` | `{ workspace?, filter, threads: Thread[], next_cursor? }`, 50 per page, newest first |
 | `inbox_thread` (read) | thread id | `{ thread: Thread, messages: Message[] }` |
 | `inbox_session` (read) | thread id | `{ thread, agent, vendor_session?, folder, resume_command?, runs: [{ id, state, outcome?, exit_code?, denials, started_at?, ended_at?, log_path }] }` |
@@ -91,7 +91,7 @@ The owner tags an agent in a workspace (`@Claude`, `@Antigravity`) and sends an 
 | Command | Queues while away | Args & Behavior |
 |---|---|---|
 | `inbox.send` | No | `{ workspace, agent, text, handoff_from?: { machine, thread } }` -> `{ thread }`. Fails with `agent_not_enabled` when the agent is off for the workspace. Starts a run. `handoff_from` is stored on the new thread |
-| `inbox.reply` | No | `{ thread, text, fresh? }` -> `{ thread }`. Adds an owner message and clears `done`. Resumes the thread's vendor session, or starts fresh with the thread as the brief when `fresh` is set or there is no session. While a run is active, the message waits and starts the next turn when the run ends |
+| `inbox.reply` | No | `{ thread, text, fresh?, agent? }` -> `{ thread }`. Adds an owner message and clears `done`. When `agent` differs from the thread's agent, hands the thread over: checks `agent_not_enabled`, refuses while `queued` or `working` with `thread_busy`, switches the thread's agent, adds a system note "Handed over to <Agent>", and starts the next run in a fresh session with the labelled transcript. Otherwise resumes the thread's vendor session, or starts fresh with the thread as the brief when `fresh` is set or there is no session. While a run is active, the message waits and starts the next turn when the run ends |
 | `inbox.done` | No | `{ thread }`. Sets `done` and stops an active run (SIGTERM, then SIGKILL) |
 | `inbox.reopen` | No | `{ thread }`. Clears `done`. Starts nothing |
 | `inbox.forward` | No | `{ thread, agent, note? }` -> `{ thread }`. A new thread in the same workspace for another enabled agent, `forwarded_from` set, a fresh session with the old thread as the brief |
@@ -112,7 +112,7 @@ The owner tags an agent in a workspace (`@Claude`, `@Antigravity`) and sends an 
 
 **Attachments.** Each path is resolved with `realpath` and must sit inside the workspace folder or the run's out dir (`OASIS_OUT_DIR`, `<data>/runs/<run>/out`). At most 10 files of 20 MB each. The daemon copies each file into a content-addressed store (`<data>/inbox-blobs/<ab>/<sha256>`) and records its mime type and, for PNG, JPEG and GIF, its size. `![alt](<attached path>)` in the body becomes `![alt](oasis-blob:<sha256>)`.
 
-**Errors** (the `error` of a failed `ack`): `agent_not_enabled`, `unknown_thread`, `unknown_blob`, `attachment_outside_workspace`, `attachment_too_large`, `already_replied`. A run-token connection that sends anything but `agent.*` gets the frame `{"type":"error","code":"forbidden"}` and is closed; so is a `pair` whose `device` starts with `agent:`. More than 4 runs at once on one Mac (`OASIS_MAX_RUNS`) queue as `queued`; that is not an error.
+**Errors** (the `error` of a failed `ack`): `agent_not_enabled`, `thread_busy`, `unknown_thread`, `unknown_blob`, `attachment_outside_workspace`, `attachment_too_large`, `already_replied`. A run-token connection that sends anything but `agent.*` gets the frame `{"type":"error","code":"forbidden"}` and is closed; so is a `pair` whose `device` starts with `agent:`. More than 4 runs at once on one Mac (`OASIS_MAX_RUNS`) queue as `queued`; that is not an error.
 
 **Run outcomes** (in `inbox_session`): `replied`, `asked`, `synthesized`, `failed`, `stopped`, `resume_failed`, `limit_hit`, `interrupted`. A run that ends without calling `reply` or `ask` becomes a synthesized reply from its final text (exit code 2 with text becomes a question); with no text it becomes a system note and status `failed`. No thread stays `working` after its process ends. A resume whose session is gone gets one fresh retry with a note. Runs left running by a dead daemon become `interrupted` at the next start; an agent process still alive from such a run is killed. At shutdown, running and queued runs become `interrupted` with a note, status `failed`.
 

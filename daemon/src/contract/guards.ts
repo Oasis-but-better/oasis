@@ -117,7 +117,7 @@ const commandArgs: Record<Command["cmd"], V> = {
   "inbox.send": shape({ workspace: idText, agent: agentName, text: bodyText, handoff_from: opt(handoffRef) }),
   "inbox.handoff_note": shape({ thread: idText, to: (x) => str(x) && x.trim().length > 0 && x.length <= 80 }),
   "inbox.handed_over": shape({ thread: idText, to: handoffRef }),
-  "inbox.reply": shape({ thread: idText, text: bodyText, fresh: opt(bool) }),
+  "inbox.reply": shape({ thread: idText, text: bodyText, fresh: opt(bool), agent: opt(agentName) }),
   "inbox.done": shape({ thread: idText }),
   "inbox.reopen": shape({ thread: idText }),
   "inbox.forward": shape({ thread: idText, agent: agentName, note: opt(str) }),

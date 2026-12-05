@@ -8,7 +8,7 @@ import type { Store, Tx } from "../store/index.ts";
 import type { BlobInfo } from "./blobs.ts";
 import { BlobStore, resolveAttachment, rewriteImages } from "./blobs.ts";
 import type { InboxStore } from "./store.ts";
-import { titleOf } from "./status.ts";
+import { AGENT_LABEL, titleOf } from "./status.ts";
 
 type Ctx = Omit<CommandContext, "tx">;
 type AnyHandler = CommandHandler<CommandName, never>;
@@ -79,10 +79,20 @@ export function createInboxHandlers(deps: InboxDeps): AnyHandler[] {
     apply(tx, args, _p, ctx) {
       notAgent(ctx);
       const t = threadOf(args.thread);
-      const msg = inbox.addMessage({ thread: t.id, sender: "owner", kind: "ask", body: args.text });
+      const handover = args.agent !== undefined && args.agent !== t.agent;
+      const added: Message[] = [];
+      if (handover) {
+        const ws = wsOf(tx, t.workspace);
+        if (!isInboxAgent(args.agent) || !agentEnabled(ws, args.agent, deps.installed)) throw new Error("agent_not_enabled");
+        if (t.status === "queued" || t.status === "working") throw new Error("thread_busy");
+        inbox.setAgent(t.id, args.agent);
+        added.push(inbox.addMessage({ thread: t.id, sender: "system", kind: "note", body: `Handed over to ${AGENT_LABEL[args.agent]}` }));
+      }
+      added.push(inbox.addMessage({ thread: t.id, sender: "owner", kind: "ask", body: args.text }));
       inbox.setDone(t.id, false);
-      inbox.publish(tx, t.id, [msg]);
-      tx.afterCommit(() => runner.kick(t.id, args.fresh ? { fresh: true } : {}));
+      inbox.publish(tx, t.id, added);
+      const fresh = handover || args.fresh;
+      tx.afterCommit(() => runner.kick(t.id, fresh ? { fresh: true } : {}));
       return { thread: inbox.view(t.id) };
     },
   };
@@ -195,7 +205,7 @@ export function createInboxHandlers(deps: InboxDeps): AnyHandler[] {
     const bySource = new Map<string, string>(p.infos.map((x) => [x.source, x.info.sha256]));
     const { body } = rewriteImages(markdown, bySource, ws?.folder);
     const msg = inbox.addMessage({
-      thread: t.id, sender: "agent", kind, body, run: run.id,
+      thread: t.id, sender: "agent", agent: run.agent, kind, body, run: run.id,
       ...(prUrl ? { prUrl } : {}),
       workedMs: inbox.workedSinceOwner(t.id),
       attachments: p.infos.map((x) => x.info),

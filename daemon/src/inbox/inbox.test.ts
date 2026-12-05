@@ -37,7 +37,7 @@ describe("migration 4", () => {
   it("creates the inbox tables and records itself", () => {
     const tables = (store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name);
     for (const t of ["threads", "messages", "attachments", "runs"]) expect(tables).toContain(t);
-    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(8);
+    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(9);
   });
 
   it("migration 8 strips backticks from titles starting with Handed over from ", () => {
