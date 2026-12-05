@@ -59,7 +59,7 @@ export function ThreadView({ client, workspace, threadId, onBack }: { client: Da
   if (!thread) return <Text dimColor>Opening the thread…</Text>;
   const name = agentName(thread.agent);
   const mac = client.state.machine?.name;
-  const meta = [workspace.name, mac, thread.done ? "done" : undefined, thread.forwarded_from ? "forwarded" : undefined].filter(Boolean).join(" · ");
+  const meta = [workspace.name, mac, thread.forwarded_from ? "forwarded" : undefined].filter(Boolean).join(" · ");
 
   if (mode.m === "session") return <Session client={client} threadId={threadId} />;
   if (mode.m === "forward") {
@@ -130,7 +130,7 @@ function MessageView({ m, agent }: { m: Message; agent: InboxAgent }) {
   return (
     <Box flexDirection="column" marginBottom={1}>
       <Text>
-        <Text bold color={own ? undefined : "cyan"}>{own ? "You" : agentName(agent)}</Text>
+        <Text bold color={own ? undefined : "cyan"}>{own ? `You to ${agentName(agent)}` : `${agentName(agent)} to you`}</Text>
         {!own && m.kind === "question" ? <Text color="yellow"> asks</Text> : null}
         <Text dimColor>  {relTime(m.created_at)}</Text>
       </Text>

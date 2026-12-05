@@ -221,7 +221,7 @@ describe("thread", () => {
   it("renders messages, Markdown for both senders, dim rules, Mac subline, working activity, and marks the thread read", async () => {
     const { client, calls } = fake(
       [th("a", { unread: 1, status: "working", activity: { text: "Editing src/github/handoff.ts", at: now } })],
-      { a: [msg("a", 1, { sender: "owner", kind: "ask", body: "**Please** add the widget" }), ...msgs.slice(1)] },
+      { a: [msg("a", 1, { sender: "owner", kind: "ask", body: "**Please** check a*b*c and __init__" }), ...msgs.slice(1)] },
     );
     client.state.machine = { id: "m1", name: "MacBook Pro" } as never;
     const app = mount(client);
@@ -232,7 +232,9 @@ describe("thread", () => {
     shot("inbox-thread.txt", f);
     expect(f).toContain("Ask a");
     expect(f).toContain("Pebble · MacBook Pro");
-    expect(f).toContain("Please add the widget");
+    expect(f).toContain("You to Claude");
+    expect(f).toContain("Claude to you");
+    expect(f).toContain("Please check a*b*c and __init__");
     expect(f).not.toContain("**Please**");
     expect(f).not.toContain("worked 14 min");
     expect(f).toContain("─".repeat(24));

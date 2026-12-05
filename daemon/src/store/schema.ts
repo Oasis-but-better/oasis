@@ -195,7 +195,7 @@ ALTER TABLE threads ADD COLUMN handoff_to TEXT;
     sql: `
 UPDATE threads
 SET title = replace(title, char(96), '')
-WHERE title LIKE 'Handed over from %' AND instr(title, char(96)) > 0;
+WHERE substr(title, 1, 17) = 'Handed over from ' AND instr(title, char(96)) > 0;
 `,
   },
 ];

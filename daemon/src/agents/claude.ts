@@ -37,7 +37,7 @@ export const claudeAdapter: Adapter = {
     };
   },
 
-  parse(line, cwd) {
+  parse(line, cwd, home) {
     const o = parseJson(line);
     if (!o) return [];
     const out: AgentEvent[] = [];
@@ -47,7 +47,7 @@ export const claudeAdapter: Adapter = {
       if (Array.isArray(content)) {
         for (const block of content as { type?: unknown; name?: unknown; input?: Record<string, unknown> }[]) {
           if (block?.type === "tool_use" && typeof block.name === "string") {
-            const text = claudeToolActivity(block.name, block.input, cwd);
+            const text = claudeToolActivity(block.name, block.input, cwd, home);
             if (text) out.push({ kind: "activity", text });
           }
         }

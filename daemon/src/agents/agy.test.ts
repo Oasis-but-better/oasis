@@ -57,23 +57,26 @@ describe("agy parser on recorded fixtures", () => {
     expect(agy.parse("jetski: warning")).toEqual([]);
   });
 
-  it("maps tool steps to activity, relativizes paths, and ignores Oasis MCP tools", () => {
+  it("maps tool steps to activity, relativizes paths, and ignores Oasis MCP and bookkeeping tools", () => {
     const acts = readFileSync(new URL("./fixtures/agy-mcp-reply.ndjson", import.meta.url), "utf8")
       .split("\n")
-      .flatMap((l) => agy.parse(l, "/home/user/Scratch/oasis-e2e"))
+      .flatMap((l) => agy.parse(l, "/home/user/Scratch/oasis-e2e", "/home/user"))
       .filter((e) => e.kind === "activity")
       .map((e) => (e as { text: string }).text);
     expect(acts).toEqual([
       "Reading README.md",
-      "Reading /home/user/.gemini/antigravity-cli/mcp/oasis-dev/reply.json",
+      "Reading ~/.gemini/antigravity-cli/mcp/oasis-dev/reply.json",
     ]);
     const tool = (tool_name: string, parameters: Record<string, unknown>, state = "ACTIVE") =>
-      agy.parse(JSON.stringify({ event: "step_update", step_update: { step_type: "tool", state, tool_name, tool_info: { name: tool_name, parameters } } }), "/repo");
-    expect(tool("edit_file", { Path: "/repo/src/a.ts" })).toEqual([{ kind: "activity", text: "Editing src/a.ts" }]);
+      agy.parse(JSON.stringify({ event: "step_update", step_update: { step_type: "tool", state, tool_name, tool_info: { name: tool_name, parameters } } }), "/Users/me/repo", "/Users/me");
+    expect(tool("edit_file", { Path: "/Users/me/repo/src/a.ts" })).toEqual([{ kind: "activity", text: "Editing src/a.ts" }]);
+    expect(tool("read_file", { Path: "/Users/me/other/b.ts" })).toEqual([{ kind: "activity", text: "Reading ~/other/b.ts" }]);
     expect(tool("run_command", { CommandLine: "npx vitest run\necho done" })).toEqual([{ kind: "activity", text: "Running npx vitest run" }]);
     expect(tool("grep_search", { Query: "ignoredClash" })).toEqual([{ kind: "activity", text: "Searching for ignoredClash" }]);
     expect(tool("custom_tool", {})).toEqual([{ kind: "activity", text: "Using custom_tool" }]);
-    expect(tool("read_file", { Path: "/repo/src/a.ts" }, "DONE")).toEqual([]);
+    expect(tool("update_steps", { steps: [] })).toEqual([]);
+    expect(tool("manage_task", { Action: "list" })).toEqual([]);
+    expect(tool("read_file", { Path: "/Users/me/repo/src/a.ts" }, "DONE")).toEqual([]);
   });
 });
 

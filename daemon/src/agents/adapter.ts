@@ -50,7 +50,7 @@ export interface Adapter {
   /** Before the process starts: setup an agent needs once (it may throw; the run then fails with a note). */
   prepare?(turn: Turn): Promise<void>;
   /** One stdout line. Lines that are not JSON or not known give no events. */
-  parse(line: string, cwd?: string): AgentEvent[];
+  parse(line: string, cwd?: string, home?: string): AgentEvent[];
   /** One stderr line, for agents that report denials there. */
   parseStderr?(line: string): AgentEvent[];
   /** The command the owner can paste to continue the session by hand. */

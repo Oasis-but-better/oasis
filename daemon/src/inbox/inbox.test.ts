@@ -43,10 +43,12 @@ describe("migration 4", () => {
   it("migration 8 strips backticks from titles starting with Handed over from ", () => {
     const a = mk("Handed over from `MacBook Pro`: fix `foo`");
     const b = mk("Fix `foo` in README");
+    const c = mk("handed over from `x`");
     const m8 = MIGRATIONS.find((m) => m.id === 8)!;
     store.db.exec(m8.sql);
     expect(inbox.thread(a.id)!.title).toBe("Handed over from MacBook Pro: fix foo");
     expect(inbox.thread(b.id)!.title).toBe("Fix `foo` in README");
+    expect(inbox.thread(c.id)!.title).toBe("handed over from `x`");
   });
 
   it("rejects an unknown status or sender", () => {

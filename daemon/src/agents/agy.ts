@@ -43,7 +43,7 @@ export function agyAdapter(opts: { mcpName?: string; run?: Runner; model?: strin
       };
     },
 
-    parse(line, cwd) {
+    parse(line, cwd, home) {
       const o = parseJson(line);
       if (!o) return [];
       const out: AgentEvent[] = [];
@@ -64,7 +64,7 @@ export function agyAdapter(opts: { mcpName?: string; run?: Runner; model?: strin
         if (step?.step_type === "tool" && step.state === "ACTIVE") {
           const toolName = typeof step.tool_name === "string" ? step.tool_name : typeof step.tool_info?.name === "string" ? step.tool_info.name : undefined;
           if (toolName) {
-            const text = agyToolActivity(toolName, step.tool_info?.parameters, cwd);
+            const text = agyToolActivity(toolName, step.tool_info?.parameters, cwd, home);
             if (text) out.push({ kind: "activity", text });
           }
         }
