@@ -6,6 +6,16 @@ import SwiftUI
 
 enum ThreadStatus: String { case queued, working, replied, question, failed, stopped }
 
+/// A file or photo picked on the device, waiting to be uploaded and attached to a message.
+struct PendingAttachment: Identifiable, Equatable {
+    let id = UUID()
+    let name: String
+    let data: Data
+    var thumbnail: UIImage?
+    var isImage: Bool { thumbnail != nil }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+}
+
 struct InboxAttachment: Identifiable, Hashable {
     let id: String
     let sha256: String
@@ -214,14 +224,38 @@ final class InboxHub {
 // MARK: - Commands
 
 extension AppStore {
+    static let maxAttachments = 10
+    static let maxAttachmentBytes = 10 * 1024 * 1024
+
+    private func uploadAttachments(_ items: [PendingAttachment], machine: String) async throws -> [JSON] {
+        guard !items.isEmpty else { return [] }
+        guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
+        var refs: [JSON] = []
+        for item in items {
+            guard item.data.count <= Self.maxAttachmentBytes else {
+                throw ConnectError.daemon("\(item.name) is over 10 MB")
+            }
+            let r = try await live.commandAsync("blob.put", .obj(["name": .string(item.name), "data": .string(item.data.base64EncodedString())]),
+                                                machine: machine, timeoutSeconds: 60)
+            guard let sha = r?["blob"]?["sha256"]?.string else { throw ConnectError.daemon("Could not upload \(item.name)") }
+            refs.append(.obj(["sha256": .string(sha), "name": .string(item.name)]))
+        }
+        return refs
+    }
+
     /// `inbox.send` on the workspace's own Mac: returns the new thread.
-    func sendInbox(workspace: WorkspaceRef, agent: Provider, text: String) async throws -> ThreadRef {
+    func sendInbox(workspace: WorkspaceRef, agent: Provider, text: String, attachments: [PendingAttachment] = []) async throws -> ThreadRef {
         #if DEBUG
-        if inbox.fixtureMode { return InboxFixtures.send(workspace: workspace, agent: agent, text: text, in: self) }
+        if inbox.fixtureMode { return InboxFixtures.send(workspace: workspace, agent: agent, text: text, attachments: attachments, in: self) }
         #endif
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
-        let r = try await live.commandAsync("inbox.send", .obj(["workspace": .string(workspace.id), "agent": .string(agent.wire), "text": .string(text)]),
-                                            machine: workspace.machine, timeoutSeconds: 30)
+        let uploaded = try await uploadAttachments(attachments, machine: workspace.machine)
+        let r = try await live.commandAsync("inbox.send", .obj([
+            "workspace": .string(workspace.id),
+            "agent": .string(agent.wire),
+            "text": .string(text),
+            "attachments": uploaded.isEmpty ? nil : .array(uploaded),
+        ]), machine: workspace.machine, timeoutSeconds: 30)
         guard let id = r?["thread"]?["id"]?.string ?? r?["thread"]?.string else { throw ConnectError.daemon("The Mac sent an unexpected reply") }
         let ref = ThreadRef(machine: workspace.machine, id: id)
         if let t = r?["thread"].flatMap({ Mapper.thread($0, machine: workspace.machine) }) { inbox.threads[t.ref] = t }
@@ -229,13 +263,19 @@ extension AppStore {
     }
 
     /// `agent`: hand the thread over to another agent with this reply (it must be on in the workspace).
-    func replyInbox(_ thread: ThreadRef, text: String, fresh: Bool = false, agent: Provider? = nil) {
+    func replyInbox(_ thread: ThreadRef, text: String, fresh: Bool = false, agent: Provider? = nil, attachments: [PendingAttachment] = []) async throws {
         #if DEBUG
-        if inbox.fixtureMode { InboxFixtures.reply(thread: thread, text: text, handTo: agent, in: self); return }
+        if inbox.fixtureMode { InboxFixtures.reply(thread: thread, text: text, handTo: agent, attachments: attachments, in: self); return }
         #endif
-        live?.command("inbox.reply", .obj(["thread": .string(thread.id), "text": .string(text), "fresh": fresh ? .bool(true) : nil,
-                                            "agent": agent.map { .string($0.wire) }]),
-                      machine: thread.machine, label: "Reply")
+        guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
+        let uploaded = try await uploadAttachments(attachments, machine: thread.machine)
+        _ = try await live.commandAsync("inbox.reply", .obj([
+            "thread": .string(thread.id),
+            "text": .string(text),
+            "fresh": fresh ? .bool(true) : nil,
+            "agent": agent.map { .string($0.wire) },
+            "attachments": uploaded.isEmpty ? nil : .array(uploaded),
+        ]), machine: thread.machine, timeoutSeconds: 30)
     }
 
     func doneInbox(_ thread: ThreadRef) {
@@ -353,15 +393,15 @@ struct InboxView: View {
             }
             .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 24)
         }
-        .background(T.canvas)
+        .background(T.canvas.ignoresSafeArea())
         .scrollDismissesKeyboard(.interactively)
         .task(id: filter) { if filter == .done { store.loadInboxThreads(filter: .done) } }
         .tabBarComposer {
-            Composer(sending: sending) { ws, agent, text in
+            Composer(sending: sending) { ws, agent, text, attachments in
                 sending = true
                 defer { sending = false }
                 do {
-                    let ref = try await store.sendInbox(workspace: ws, agent: agent, text: text)
+                    let ref = try await store.sendInbox(workspace: ws, agent: agent, text: text, attachments: attachments)
                     nav.composeWorkspace = ws
                     push(.thread(ref))
                     return true

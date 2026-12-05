@@ -2,7 +2,7 @@
 
 import { join } from "node:path";
 import type { CommandArgs, CommandName, InboxAgent, Message, Workspace } from "../contract/index.ts";
-import { isInboxAgent } from "../contract/index.ts";
+import { BLOB_PUT_MAX_BYTES, isInboxAgent, type AttachmentRef } from "../contract/index.ts";
 import type { CommandContext, CommandHandler } from "../core/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { BlobInfo } from "./blobs.ts";
@@ -60,14 +60,35 @@ export function createInboxHandlers(deps: InboxDeps): AnyHandler[] {
     return t;
   };
 
+  const ownerAttachments = (refs?: AttachmentRef[]): BlobInfo[] =>
+    (refs ?? []).map((a) => blobs.info(a.sha256, a.name));
+
+  let lastPrune = 0;
+  const blobPut: CommandHandler<"blob.put", undefined> = {
+    cmd: "blob.put",
+    apply(_tx, args, _p, ctx) {
+      notAgent(ctx);
+      const data = Buffer.from(args.data, "base64");
+      if (data.length > BLOB_PUT_MAX_BYTES) throw new Error("attachment_too_large");
+      const now = Date.now();
+      if (now - lastPrune >= 60 * 60 * 1000) {
+        lastPrune = now;
+        blobs.pruneUnreferenced(inbox.referencedBlobs());
+      }
+      return { blob: blobs.putBytes(data, args.name) };
+    },
+  };
+
   const send: CommandHandler<"inbox.send", undefined> = {
     cmd: "inbox.send",
     apply(tx, args, _p, ctx) {
       notAgent(ctx);
       const ws = wsOf(tx, args.workspace);
       if (!isInboxAgent(args.agent) || !agentEnabled(ws, args.agent, deps.installed)) throw new Error("agent_not_enabled");
-      const t = inbox.createThread({ workspace: ws.id, agent: args.agent, title: titleOf(args.text), ...(args.handoff_from ? { handoffFrom: args.handoff_from } : {}) });
-      const msg = inbox.addMessage({ thread: t.id, sender: "owner", kind: "ask", body: args.text });
+      const attachments = ownerAttachments(args.attachments);
+      const title = args.text.trim() ? titleOf(args.text) : (attachments[0]?.name ?? "Attachment");
+      const t = inbox.createThread({ workspace: ws.id, agent: args.agent, title, ...(args.handoff_from ? { handoffFrom: args.handoff_from } : {}) });
+      const msg = inbox.addMessage({ thread: t.id, sender: "owner", kind: "ask", body: args.text, attachments });
       inbox.publish(tx, t.id, [msg]);
       tx.afterCommit(() => runner.kick(t.id));
       return { thread: inbox.view(t.id) };
@@ -80,6 +101,7 @@ export function createInboxHandlers(deps: InboxDeps): AnyHandler[] {
       notAgent(ctx);
       const t = threadOf(args.thread);
       const handover = args.agent !== undefined && args.agent !== t.agent;
+      const attachments = ownerAttachments(args.attachments);
       const added: Message[] = [];
       if (handover) {
         const ws = wsOf(tx, t.workspace);
@@ -88,7 +110,7 @@ export function createInboxHandlers(deps: InboxDeps): AnyHandler[] {
         inbox.setAgent(t.id, args.agent);
         added.push(inbox.addMessage({ thread: t.id, sender: "system", kind: "note", body: `Handed over to ${AGENT_LABEL[args.agent]}` }));
       }
-      added.push(inbox.addMessage({ thread: t.id, sender: "owner", kind: "ask", body: args.text }));
+      added.push(inbox.addMessage({ thread: t.id, sender: "owner", kind: "ask", body: args.text, attachments }));
       inbox.setDone(t.id, false);
       inbox.publish(tx, t.id, added);
       const fresh = handover || args.fresh;
@@ -237,7 +259,7 @@ export function createInboxHandlers(deps: InboxDeps): AnyHandler[] {
     },
   };
 
-  return [send, reply, handoffNote, handedOver, done, reopen, forward, read, agentReply, agentAsk, agentSearch] as unknown as AnyHandler[];
+  return [blobPut, send, reply, handoffNote, handedOver, done, reopen, forward, read, agentReply, agentAsk, agentSearch] as unknown as AnyHandler[];
 }
 
 /** Answers `inbox.threads`, `inbox.thread`, `inbox.session`, `inbox.search` and `blob.read`. */

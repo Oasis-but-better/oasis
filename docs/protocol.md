@@ -90,8 +90,8 @@ The owner tags an agent in a workspace (`@Claude`, `@Antigravity`) and sends an 
 
 | Command | Queues while away | Args & Behavior |
 |---|---|---|
-| `inbox.send` | No | `{ workspace, agent, text, handoff_from?: { machine, thread } }` -> `{ thread }`. Fails with `agent_not_enabled` when the agent is off for the workspace. Starts a run. `handoff_from` is stored on the new thread |
-| `inbox.reply` | No | `{ thread, text, fresh?, agent? }` -> `{ thread }`. Adds an owner message and clears `done`. When `agent` differs from the thread's agent, hands the thread over: checks `agent_not_enabled`, refuses while `queued` or `working` with `thread_busy`, switches the thread's agent, adds a system note "Handed over to <Agent>", and starts the next run in a fresh session with the labelled transcript. Otherwise resumes the thread's vendor session, or starts fresh with the thread as the brief when `fresh` is set or there is no session. While a run is active, the message waits and starts the next turn when the run ends |
+| `inbox.send` | No | `{ workspace, agent, text, handoff_from?: { machine, thread }, attachments?: [{ sha256, name? }] }` -> `{ thread }`. Fails with `agent_not_enabled` when the agent is off for the workspace, or `unknown_blob` when an attachment is missing. Starts a run; attachments are copied to the run's `attachments` folder and passed to the agent. `handoff_from` is stored on the new thread |
+| `inbox.reply` | No | `{ thread, text, fresh?, agent?, attachments?: [{ sha256, name? }] }` -> `{ thread }`. Adds an owner message and clears `done`. When `agent` differs from the thread's agent, hands the thread over: checks `agent_not_enabled`, refuses while `queued` or `working` with `thread_busy`, switches the thread's agent, adds a system note "Handed over to <Agent>", and starts the next run in a fresh session with the labelled transcript. Otherwise resumes the thread's vendor session, or starts fresh with the thread as the brief when `fresh` is set or there is no session. While a run is active, the message waits and starts the next turn when the run ends |
 | `inbox.done` | No | `{ thread }`. Sets `done` and stops an active run (SIGTERM, then SIGKILL) |
 | `inbox.reopen` | No | `{ thread }`. Clears `done`. Starts nothing |
 | `inbox.forward` | No | `{ thread, agent, note? }` -> `{ thread }`. A new thread in the same workspace for another enabled agent, `forwarded_from` set, a fresh session with the old thread as the brief |
@@ -101,6 +101,7 @@ The owner tags an agent in a workspace (`@Claude`, `@Antigravity`) and sends an 
 | `inbox.session` | No (read) | `{ thread }` -> `inbox_session`. `resume_command` is a line the owner can paste on the Mac to continue the session by hand |
 | `inbox.search` | No (read) | `{ workspace?, query, limit? }` -> `inbox_search`. Case-insensitive match over message bodies and thread titles; all workspaces when `workspace` is omitted. `query` 1 to 500 characters, `limit` 1 to 50 (default 20) |
 | `blob.read` | No (read) | `{ sha256, offset? }` -> `blob`. Only blobs an attachment references |
+| `blob.put` | No | `{ name, data }` -> `{ blob }`. Uploads base64 file bytes (at most 10 MiB raw) into the blob store so `inbox.send` and `inbox.reply` can attach them |
 
 **Agent commands.** Only a connection logged in with a run token may send `agent.*`, and such a connection may send nothing else. The daemon mints the token per run (device name `agent:<run>`) and revokes it when the run ends. Agent connections get no `snapshot` and no `state` frames. An agent command acts on its own run's thread only. The agent reaches these through the MCP server `oasis mcp-mail` (tools `reply`, `ask`, `search_mail`), never directly.
 

@@ -2,7 +2,7 @@
 
 import type { KeepAwakeMode, MergeMethod, WorkerProvider } from "./common.ts";
 import type { HandoffRepo } from "./entities.ts";
-import type { HandoffRef, InboxAgent, InboxFilter, Preapproved, WorkspaceAgents } from "./inbox.ts";
+import type { AttachmentRef, HandoffRef, InboxAgent, InboxFilter, Preapproved, WorkspaceAgents } from "./inbox.ts";
 
 export type WorkspaceSource =
   | { kind: "github"; repos: string[] }
@@ -66,10 +66,10 @@ export type Command =
   | { cmd: "workspace.status"; args: { workspace: string } }
   | { cmd: "handoff.save"; args: { workspace: string; repos?: string[] } }
   | { cmd: "handoff.receive"; args: { workspace: string; branch: string; repos: HandoffRepo[]; save_local?: boolean } }
-  | { cmd: "inbox.send"; args: { workspace: string; agent: InboxAgent; text: string; handoff_from?: HandoffRef } }
+  | { cmd: "inbox.send"; args: { workspace: string; agent: InboxAgent; text: string; handoff_from?: HandoffRef; attachments?: AttachmentRef[] } }
   | { cmd: "inbox.handoff_note"; args: { thread: string; to: string } }
   | { cmd: "inbox.handed_over"; args: { thread: string; to: HandoffRef } }
-  | { cmd: "inbox.reply"; args: { thread: string; text: string; fresh?: boolean; agent?: InboxAgent } }
+  | { cmd: "inbox.reply"; args: { thread: string; text: string; fresh?: boolean; agent?: InboxAgent; attachments?: AttachmentRef[] } }
   | { cmd: "inbox.done"; args: { thread: string } }
   | { cmd: "inbox.reopen"; args: { thread: string } }
   | { cmd: "inbox.forward"; args: { thread: string; agent: InboxAgent; note?: string } }
@@ -79,6 +79,7 @@ export type Command =
   | { cmd: "inbox.session"; args: { thread: string } }
   | { cmd: "inbox.search"; args: { workspace?: string; query: string; limit?: number } }
   | { cmd: "blob.read"; args: { sha256: string; offset?: number } }
+  | { cmd: "blob.put"; args: { name: string; data: string } }
   | { cmd: "agent.reply"; args: { markdown: string; attachments?: string[]; pr_url?: string } }
   | { cmd: "agent.ask"; args: { markdown: string; attachments?: string[] } }
   | { cmd: "agent.search"; args: { query: string; limit?: number } }
@@ -101,7 +102,7 @@ export const COMMAND_NAMES = [
   "fs.browse", "fs.list", "fs.read",
   "repo.graph", "repo.commit",
   "workspace.status", "handoff.save", "handoff.receive",
-  "inbox.send", "inbox.handoff_note", "inbox.handed_over", "inbox.reply", "inbox.done", "inbox.reopen", "inbox.forward", "inbox.read", "inbox.threads", "inbox.thread", "inbox.session", "inbox.search", "blob.read",
+  "inbox.send", "inbox.handoff_note", "inbox.handed_over", "inbox.reply", "inbox.done", "inbox.reopen", "inbox.forward", "inbox.read", "inbox.threads", "inbox.thread", "inbox.session", "inbox.search", "blob.read", "blob.put",
   "agent.reply", "agent.ask", "agent.search",
   "machine.display_off", "github.switch", "device.revoke", "refresh",
 ] as const satisfies readonly CommandName[];

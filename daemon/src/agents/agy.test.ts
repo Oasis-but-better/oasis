@@ -110,6 +110,13 @@ describe("agy argv", () => {
     const inv = agyAdapter({ mcpName: "oasis-dev" }).argv(turn);
     expect(inv.args[inv.args.indexOf("--settings") + 1]).toContain("mcp(oasis-dev/reply)");
   });
+
+  it("passes --add-dir for attachmentsDir only when present", () => {
+    const baseDirs = agy.argv(turn).args.flatMap((a, i, arr) => (a === "--add-dir" ? [arr[i + 1]] : []));
+    expect(baseDirs).toEqual(["/o"]);
+    const withAtt = agy.argv({ ...turn, attachmentsDir: "/r/attachments" }).args.flatMap((a, i, arr) => (a === "--add-dir" ? [arr[i + 1]] : []));
+    expect(withAtt).toEqual(["/o", "/r/attachments"]);
+  });
 });
 
 describe("ensureAgyMcp", () => {

@@ -298,6 +298,13 @@ private struct InteractivePopEnabler: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: Controller, context: Context) {}
 
     final class Controller: UIViewController {
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            let bg = UIColor(T.canvas)
+            navigationController?.view.backgroundColor = bg
+            tabBarController?.view.backgroundColor = bg
+        }
+
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             guard let nav = navigationController else { return }
@@ -331,7 +338,7 @@ struct Page<Content: View>: View {
                 .padding(.bottom, 32)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(T.canvas)
+        .background(T.canvas.ignoresSafeArea())
 
         if let onRefresh {
             scroll.refreshable { await onRefresh() }

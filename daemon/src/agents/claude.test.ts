@@ -113,4 +113,11 @@ describe("claude argv", () => {
     const inv = claudeAdapter.argv({ ...turn, mcp: { ...turn.mcp, env: { OASIS_TOKEN: "secret-token" } } });
     expect(JSON.stringify(inv)).not.toContain("secret-token");
   });
+
+  it("passes --add-dir for attachmentsDir only when present", () => {
+    const baseDirs = claudeAdapter.argv(turn).args.flatMap((a, i, arr) => (a === "--add-dir" ? [arr[i + 1]] : []));
+    expect(baseDirs).toEqual(["/o"]);
+    const withAtt = claudeAdapter.argv({ ...turn, attachmentsDir: "/r/attachments" }).args.flatMap((a, i, arr) => (a === "--add-dir" ? [arr[i + 1]] : []));
+    expect(withAtt).toEqual(["/o", "/r/attachments"]);
+  });
 });

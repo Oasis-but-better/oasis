@@ -257,6 +257,12 @@ export class InboxStore {
     return this.message(id)!;
   }
 
+  /** All blob sha256s referenced by at least one message attachment. */
+  referencedBlobs(): Set<string> {
+    const rows = this.db.prepare("SELECT DISTINCT sha256 FROM attachments").all() as { sha256: string }[];
+    return new Set(rows.map((r) => r.sha256));
+  }
+
   message(id: string): Message | undefined {
     const r = this.db.prepare("SELECT * FROM messages WHERE id = ?").get(id) as unknown as MessageRow | undefined;
     return r ? this.projectMessage(r) : undefined;

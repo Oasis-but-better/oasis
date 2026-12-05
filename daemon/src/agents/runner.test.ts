@@ -1,12 +1,13 @@
 // The runner with scripted processes: no agent CLI, no network. Lines are in Claude's stream-json shape.
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createBus } from "../core/bus.ts";
 import { systemClock } from "../core/clock.ts";
 import type { BusTopics } from "../core/interfaces.ts";
+import { BlobStore } from "../inbox/blobs.ts";
 import { InboxStore } from "../inbox/store.ts";
 import { Store } from "../store/index.ts";
 import type { Invocation } from "./adapter.ts";
@@ -636,6 +637,98 @@ describe("live activity", () => {
     await h2.r.idle();
     expect(h2.localInbox.view(tStop.id).status).toBe("stopped");
     expect(h2.localInbox.view(tStop.id).activity).toBeUndefined();
+  });
+});
+
+describe("owner attachments", () => {
+  it("copies duplicate and colliding names uniquely into attachmentsDir, passes --add-dir, and lists them in the prompt", async () => {
+    const blobs = new BlobStore(store.dataDir);
+    const a1 = blobs.putBytes(Buffer.from("first"), "x.txt");
+    const a2 = blobs.putBytes(Buffer.from("second"), "x.txt");
+    const a3 = blobs.putBytes(Buffer.from("third"), "2-x.txt");
+    const th = inbox.createThread({ workspace: "w1", agent: "claude-code", title: "files" });
+    inbox.addMessage({ thread: th.id, sender: "owner", kind: "ask", body: "check these", attachments: [a1, a2, a3] });
+
+    let copiedContents: string[] = [];
+    scripts.push({
+      lines: [init("s1"), result("done")],
+      onStart: (inv) => {
+        const dirs = inv.args.flatMap((a, i) => (a === "--add-dir" ? [inv.args[i + 1]!] : []));
+        expect(dirs).toHaveLength(2);
+        const attDir = dirs[1]!;
+        copiedContents = ["1-x.txt", "2-x.txt", "3-2-x.txt"].map((n) => readFileSync(join(attDir, n), "utf8"));
+      },
+    });
+    runner.kick(th.id);
+    await runner.idle();
+
+    expect(copiedContents).toEqual(["first", "second", "third"]);
+    const prompt = calls[0]!.args.at(-1)!;
+    expect(prompt).toContain("Attached files:");
+    expect(prompt).toContain("1-x.txt");
+    expect(prompt).toContain("2-x.txt");
+    expect(prompt).toContain("3-2-x.txt");
+  });
+
+  it("ends the run as failed without leaving mcp.json or a token, hides dataDir, and lets a later plain reply succeed", async () => {
+    const badSha = "a".repeat(64);
+    const badDir = join(store.dataDir, "inbox-blobs", "aa", badSha);
+    mkdirSync(badDir, { recursive: true });
+    const th2 = inbox.createThread({ workspace: "w1", agent: "claude-code", title: "bad2" });
+    inbox.addMessage({
+      thread: th2.id, sender: "owner", kind: "ask", body: "hi",
+      attachments: [{ sha256: badSha, name: "dir.txt", mime: "text/plain", bytes: 1 }],
+    });
+
+    runner.kick(th2.id);
+    await runner.idle();
+
+    expect(inbox.view(th2.id).status).toBe("failed");
+    const msgs = inbox.messages(th2.id);
+    const note = msgs.find((m) => m.sender === "system");
+    expect(note).toBeDefined();
+    expect(note!.body).toContain("dir.txt");
+    expect(note!.body).not.toContain(store.dataDir);
+    const runs = inbox.runsOf(th2.id);
+    expect(runs[0]!.state).toBe("ended");
+    expect(runs[0]!.outcome).toBe("failed");
+    expect(runs[0]!.token_hash).toBeNull();
+    expect(existsSync(join(store.dataDir, "runs", runs[0]!.id, "mcp.json"))).toBe(false);
+
+    // A later plain reply in the same thread must not re-fail on the bad attachment.
+    inbox.addMessage({ thread: th2.id, sender: "owner", kind: "ask", body: "plain follow-up" });
+    scripts.push({ lines: [init("s2"), result("recovered")] });
+    runner.kick(th2.id);
+    await runner.idle();
+    expect(inbox.view(th2.id).status).toBe("replied");
+    expect(inbox.messages(th2.id).at(-1)?.body).toBe("recovered");
+  });
+
+  it("caps a 255-character attachment name so the 1- prefix fits within 255 bytes and keeps the extension", async () => {
+    const blobs = new BlobStore(store.dataDir);
+    const longName = "a".repeat(251) + ".txt";
+    expect(longName.length).toBe(255);
+    const att = blobs.putBytes(Buffer.from("long"), longName);
+    const th = inbox.createThread({ workspace: "w1", agent: "claude-code", title: "long" });
+    inbox.addMessage({ thread: th.id, sender: "owner", kind: "ask", body: "check", attachments: [att] });
+
+    let copiedName = "";
+    scripts.push({
+      lines: [init("s3"), result("ok")],
+      onStart: (inv) => {
+        const dirs = inv.args.flatMap((a, i) => (a === "--add-dir" ? [inv.args[i + 1]!] : []));
+        const attDir = dirs[1]!;
+        const { readdirSync } = require("node:fs") as typeof import("node:fs");
+        copiedName = readdirSync(attDir)[0]!;
+      },
+    });
+    runner.kick(th.id);
+    await runner.idle();
+
+    expect(inbox.view(th.id).status).toBe("replied");
+    expect(Buffer.byteLength(copiedName, "utf8")).toBeLessThanOrEqual(255);
+    expect(copiedName.startsWith("1-")).toBe(true);
+    expect(copiedName.endsWith(".txt")).toBe(true);
   });
 });
 

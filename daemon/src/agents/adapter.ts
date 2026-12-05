@@ -22,6 +22,8 @@ export interface Turn {
   cwd: string;
   runId: string;
   outDir: string;
+  /** Present when the owner's prompt carried attachments: copied here so the agent can read them. */
+  attachmentsDir?: string;
   /** Where this run's MCP config lives (0600). */
   mcpConfigPath: string;
   mcp: McpLaunch;
