@@ -66,8 +66,7 @@ struct Composer: View {
     /// Set when a workspace pick cleared the agent: "<Agent> is off in <workspace>".
     @State private var note: String?
     @State private var attachments: [PendingAttachment] = []
-    @State private var pickingPhotos = false
-    @State private var pickingFiles = false
+    @State private var adding = false
     @FocusState private var focused: Bool
 
     /// A pick in this bar wins until the next send or launch arg; only a send is remembered (`nav.composeWorkspace`).
@@ -123,8 +122,7 @@ struct Composer: View {
                 }
                 HStack(spacing: 10) {
                     AttachButton(disabled: attachments.count >= AppStore.maxAttachments || sending,
-                                 onPhotos: { pickingPhotos = true },
-                                 onFiles: { pickingFiles = true })
+                                 action: { adding = true })
                     TextField(agent.map { "What should \($0.shortName) do?" } ?? "Type @ to pick an agent", text: $text, axis: .vertical)
                         .font(.sans(16)).lineLimit(1...5).focused($focused)
                         .submitLabel(.send).onSubmit { send() }
@@ -146,7 +144,7 @@ struct Composer: View {
         .animation(.snappy(duration: 0.2), value: expanded)
         .animation(.snappy(duration: 0.2), value: attachments.count)
         .sheet(isPresented: $picking) { workspacePicker }
-        .attachmentPickers(attachments: $attachments, pickingPhotos: $pickingPhotos, pickingFiles: $pickingFiles)
+        .attachmentPickers(attachments: $attachments, adding: $adding)
         .onChange(of: nav.composeWorkspace) { picked = nil }
     }
 
@@ -248,8 +246,7 @@ struct ReplyBar: View {
     @State private var text = ""
     @State private var handTo: Provider?
     @State private var attachments: [PendingAttachment] = []
-    @State private var pickingPhotos = false
-    @State private var pickingFiles = false
+    @State private var adding = false
     @State private var sending = false
     @FocusState private var focused: Bool
 
@@ -293,8 +290,7 @@ struct ReplyBar: View {
                 }
                 HStack(spacing: 10) {
                     AttachButton(disabled: attachments.count >= AppStore.maxAttachments || sending,
-                                 onPhotos: { pickingPhotos = true },
-                                 onFiles: { pickingFiles = true })
+                                 action: { adding = true })
                     TextField(placeholder, text: $text, axis: .vertical)
                         .font(.sans(16)).lineLimit(1...5).focused($focused).submitLabel(.send).onSubmit(send)
                     Button(action: send) {
@@ -312,7 +308,7 @@ struct ReplyBar: View {
         }
         .padding(.horizontal, 12).padding(.bottom, 6).padding(.top, 4)
         .animation(.snappy(duration: 0.2), value: attachments.count)
-        .attachmentPickers(attachments: $attachments, pickingPhotos: $pickingPhotos, pickingFiles: $pickingFiles)
+        .attachmentPickers(attachments: $attachments, adding: $adding)
     }
 
     private var handoverPicker: some View {
@@ -367,23 +363,20 @@ struct ReplyBar: View {
 
 // MARK: - Attachments
 
-/// `+` button on the left edge of a composer bar: opens Photo Library or Files.
+/// `+` button on the left edge of a composer bar: opens the "Add context" pane.
 private struct AttachButton: View {
     var disabled = false
-    var onPhotos: () -> Void
-    var onFiles: () -> Void
+    var action: () -> Void
 
     var body: some View {
-        Menu {
-            Button(action: onPhotos) { Label("Photo Library", systemImage: "photo.on.rectangle") }
-            Button(action: onFiles) { Label("Choose Files", systemImage: "folder") }
-        } label: {
+        Button { Haptics.play(.tap); action() } label: {
             Icon("plus", size: 20, color: disabled ? T.ink3 : T.ink2)
                 .frame(width: 36, height: 36)
                 .background(T.well, in: Circle())
         }
+        .buttonStyle(.plain)
         .disabled(disabled)
-        .accessibilityLabel("Attach photos or files")
+        .accessibilityLabel("Add photos or files")
     }
 }
 
@@ -442,14 +435,28 @@ private struct AttachmentStrip: View {
 private struct AttachmentPickersModifier: ViewModifier {
     @Environment(AppStore.self) private var store
     @Binding var attachments: [PendingAttachment]
-    @Binding var pickingPhotos: Bool
-    @Binding var pickingFiles: Bool
+    @Binding var adding: Bool
+    @State private var next: AddContextAction?
+    @State private var pickingPhotos = false
+    @State private var pickingFiles = false
+    @State private var shooting = false
     @State private var photoItems: [PhotosPickerItem] = []
 
     private var remaining: Int { max(1, AppStore.maxAttachments - attachments.count) }
 
     func body(content: Content) -> some View {
         content
+            // The pane closes first; its pick opens once it is gone, so two sheets never fight.
+            .sheet(isPresented: $adding, onDismiss: openNext) {
+                AddContextSheet(attachments: $attachments) { next = $0 }
+            }
+            .fullScreenCover(isPresented: $shooting) {
+                CameraPicker { image in
+                    shooting = false
+                    if let image { addCameraPhoto(image) }
+                }
+                .ignoresSafeArea()
+            }
             .photosPicker(isPresented: $pickingPhotos, selection: $photoItems, maxSelectionCount: remaining, matching: .images)
             .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
                 handleFiles(result)
@@ -459,6 +466,29 @@ private struct AttachmentPickersModifier: ViewModifier {
                 photoItems = []
                 Task { await loadPhotos(items) }
             }
+    }
+
+    private func openNext() {
+        switch next {
+        case .library: pickingPhotos = true
+        case .files: pickingFiles = true
+        case .camera: shooting = true
+        case nil: break
+        }
+        next = nil
+    }
+
+    private func addCameraPhoto(_ image: UIImage) {
+        guard attachments.count < AppStore.maxAttachments else {
+            store.flash("At most \(AppStore.maxAttachments) attachments per message", error: true)
+            return
+        }
+        guard let data = image.jpegData(compressionQuality: 0.9), data.count <= AppStore.maxAttachmentBytes else {
+            store.flash("Photo is over 10 MB", error: true)
+            return
+        }
+        attachments.append(PendingAttachment(name: "photo-\(attachments.count + 1).jpg", data: data, thumbnail: image))
+        Haptics.play(.tap)
     }
 
     @MainActor
@@ -471,7 +501,7 @@ private struct AttachmentPickersModifier: ViewModifier {
             }
             do {
                 guard let raw = try await item.loadTransferable(type: Data.self) else { continue }
-                let (data, ext, thumb) = normalizeImage(raw)
+                let (data, ext, thumb) = AttachmentMath.normalizeImage(raw)
                 guard data.count <= AppStore.maxAttachmentBytes else {
                     store.flash("Image is over 10 MB", error: true)
                     continue
@@ -515,20 +545,10 @@ private struct AttachmentPickersModifier: ViewModifier {
             }
         }
     }
-
-    /// Keeps PNG/JPEG/GIF as-is; converts HEIC/other images to JPEG so the Mac and agent can always view them.
-    private func normalizeImage(_ raw: Data) -> (Data, String, UIImage?) {
-        let thumb = UIImage(data: raw)
-        if raw.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return (raw, "png", thumb) }
-        if raw.starts(with: [0xFF, 0xD8, 0xFF]) { return (raw, "jpg", thumb) }
-        if raw.starts(with: [0x47, 0x49, 0x46]) { return (raw, "gif", thumb) }
-        if let jpeg = thumb?.jpegData(compressionQuality: 0.9) { return (jpeg, "jpg", thumb) }
-        return (raw, "jpg", thumb)
-    }
 }
 
 extension View {
-    func attachmentPickers(attachments: Binding<[PendingAttachment]>, pickingPhotos: Binding<Bool>, pickingFiles: Binding<Bool>) -> some View {
-        modifier(AttachmentPickersModifier(attachments: attachments, pickingPhotos: pickingPhotos, pickingFiles: pickingFiles))
+    func attachmentPickers(attachments: Binding<[PendingAttachment]>, adding: Binding<Bool>) -> some View {
+        modifier(AttachmentPickersModifier(attachments: attachments, adding: adding))
     }
 }
