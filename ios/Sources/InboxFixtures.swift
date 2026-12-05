@@ -186,11 +186,22 @@ enum InboxFixtures {
         The same screenshots are in the pull request.
         """
         let p2b = agent("p2", 2, p2body, worked: 14, at: 60 * 26, pr: "https://github.com/pebble/pebble-swift/pull/42",
-                        images: [img("home", "home-streak-kept.png"), img("workspace", "workspace-view.png"), img("repo", "repo-view.png"), img("files", "files-view.png")])
+                        images: [img("home", "home-streak-kept.png"), img("workspace", "workspace-view.png"), img("repo", "repo-view.png"), img("files", "files-view.png"),
+                                 InboxAttachment(id: "att-chart", sha256: "fixture-streak-chart", name: "Streaks kept", mime: "text/html", bytes: 1_400)])
         out.append((thread("p2", "pebble", .antigravity, status: .replied, last: p2b, first: p2a, unread: false), [p2a, p2b]))
 
-        let p3a = owner("p3", 1, "Review PR #42 before I merge it.", at: 4)
-        out.append((thread("p3", "pebble", .claude, status: .working, last: p3a, first: p3a, unread: false), [p3a]))
+        let p3a = owner("p3", 1, """
+        Review PR #42 before I merge it.
+
+        ## Check
+        - The **streak** survives a missed day.
+        - `PlanStore` keeps the order.
+
+        Reply with *blockers* first.
+        """, at: 4)
+        var p3 = thread("p3", "pebble", .claude, status: .working, last: p3a, first: p3a, unread: false)
+        p3.activity = "Reading Sources/Plan/PlanStore.swift"
+        out.append((p3, [p3a]))
 
         let o1a = owner("o1", 1, "Update the ws dependency to the latest patch.", at: 140)
         let o1b = agent("o1", 2, "I need to run `npm install` in `daemon/`. It changes `package-lock.json`.\n\nIs that okay?", worked: 2, at: 133, question: true, unread: true)
@@ -220,7 +231,8 @@ enum InboxFixtures {
         guard sha.hasPrefix("fixture-") else { return nil }
         let key = String(sha.dropFirst("fixture-".count))
         let file = ["home": "01-home", "workspace": "03-workspace-pebble", "repo": "04-workspace-repo", "files": "05-files"][key] ?? key
-        guard let url = Bundle.main.url(forResource: file, withExtension: "png", subdirectory: "Fixtures") else { return nil }
+        guard let url = Bundle.main.url(forResource: file, withExtension: "png", subdirectory: "Fixtures")
+                ?? Bundle.main.url(forResource: file, withExtension: "html", subdirectory: "Fixtures") else { return nil }
         return try? Data(contentsOf: url)
     }
 
@@ -238,9 +250,23 @@ enum InboxFixtures {
     }
 
     @MainActor
-    static func reply(thread ref: ThreadRef, text: String, in store: AppStore) {
+    static func reply(thread ref: ThreadRef, text: String, handTo: Provider? = nil, in store: AppStore) {
         guard var t = store.inbox.threads[ref] else { return }
-        let seq = (store.inbox.messages[ref]?.last?.seq ?? 0) + 1
+        var seq = (store.inbox.messages[ref]?.last?.seq ?? 0) + 1
+        if let to = handTo, to != t.agent {
+            // As the daemon does: earlier replies keep their sender, a note, then the thread belongs to the new agent.
+            let old = t.agent
+            store.inbox.messages[ref] = store.inbox.messages[ref]?.map { m in
+                var m = m
+                if m.sender == .agent, m.agent == nil { m.agent = old }
+                return m
+            }
+            store.inbox.messages[ref, default: []].append(InboxMessage(
+                id: "\(ref.id)-m\(seq)", thread: ref.id, seq: seq, sender: .system, kind: .note, body: "Handed over to \(to.shortName)",
+                prURL: nil, workedMs: nil, synthesized: false, attachments: [], createdAt: .now, readAt: .now))
+            seq += 1
+            t.agent = to
+        }
         let m = owner(ref.id, seq, text, at: 0)
         store.inbox.messages[ref, default: []].append(m)
         t.done = false; t.status = .working; t.lastSender = .owner; t.lastKind = .ask; t.preview = plain(text); t.updatedAt = .now; t.lastAt = .now
@@ -261,7 +287,8 @@ enum InboxFixtures {
             guard let store = Self.current, var t = store.inbox.threads[ref] else { return }
             let seq = (store.inbox.messages[ref]?.last?.seq ?? 0) + 1
             let body = "## Done\n\(t.title.trimmingCharacters(in: CharacterSet(charactersIn: "."))): built and checked.\n\n### Changes\n- [x] New code on branch `feat/task-\(seq)`\n- [x] verify.sh --full: **PASS**"
-            let m = agent(ref.id, seq, body, worked: 4, at: 0, unread: true)
+            var m = agent(ref.id, seq, body, worked: 4, at: 0, unread: true)
+            m.agent = t.agent
             store.inbox.messages[ref, default: []].append(m)
             t.status = .replied; t.unread = true; t.lastSender = .agent; t.lastKind = .reply; t.preview = plain(body); t.updatedAt = .now; t.lastAt = .now
             store.inbox.threads[ref] = t

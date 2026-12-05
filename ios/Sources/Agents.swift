@@ -30,11 +30,10 @@ struct AgentAvatar: View {
     let provider: Provider
     var size: CGFloat = 40
     var body: some View {
-        Text(provider.letter)
-            .font(.sans(size * 0.42, .semibold))
-            .foregroundStyle(Color.white)
+        // The brand mark, tinted in the agent colour on a soft circle of the same colour.
+        Icon(provider.icon, size: size * 0.52, color: provider.agentColor)
             .frame(width: size, height: size)
-            .background(provider.agentColor, in: Circle())
+            .background(provider.agentColor.opacity(0.16), in: Circle())
             .accessibilityHidden(true)
     }
 }

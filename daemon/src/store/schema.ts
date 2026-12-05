@@ -188,4 +188,25 @@ ALTER TABLE threads ADD COLUMN handoff_from TEXT;
 ALTER TABLE threads ADD COLUMN handoff_to TEXT;
 `,
   },
+  {
+    id: 8,
+    name: "strip_handover_title_backticks",
+    // Older handover threads kept Markdown backticks in their title.
+    sql: `
+UPDATE threads
+SET title = replace(title, char(96), '')
+WHERE substr(title, 1, 17) = 'Handed over from ' AND instr(title, char(96)) > 0;
+`,
+  },
+  {
+    id: 9,
+    name: "messages_agent",
+    // Remember which agent wrote each agent message; backfill old rows from threads.agent.
+    sql: `
+ALTER TABLE messages ADD COLUMN agent TEXT;
+UPDATE messages
+SET agent = (SELECT t.agent FROM threads t WHERE t.id = messages.thread)
+WHERE sender = 'agent' AND agent IS NULL;
+`,
+  },
 ];

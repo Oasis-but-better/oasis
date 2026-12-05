@@ -5,7 +5,8 @@ import { describe, expect, it } from "vitest";
 import type { Message, ServerFrame, Thread, Workspace } from "../contract/index.ts";
 import { applyFrame, emptyState, type DaemonClient } from "./client.ts";
 import { InboxLane } from "./Inbox.tsx";
-import { unreadCounts } from "./App.tsx";
+import { App, unreadCounts } from "./App.tsx";
+import type { Services } from "./services.ts";
 import { Markdown } from "./markdown.tsx";
 import { TypingContext } from "./ui.tsx";
 import { WorkspaceLane } from "./workspace/Lane.tsx";
@@ -66,7 +67,10 @@ function fake(threads: Thread[], messages: Record<string, Message[]> = {}) {
       if (cmd === "inbox.session") {
         applyFrame(state, { type: "state", entity: "inbox_session", id: String(args.thread), value: {
           thread: threads[0]!, agent: "claude-code", vendor_session: "sess-1", folder: "/tmp/pebble", resume_command: "claude --resume sess-1",
-          runs: [{ id: "run12345xyz", state: "ended", outcome: "replied", exit_code: 0, denials: ["Bash(rm)"] }],
+          runs: [{
+            id: "run12345xyz", state: "ended", outcome: "replied", exit_code: 0, denials: ["Bash(rm)"],
+            started_at: "2026-12-05T00:00:00.000Z", ended_at: "2026-12-05T00:14:00.000Z",
+          }],
         } } as ServerFrame);
         for (const l of listeners) l();
       }
@@ -106,7 +110,8 @@ describe("inbox list", () => {
     expect(f).toContain("Ask a");
     expect(f).toContain("reply to a");
     expect(f).toContain("●");
-    expect(f).toContain("Claude is on it");
+    expect(f).toContain("Claude is working");
+    expect(f).toContain("Claude · Pebble");
     expect(f).not.toContain("Ask c");
     expect(f).toContain("Ask x"); // another workspace of this Mac
     expect(f).toContain("Pebble");
@@ -139,6 +144,16 @@ describe("inbox list", () => {
     client.emit({ type: "state", entity: "thread", id: "n", value: null } as ServerFrame);
     await wait();
     expect(app.lastFrame()).not.toContain("Ask n");
+  });
+
+  it("separates Antigravity and workspace with middle dot (U5)", async () => {
+    const { client } = fake([th("a", { agent: "antigravity", workspace: "oasis" })]);
+    client.state.workspaces = [{ id: "oasis", name: "oasis", folder: "/tmp/oasis", archived: false, repos: [] }];
+    const app = mount(client);
+    await wait();
+    const f = app.lastFrame()!;
+    expect(f).toContain("Antigravity · oasis");
+    expect(f).not.toContain("Antigravityoasis");
   });
 });
 
@@ -203,16 +218,28 @@ describe("thread", () => {
     msg("a", 3, { sender: "system", kind: "note", body: "Resumed with a fresh session" }),
   ];
 
-  it("renders messages, Markdown, attachments, and marks the thread read", async () => {
-    const { client, calls } = fake([t], { a: msgs });
+  it("renders messages, Markdown for both senders, dim rules, Mac subline, working activity, and marks the thread read", async () => {
+    const { client, calls } = fake(
+      [th("a", { unread: 1, status: "working", activity: { text: "Editing src/github/handoff.ts", at: now } })],
+      { a: [msg("a", 1, { sender: "owner", kind: "ask", body: "**Please** check a*b*c and __init__" }), ...msgs.slice(1)] },
+    );
+    client.state.machine = { id: "m1", name: "MacBook Pro" } as never;
     const app = mount(client);
     await wait();
     app.stdin.write(ENTER);
     await wait();
     const f = app.lastFrame()!;
     shot("inbox-thread.txt", f);
-    expect(f).toContain("Please add the widget");
-    expect(f).toContain("Claude worked 14 min");
+    expect(f).toContain("Ask a");
+    expect(f).toContain("Pebble · MacBook Pro");
+    expect(f).toContain("You to Claude");
+    expect(f).toContain("Claude to you");
+    expect(f).toContain("Please check a*b*c and __init__");
+    expect(f).not.toContain("**Please**");
+    expect(f).not.toContain("worked 14 min");
+    expect(f).toContain("─".repeat(24));
+    expect(f).toContain("Claude is working");
+    expect(f).toContain("Editing src/github/handoff.ts");
     expect(f).toContain("Result");
     expect(f).toContain("[x] tests pass");
     expect(f).toContain("[ ] docs");
@@ -224,6 +251,26 @@ describe("thread", () => {
     expect(f).toContain("PR: https://github.com/acme/pebble/pull/9");
     expect(f).toContain("· Resumed with a fresh session");
     expect(calls.some((c) => c.cmd === "inbox.read" && c.args.thread === "a")).toBe(true);
+  });
+
+  it("header in Inbox lane names the open thread's workspace (U6)", async () => {
+    const other: Workspace = { id: "oasis", name: "Oasis", folder: "/tmp/oasis", archived: false, repos: [] };
+    const { client } = fake([th("a", { workspace: "oasis", title: "Thread in Oasis" })], { a: msgs });
+    client.state.workspaces = [ws, other];
+    const svc = {
+      ctx: { paths: { home: "/tmp/oasis" }, version: "0.0.0" },
+      connect: async () => client,
+      exit: () => {},
+    } as unknown as Services;
+    const app = render(<App services={svc} initial="inbox" />);
+    await wait();
+    expect(app.lastFrame()).toContain("Inbox · workspace: Pebble");
+    app.stdin.write(ENTER);
+    await wait();
+    expect(app.lastFrame()).toContain("Inbox · workspace: Oasis");
+    app.stdin.write(ESC);
+    await wait();
+    expect(app.lastFrame()).toContain("Inbox · workspace: Pebble");
   });
 
   it("shows one line for a handover on either side", async () => {
@@ -291,11 +338,47 @@ describe("thread", () => {
     shot("inbox-session.txt", f);
     expect(f).toContain("sess-1");
     expect(f).toContain("replied");
+    expect(f).toContain("Worked 14 min");
     expect(f).toContain("Bash(rm)");
     expect(f).toContain("claude --resume sess-1");
     app.stdin.write(ESC);
     await wait();
     expect(app.lastFrame()).toContain("Please add the widget");
+  });
+
+  it("reply @ hand-over lists other enabled agents, sends with agent, and sender lines use message.agent", async () => {
+    const handedMsgs: Message[] = [
+      msg("a", 1, { sender: "owner", kind: "ask", body: "Start" }),
+      msg("a", 2, { sender: "agent", agent: "claude-code", kind: "reply", body: "From Claude" }),
+      msg("a", 3, { sender: "system", kind: "note", body: "Handed over to Antigravity" }),
+      msg("a", 4, { sender: "agent", agent: "antigravity", kind: "reply", body: "From Antigravity" }),
+    ];
+    const { client, calls } = fake([th("a", { agent: "antigravity" })], { a: handedMsgs });
+    const app = mount(client);
+    await wait();
+    app.stdin.write(ENTER);
+    await wait();
+    expect(app.lastFrame()).toContain("Claude to you");
+    expect(app.lastFrame()).toContain("Antigravity to you");
+
+    app.stdin.write("r");
+    await wait();
+    expect(app.lastFrame()).toContain("Reply to Antigravity, or @ to hand over");
+    app.stdin.write("@");
+    await wait();
+    const pickFrame = app.lastFrame()!;
+    shot("inbox-handover-pick.txt", pickFrame);
+    expect(pickFrame).toContain("Hand over to another agent");
+    expect(pickFrame).toContain("@Claude");
+    expect(pickFrame).not.toContain("@Antigravity");
+    app.stdin.write(ENTER);
+    await wait();
+    expect(app.lastFrame()).toContain("Hand over to Claude");
+    app.stdin.write("take over");
+    await wait();
+    app.stdin.write(ENTER);
+    await wait();
+    expect(calls.find((c) => c.cmd === "inbox.reply")?.args).toEqual({ thread: "a", text: "take over", agent: "claude-code" });
   });
 });
 
@@ -325,5 +408,14 @@ describe("Agents tab", () => {
     const ups = calls.filter((c) => c.cmd === "workspace.update").map((c) => c.args);
     expect(ups[0]).toEqual({ workspace: "pebble", agents: { "claude-code": { enabled: false } } });
     expect(ups[1]).toEqual({ workspace: "pebble", preapproved: { checks: true, push_pr: false } });
+  });
+});
+
+describe("bodyUnderSubject", () => {
+  it("drops only a first line equal to the subject", async () => {
+    const { bodyUnderSubject } = await import("./Thread.tsx");
+    expect(bodyUnderSubject("Fix it.\n\n## Check", "Fix it.")).toBe("## Check");
+    expect(bodyUnderSubject("Other\nFix it.", "Fix it.")).toBe("Other\nFix it.");
+    expect(bodyUnderSubject("Fix it.", undefined)).toBe("Fix it.");
   });
 });

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One thread: your messages as bubbles, each agent reply as a document card.
+/// One thread, read like an email thread: the subject on top, then one entry per message (sender line, Markdown body).
 struct InboxThreadView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.push) private var push
@@ -10,6 +10,9 @@ struct InboxThreadView: View {
     @State private var forwarding = false
     @State private var showSession = false
     @State private var gaveUp = false
+    /// Messages you opened or closed by hand; the rest follow Gmail: only the newest is open.
+    @State private var opened: [String: Bool] = [:]
+    @Environment(Nav.self) private var nav
 
     var body: some View {
         if let t = store.inbox.threads[id] {
@@ -30,22 +33,35 @@ struct InboxThreadView: View {
         let machine = t.machine
         let wsName = store.workspace(t.workspaceRef)?.name ?? t.workspace
         let place = InboxMath.place(workspace: wsName, mac: store.machineLabel(machine), multiMac: store.multiMac)
-        return ScrollViewReader { proxy in
+        return VStack(spacing: 0) {
+            ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if let from = t.handoffFrom { handoffLine("Handed over from \(store.machineLabel(from.machine))", to: from) }
-                    ForEach(messages) { m in
-                        MessageView(message: m, thread: t, machine: machine) { att in
-                            let imgs = m.attachments.filter(\.isImage)
-                            viewer = ViewerItem(images: imgs, index: imgs.firstIndex(of: att) ?? 0, machine: machine)
+                // A plain stack: threads are short, and lazy layout lost its place when a page card changed height.
+                VStack(alignment: .leading, spacing: 0) {
+                    if let from = t.handoffFrom {
+                        handoffLine("Handed over from \(store.machineLabel(from.machine))", to: from).padding(.bottom, 10)
+                    }
+                    ForEach(Array(messages.enumerated()), id: \.element.id) { i, m in
+                        if i > 0 { Hairline(inset: 0) }
+                        let open = opened[m.id] ?? (i == messages.count - 1)
+                        // An owner message went to the agent that answered it (a hand-over can change it mid-thread).
+                        let to = messages[(i + 1)...].first { $0.sender == .agent }?.agent ?? t.agent
+                        MessageView(message: m, thread: t, machine: machine, subject: i == 0 ? t.title : nil, sentTo: to, collapsed: !open,
+                                    toggle: { withAnimation(.snappy) { opened[m.id] = !open } }) { att in
+                            // One carousel over every image and page in the thread, in message order.
+                            let all = messages.flatMap { $0.attachments.filter(\.isVisual) }
+                            viewer = ViewerItem(images: all, index: all.firstIndex(of: att) ?? 0, machine: machine)
                         }
+                        .padding(.vertical, 16)
                         .id(m.id)
                     }
                     if t.isWorking {
-                        WorkingLine(text: "\(t.agent.shortName) is on it. You get one reply when it is done.")
-                            .padding(.top, 4).id("working")
+                        if !messages.isEmpty { Hairline(inset: 0) }
+                        WorkingEntry(agent: t.agent, activity: t.activity).padding(.vertical, 16).id("working")
                     }
-                    if let to = t.handoffTo { handoffLine("Handed over to \(store.machineLabel(to.machine))", to: to) }
+                    if let to = t.handoffTo {
+                        handoffLine("Handed over to \(store.machineLabel(to.machine))", to: to).padding(.top, 10)
+                    }
                     if messages.isEmpty && store.inbox.errors[id.key] == nil && !t.isWorking {
                         ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
                     }
@@ -54,14 +70,24 @@ struct InboxThreadView: View {
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
-                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 16)
+                .padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 16)
             }
+            // Opens at the newest entry; a thread shorter than the screen still starts at the top.
+            .defaultScrollAnchor(.top, for: .alignment)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
             .background(T.canvas)
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: messages.count) { withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) } }
             .onChange(of: t.isWorking) { withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) } }
-            .onAppear { proxy.scrollTo("end", anchor: .bottom) }
+            // Messages often arrive after the first layout: then open at the start of the newest one.
+            .task(id: messages.first?.id) {
+                guard let last = messages.last?.id, messages.count > 1 else { return }
+                try? await Task.sleep(for: .milliseconds(120))
+                proxy.scrollTo(last, anchor: .top)
+            }
+            }
         }
+        .background(T.canvas)
         .keyboardBar {
             if t.done {
                 HStack {
@@ -74,21 +100,30 @@ struct InboxThreadView: View {
                 .glass(26)
                 .padding(.horizontal, 12).padding(.bottom, 6)
             } else {
-                ReplyBar(agent: t.agent, fresh: fresh) { text in
-                    store.replyInbox(id, text: text, fresh: fresh)
+                ReplyBar(agent: t.agent, others: others(t), fresh: fresh) { text, handTo in
+                    store.replyInbox(id, text: text, fresh: fresh, agent: handTo)
                     fresh = false
                 }
             }
         }
         .toolbarVisibility(.hidden, for: .tabBar)
+        // Marked read while it is open, also when the Mac connects after the thread opened.
+        .onChange(of: t.unread) { if t.unread { store.readInbox(id) } }
         .task(id: id) {
             store.loadInboxThread(id)
             store.readInbox(id)
+            nav.composeWorkspace = t.workspaceRef
         }
         .floatingHeader {
             BackButton()
         } center: {
-            HeaderTitle(title: t.agent.shortName, subtitle: place)
+            // Sticky: the subject on one line (cut with an ellipsis when long), the place under it.
+            VStack(spacing: 1) {
+                Text(t.title).font(.sans(16, .semibold, relativeTo: .headline)).foregroundStyle(T.ink)
+                    .lineLimit(1).truncationMode(.tail)
+                    .accessibilityAddTraits(.isHeader)
+                Text(place).font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2).lineLimit(1)
+            }
         } trailing: {
             CircleMenu(icon: "more-horiz", label: "Thread actions", items: menu(t))
         }
@@ -164,67 +199,82 @@ private struct MessageView: View {
     let message: InboxMessage
     let thread: InboxThread
     let machine: String
+    /// The thread's subject, for the first message only: its first line is not repeated under the subject.
+    var subject: String? = nil
+    /// For an owner message: the agent it went to.
+    var sentTo: Provider? = nil
+    /// Collapsed: the sender line and one line of the body, as in Gmail. Tap the sender line to toggle.
+    var collapsed = false
+    var toggle: () -> Void = {}
     var openImage: (InboxAttachment) -> Void
     @State private var blocks: [MdBlock]?
 
     var body: some View {
         switch message.sender {
-        case .owner: bubble
         case .system:
             Text(message.body).font(.sans(13)).foregroundStyle(T.ink2).multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity).padding(.horizontal, 12).padding(.vertical, 4)
-        case .agent: reply
+                .frame(maxWidth: .infinity).padding(.horizontal, 12)
+        case .owner, .agent: entry
         }
     }
 
-    private var bubble: some View {
-        HStack {
-            Spacer(minLength: 48)
-            VStack(alignment: .trailing, spacing: 4) {
-                Text(message.body).font(.sans(16)).foregroundStyle(T.ink)
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(T.accentSoft, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                Text(message.createdAt.inboxStamp).font(.sans(11, relativeTo: .caption2)).foregroundStyle(T.ink3)
+    /// Sender line (avatar, name, time), then the body as Markdown. The same for you and the agent.
+    private var entry: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                if message.sender == .owner { OwnerAvatar(size: 30) } else { AgentAvatar(provider: author, size: 30) }
+                // Email-style sender and recipient: "You to Antigravity", "Antigravity to you".
+                (Text(message.sender == .owner ? "You" : author.shortName).font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                 + Text(message.sender == .owner ? " to \(recipient.shortName)" : " to you").font(.sans(15)).foregroundStyle(T.ink3))
+                    .lineLimit(1)
+                if message.kind == .question { Tag(text: "Question", color: T.warning) }
+                Spacer(minLength: 6)
+                Text(message.createdAt.inboxStamp).font(.sans(12, relativeTo: .caption)).foregroundStyle(T.ink3).lineLimit(1)
             }
-        }
-    }
-
-    private var reply: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let w = InboxMath.worked(message.workedMs) ?? (message.synthesized ? nil : "under a minute") {
-                HStack(spacing: 6) {
-                    Icon("timer", size: 14, color: T.ink3)
-                    Text("\(thread.agent.shortName) worked \(w)").font(.sans(13)).foregroundStyle(T.ink2)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: toggle)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint(collapsed ? "Shows the message" : "Hides the message")
+            if collapsed {
+                // One line inside the margins; no ellipsis, it fades out at the right edge.
+                // The text sits in an overlay so its natural width never widens the entry.
+                Text("M").font(.sans(14)).hidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .leading) {
+                        Text(collapsedLine)
+                            .font(.sans(14)).foregroundStyle(T.ink2).lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .clipped()
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0.82), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(collapsedLine)
+                    .padding(.top, -4)
+                    .contentShape(Rectangle()).onTapGesture(perform: toggle)
+            } else {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach((blocks ?? []).indices, id: \.self) { MdBlockView(block: blocks![$0]) }
+                leftover
+                if let url = message.prURL, let pr = PRLink(string: url), !message.body.contains(url) {
+                    PRChip(pr: pr)
                 }
-                .padding(.leading, 4)
             }
-            Card(padding: 16) {
-                HStack(spacing: 10) {
-                    AgentAvatar(provider: thread.agent, size: 30)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("\(thread.agent.shortName) to you").font(.sans(15, .semibold)).foregroundStyle(T.ink)
-                        Text(message.createdAt.inboxStamp).font(.sans(12)).foregroundStyle(T.ink3).lineLimit(1)
-                    }
-                    Spacer(minLength: 6)
-                    if message.kind == .question { Tag(text: "Question", color: T.warning) }
-                }
-                .padding(.bottom, 12)
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach((blocks ?? []).indices, id: \.self) { MdBlockView(block: blocks![$0]) }
-                    leftover
-                    if let url = message.prURL, let pr = PRLink(string: url), !message.body.contains(url) {
-                        PRChip(pr: pr)
-                    }
-                }
-                .textSelection(.enabled)
+            .textSelection(.enabled)
             }
         }
         .environment(\.mdImageResolver, MdImageResolver { imgs in AnyView(gallery(imgs.map { attachment(for: $0) })) })
         .environment(\.openURL, OpenURLAction { Markdown.isAllowed($0) ? .systemAction : .discarded })
         .task(id: message.body) {
-            let b = message.body
+            let b = InboxMath.bodyUnderSubject(message.body, subject: subject)
             blocks = await Task.detached(priority: .userInitiated) { Markdown.parse(b) }.value
         }
+    }
+
+    /// The collapsed line: the body under the subject, or the whole body when the subject is all there is.
+    private var collapsedLine: String {
+        let under = InboxMath.snippet(InboxMath.bodyUnderSubject(message.body, subject: subject))
+        return under.isEmpty ? InboxMath.snippet(message.body) : under
     }
 
     private func attachment(for img: MdImage) -> (InboxAttachment, String)? {
@@ -238,7 +288,16 @@ private struct MessageView: View {
         let referenced = Set(message.body.components(separatedBy: "oasis-blob:").dropFirst().map { String($0.prefix { $0 != ")" && $0 != " " && $0 != ">" }) })
         let rest = message.attachments.filter { $0.isImage && !referenced.contains($0.sha256) }
         if !rest.isEmpty { gallery(rest.map { ($0, $0.name) }) }
+        // Standalone pages (charts) show inline, at their own height; tap opens the thread carousel.
+        ForEach(message.attachments.filter(\.isPage)) { a in
+            HTMLAttachmentCard(attachment: a, machine: machine) { openImage(a) }
+        }
     }
+
+    /// Who wrote an agent message: its own agent, else the thread's (older daemons).
+    private var author: Provider { message.agent ?? thread.agent }
+    /// Who an owner message went to.
+    private var recipient: Provider { sentTo ?? thread.agent }
 
     @ViewBuilder private func gallery(_ items: [(InboxAttachment, String)?]) -> some View {
         let shown = items.compactMap { $0 }
@@ -294,6 +353,7 @@ private struct SessionSheet: View {
                                     Spacer()
                                     if let a = r.startedAt { Text(a.inboxStamp).font(.sans(12)).foregroundStyle(T.ink3) }
                                 }
+                                if let w = InboxMath.worked(r.workedMs) { Text("Worked \(w)").font(.sans(13)).foregroundStyle(T.ink2) }
                                 if let code = r.exitCode { Text("Exit code \(code)").font(.mono(12)).foregroundStyle(T.ink2) }
                                 if !r.denials.isEmpty {
                                     Text("Denied: " + r.denials.joined(separator: ", ")).font(.sans(13)).foregroundStyle(T.warning)
@@ -326,5 +386,50 @@ private struct SessionSheet: View {
             Text(v).font(mono ? .mono(12) : .sans(16)).foregroundStyle(T.ink2).multilineTextAlignment(.trailing).lineLimit(2).truncationMode(.middle)
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
+    }
+}
+
+// MARK: - Thread pieces
+
+/// The last entry while a run is active: the agent's mark, "<Agent> is working" and what it is doing now.
+private struct WorkingEntry: View {
+    let agent: Provider
+    let activity: String?
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            AgentAvatar(provider: agent, size: 30)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text("\(agent.shortName) is working").font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                    TypingDots()
+                }
+                if let activity {
+                    Text(activity).font(.mono(12)).foregroundStyle(T.ink2).fixedSize(horizontal: false, vertical: true)
+                        .contentTransition(.opacity).animation(.snappy, value: activity)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// You: your Tailscale picture over your initial.
+private struct OwnerAvatar: View {
+    @Environment(AppStore.self) private var store
+    var size: CGFloat = 30
+    var body: some View {
+        let owner = store.tailnetOwner
+        ZStack {
+            // Soft, like the agents' marks: the initial in the accent on a light accent circle.
+            Text(String((owner?.name ?? (store.name.isEmpty ? "You" : store.name)).first ?? "Y").uppercased())
+                .font(.sans(size * 0.42, .semibold)).foregroundStyle(T.accent)
+                .frame(width: size, height: size)
+                .background(T.accent.opacity(0.14), in: Circle())
+            if let url = owner?.avatarURL {
+                AsyncImage(url: url) { img in img.resizable().scaledToFill() } placeholder: { Color.clear }
+                    .frame(width: size, height: size).clipShape(Circle())
+            }
+        }
+        .accessibilityHidden(true)
     }
 }

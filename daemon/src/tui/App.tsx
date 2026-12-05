@@ -84,6 +84,7 @@ function Connected(p: {
   const typing = useContext(TypingContext);
   const { client, error } = useDaemon();
   const { lane, screen } = p;
+  const [openThreadId, setOpenThreadId] = useState<string>();
 
   useInput((input) => {
     if (typing.current > 0) return;
@@ -106,6 +107,12 @@ function Connected(p: {
 
   const live = client.state.workspaces.filter((w) => !w.archived);
   const workspace = live.find((w) => w.id === p.wsId) ?? live[0];
+  const openThread = lane === "inbox" && screen.k === "lane" && openThreadId
+    ? client.state.threads.find((t) => t.id === openThreadId)
+    : undefined;
+  const headerWorkspace = openThread
+    ? (client.state.workspaces.find((w) => w.id === openThread.workspace) ?? workspace)
+    : workspace;
   const unread = unreadCounts(client);
   const back = () => p.setScreen({ k: "lane" });
 
@@ -121,7 +128,7 @@ function Connected(p: {
         <Text dimColor>  s Settings</Text>
       </Text>
       <Text dimColor>
-        {screen.k === "settings" ? "Settings" : screen.k === "picker" ? "Switch workspace" : LANE_NAMES[lane]} · workspace: {workspace ? workspace.name : "none"}
+        {screen.k === "settings" ? "Settings" : screen.k === "picker" ? "Switch workspace" : LANE_NAMES[lane]} · workspace: {headerWorkspace ? headerWorkspace.name : "none"}
         {client.closed ? " · reconnecting…" : ""}
       </Text>
     </Box>
@@ -184,7 +191,7 @@ function Connected(p: {
       case "inbox":
         return (
           <Box flexDirection="column">
-            <InboxLane client={client} workspace={workspace} />
+            <InboxLane client={client} workspace={workspace} onOpenThread={setOpenThreadId} />
             <Hint>1/2/3 lanes · w switch workspace · s settings · q quit</Hint>
           </Box>
         );
