@@ -58,6 +58,12 @@ export interface HandoffRef {
   thread: string;
 }
 
+/** Live tool activity shown while a run is queued or working. */
+export interface ThreadActivity {
+  text: string;
+  at: string;
+}
+
 export interface Thread {
   id: string;
   workspace: string;
@@ -67,6 +73,7 @@ export interface Thread {
   done: boolean;
   unread: number;
   last?: ThreadLast;
+  activity?: ThreadActivity;
   worked_ms?: number;
   pr_url?: string;
   forwarded_from?: string;
@@ -83,6 +90,7 @@ export interface Message {
   thread: string;
   seq: number;
   sender: MessageSender;
+  agent?: InboxAgent;
   kind: MessageKind;
   body: string;
   pr_url?: string;

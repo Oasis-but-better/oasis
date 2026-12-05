@@ -121,4 +121,51 @@ final class InboxProjectionTests: XCTestCase {
         XCTAssertEqual(InboxMath.worked(45_000), "under a minute")
         XCTAssertEqual(InboxMath.worked(60 * 60_000 * 3), "3 h 0 min")
     }
+
+    func testThreadActivityMapsAndEmptyIsNil() throws {
+        let j = JSON.parse(#"{"id":"t","workspace":"w","agent":"antigravity","status":"running","activity":{"text":"Editing src/a.ts","at":"2026-12-05T10:00:00Z"}}"#)!
+        XCTAssertEqual(try XCTUnwrap(Mapper.thread(j, machine: "m")).activity, "Editing src/a.ts")
+        let e = JSON.parse(#"{"id":"t","workspace":"w","agent":"antigravity","status":"replied","activity":{"text":"","at":"2026-12-05T10:00:00Z"}}"#)!
+        XCTAssertNil(try XCTUnwrap(Mapper.thread(e, machine: "m")).activity)
+        XCTAssertNil(try XCTUnwrap(Mapper.thread(thread("x"), machine: "m")).activity)
+    }
+
+    func testRunWorkedMsNeedsBothEnds() {
+        let s = Date(timeIntervalSince1970: 1000)
+        var r = InboxSession.Run(id: "r", state: "done", outcome: "replied", exitCode: 0, denials: [], startedAt: s, endedAt: nil)
+        XCTAssertNil(r.workedMs)
+        r.endedAt = s.addingTimeInterval(90)
+        XCTAssertEqual(r.workedMs, 90000)
+        XCTAssertEqual(InboxMath.worked(r.workedMs), InboxMath.worked(90000))
+    }
+
+    func testBodyUnderSubjectDropsOnlyARepeatedFirstLine() {
+        XCTAssertEqual(InboxMath.bodyUnderSubject("Fix it.\n\n## Check\n- a", subject: "Fix it."), "## Check\n- a")
+        XCTAssertEqual(InboxMath.bodyUnderSubject("Fix it.", subject: "Fix it."), "")
+        XCTAssertEqual(InboxMath.bodyUnderSubject("Other\nFix it.", subject: "Fix it."), "Other\nFix it.")
+        XCTAssertEqual(InboxMath.bodyUnderSubject("Fix it.\nmore", subject: nil), "Fix it.\nmore")
+    }
+
+    func testSnippetIsOnePlainLine() {
+        XCTAssertEqual(InboxMath.snippet("## Where\n- Work **only** in `wt`\n\n| a |\n![x](y)\nDone."), "Where Work only in wt Done.")
+    }
+
+    func testMessageAgentAndPages() throws {
+        let j = JSON.parse(#"{"id":"m","thread":"t","sender":"agent","kind":"reply","body":"Done","agent":"claude-code","attachments":[{"id":"a","sha256":"s","name":"chart.html","mime":"text/html","bytes":10}]}"#)!
+        let m = try XCTUnwrap(Mapper.message(j))
+        XCTAssertEqual(m.agent, .claude)
+        XCTAssertTrue(m.attachments[0].isPage)
+        XCTAssertTrue(m.attachments[0].isVisual)
+        XCTAssertFalse(m.attachments[0].isImage)
+        let old = try XCTUnwrap(Mapper.message(JSON.parse(#"{"id":"m","thread":"t","sender":"agent","body":"x"}"#)!))
+        XCTAssertNil(old.agent)
+    }
+
+    func testPagesAreLockedDown() {
+        let s = HTMLPageView.lockedDown("<html><head><title>x</title></head><body>hi</body></html>")
+        XCTAssertTrue(s.contains("Content-Security-Policy"))
+        XCTAssertTrue(s.contains("default-src 'none'"))
+        XCTAssertLessThan(s.range(of: "Content-Security-Policy")!.lowerBound, s.range(of: "<title>")!.lowerBound)
+        XCTAssertTrue(HTMLPageView.lockedDown("<svg></svg>").hasPrefix("<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\""))
+    }
 }

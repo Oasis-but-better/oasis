@@ -84,12 +84,16 @@ struct Composer: View {
         guard let p = mentionPrefix else { return [] }
         return enabled.filter { p.isEmpty || $0.shortName.lowercased().hasPrefix(p) }
     }
+    /// The workspace chip shows while you write a job: focused, an agent picked, or text typed.
+    private var expanded: Bool { focused || agent != nil || !text.isEmpty || picking }
     private var canSend: Bool { target != nil && live && agent != nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending }
 
     var body: some View {
         VStack(spacing: 8) {
             if mentionPrefix != nil { picker }
             VStack(alignment: .leading, spacing: 8) {
+                // At rest the bar is one line; the target shows once you start a job.
+                if expanded {
                 HStack(spacing: 8) {
                     workspaceChip
                     if let agent {
@@ -106,6 +110,7 @@ struct Composer: View {
                 }
                 if let line = offlineNote ?? note {
                     Text(line).font(.sans(13)).foregroundStyle(offlineNote != nil ? T.danger : T.ink2).padding(.leading, 4)
+                }
                 }
                 HStack(spacing: 10) {
                     TextField(agent.map { "What should \($0.shortName) do?" } ?? "Type @ to pick an agent", text: $text, axis: .vertical)
@@ -126,6 +131,7 @@ struct Composer: View {
         }
         .padding(.horizontal, 12).padding(.bottom, 6).padding(.top, 4)
         .animation(.snappy(duration: 0.2), value: mentionPrefix != nil)
+        .animation(.snappy(duration: 0.2), value: expanded)
         .sheet(isPresented: $picking) { workspacePicker }
         .onChange(of: nav.composeWorkspace) { picked = nil }
     }
@@ -215,20 +221,50 @@ struct Composer: View {
 /// The reply bar of a thread.
 struct ReplyBar: View {
     let agent: Provider
+    /// The other agents on in this workspace: `@` hands the thread to one of them.
+    var others: [Provider] = []
     var fresh = false
-    var onSend: (String) -> Void
+    /// The text, and the agent to hand over to (nil: reply to the current one).
+    var onSend: (String, Provider?) -> Void
     @State private var text = ""
+    @State private var handTo: Provider?
     @FocusState private var focused: Bool
 
     private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var placeholder: String {
+        if let handTo { return "Brief \(handTo.shortName) on what to pick up" }
+        return others.isEmpty ? "Reply to \(agent.shortName)" : "Reply to \(agent.shortName), or @ to hand over"
+    }
+    /// The partial name after a trailing `@`, while no hand-over is picked.
+    private var mention: String? {
+        guard handTo == nil, !others.isEmpty, let at = text.lastIndex(of: "@") else { return nil }
+        let tail = text[text.index(after: at)...]
+        return tail.contains(" ") ? nil : String(tail).lowercased()
+    }
+    private var matches: [Provider] {
+        guard let m = mention else { return [] }
+        return others.filter { m.isEmpty || $0.shortName.lowercased().hasPrefix(m) }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if fresh {
                 Text("Your next reply starts a new session").font(.sans(12)).foregroundStyle(T.ink2).padding(.horizontal, 16)
             }
+            if mention != nil { handoverPicker }
+            if let handTo {
+                HStack(spacing: 6) {
+                    AgentAvatar(provider: handTo, size: 20)
+                    Text("Hand over to \(handTo.shortName)").font(.sans(14, .semibold)).foregroundStyle(T.ink)
+                    Button { self.handTo = nil } label: { Icon("xmark", size: 14, color: T.ink2) }
+                        .buttonStyle(.plain).accessibilityLabel("Keep \(agent.shortName)")
+                }
+                .padding(.leading, 6).padding(.trailing, 10).frame(height: 30)
+                .background(T.well, in: Capsule())
+                .padding(.horizontal, 14)
+            }
             HStack(spacing: 10) {
-                TextField("Reply to \(agent.shortName)", text: $text, axis: .vertical)
+                TextField(placeholder, text: $text, axis: .vertical)
                     .font(.sans(16)).lineLimit(1...5).focused($focused).submitLabel(.send).onSubmit(send)
                 Button(action: send) {
                     Icon("arrow-up", size: 21, color: canSend ? T.onAccent : T.ink3)
@@ -245,10 +281,43 @@ struct ReplyBar: View {
         .padding(.horizontal, 12).padding(.bottom, 6).padding(.top, 4)
     }
 
+    private var handoverPicker: some View {
+        VStack(spacing: 0) {
+            if matches.isEmpty {
+                Text("No other agent matches.").font(.sans(14)).foregroundStyle(T.ink2).padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ForEach(Array(matches.enumerated()), id: \.element) { i, p in
+                if i > 0 { Hairline(inset: 0) }
+                Button { pick(p) } label: {
+                    HStack(spacing: 10) {
+                        AgentAvatar(provider: p, size: 26)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Hand over to \(p.shortName)").font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                            Text("\(p.shortName) picks up this thread with its history").font(.sans(12)).foregroundStyle(T.ink2)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .glass(20)
+        .padding(.horizontal, 2)
+    }
+
+    /// Picking drops the typed `@name` and sets the hand-over chip.
+    private func pick(_ p: Provider) {
+        if let at = text.lastIndex(of: "@") { text = String(text[..<at]).trimmingCharacters(in: .whitespaces) }
+        handTo = p
+        Haptics.play(.tap)
+    }
+
     private func send() {
         Haptics.play(.tap)
         guard canSend else { return }
-        onSend(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        onSend(text.trimmingCharacters(in: .whitespacesAndNewlines), handTo)
         text = ""
+        handTo = nil
     }
 }

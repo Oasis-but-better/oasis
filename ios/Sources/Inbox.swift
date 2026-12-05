@@ -15,6 +15,10 @@ struct InboxAttachment: Identifiable, Hashable {
     var width: Int?
     var height: Int?
     var isImage: Bool { mime.hasPrefix("image/") }
+    /// A standalone HTML page (a chart or small visual) the agent attached.
+    var isPage: Bool { mime == "text/html" }
+    /// Shown in the thread viewer's carousel: images and pages.
+    var isVisual: Bool { isImage || isPage }
 }
 
 struct InboxMessage: Identifiable, Hashable {
@@ -32,6 +36,8 @@ struct InboxMessage: Identifiable, Hashable {
     var attachments: [InboxAttachment]
     var createdAt: Date
     var readAt: Date?
+    /// The agent that wrote an agent message; nil for older daemons (then the thread's agent).
+    var agent: Provider? = nil
 }
 
 struct InboxThread: Identifiable, Hashable {
@@ -58,6 +64,8 @@ struct InboxThread: Identifiable, Hashable {
     var handoffFrom: HandoffLink?
     /// Set on the source thread once it was handed over: the new thread on the other Mac.
     var handoffTo: HandoffLink?
+    /// What the agent is doing now, while a run is active ("Editing src/app.ts"). Nil when idle or unknown.
+    var activity: String? = nil
 
     var isWorking: Bool { status == .working || status == .queued }
     var ref: ThreadRef { ThreadRef(machine: machine, id: id) }
@@ -73,6 +81,11 @@ struct InboxSession: Equatable {
         var denials: [String]
         var startedAt: Date?
         var endedAt: Date?
+        /// How long the run took, for Session details. Nil while it runs.
+        var workedMs: Int? {
+            guard let s = startedAt, let e = endedAt, e >= s else { return nil }
+            return Int(e.timeIntervalSince(s) * 1000)
+        }
     }
     var thread: String
     var machine: String = ""
@@ -119,6 +132,26 @@ enum InboxMath {
     }
 
     /// "Worked 14 min": nil when unknown, "under a minute" below 60 s, minutes up to two hours, then hours.
+    /// A message body without its first line when that line is the thread's subject (shown above it already).
+    static func bodyUnderSubject(_ body: String, subject: String?) -> String {
+        guard let subject, !subject.isEmpty else { return body }
+        var lines = body.components(separatedBy: "\n")
+        guard let first = lines.first, first.trimmingCharacters(in: .whitespaces) == subject.trimmingCharacters(in: .whitespaces) else { return body }
+        lines.removeFirst()
+        while let l = lines.first, l.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeFirst() }
+        return lines.joined(separator: "\n")
+    }
+
+    /// One plain line of a Markdown body for a collapsed message: marks dropped, lines joined.
+    static func snippet(_ body: String) -> String {
+        body.split(separator: "\n")
+            .map { $0.replacingOccurrences(of: #"^\s*(#{1,6}|[-*+]|\d+[.)]|>)\s+"#, with: "", options: .regularExpression)
+                     .replacingOccurrences(of: #"[*_`~]+"#, with: "", options: .regularExpression)
+                     .trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("|") && !$0.hasPrefix("!") }
+            .joined(separator: " ")
+    }
+
     static func worked(_ ms: Int?) -> String? {
         guard let ms else { return nil }
         if ms < 60_000 { return "under a minute" }
@@ -195,11 +228,13 @@ extension AppStore {
         return ref
     }
 
-    func replyInbox(_ thread: ThreadRef, text: String, fresh: Bool = false) {
+    /// `agent`: hand the thread over to another agent with this reply (it must be on in the workspace).
+    func replyInbox(_ thread: ThreadRef, text: String, fresh: Bool = false, agent: Provider? = nil) {
         #if DEBUG
-        if inbox.fixtureMode { InboxFixtures.reply(thread: thread, text: text, in: self); return }
+        if inbox.fixtureMode { InboxFixtures.reply(thread: thread, text: text, handTo: agent, in: self); return }
         #endif
-        live?.command("inbox.reply", .obj(["thread": .string(thread.id), "text": .string(text), "fresh": fresh ? .bool(true) : nil]),
+        live?.command("inbox.reply", .obj(["thread": .string(thread.id), "text": .string(text), "fresh": fresh ? .bool(true) : nil,
+                                            "agent": agent.map { .string($0.wire) }]),
                       machine: thread.machine, label: "Reply")
     }
 
@@ -240,7 +275,7 @@ extension AppStore {
         #if DEBUG
         if inbox.fixtureMode { return }
         #endif
-        live?.command("inbox.read", .obj(["thread": .string(thread.id)]), machine: thread.machine)
+        live?.command("inbox.read", .obj(["thread": .string(thread.id)]), machine: thread.machine, quiet: true)
     }
 
     /// `inbox.threads` without `workspace` on every live Mac: the pages merge into one list. Offline Macs keep their cache.

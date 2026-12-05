@@ -93,6 +93,22 @@ describe("TextField", () => {
     expect(lastFrame()).toContain("ab");
     expect(lastFrame()).not.toContain("abc");
   });
+
+  it("@ opens the picker only at the start of a word", async () => {
+    const at: string[] = [];
+    const { stdin, lastFrame } = render(wrap(services(), <TextField label="Reply:" onSubmit={() => {}} onAt={(v) => at.push(v)} />));
+    stdin.write("me");
+    await wait();
+    stdin.write("@");
+    await wait();
+    stdin.write("x.dev ");
+    await wait();
+    expect(lastFrame()).toContain("me@x.dev");
+    expect(at).toEqual([]);
+    stdin.write("@");
+    await wait();
+    expect(at).toEqual(["me@x.dev "]);
+  });
 });
 
 describe("Pick", () => {

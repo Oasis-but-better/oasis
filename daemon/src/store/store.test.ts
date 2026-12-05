@@ -146,7 +146,31 @@ describe("migration 7: thread_handoff", () => {
     expect(db.prepare("SELECT handoff_from FROM threads").get()).toEqual({ handoff_from: '{"machine":"m","thread":"t"}' });
     db.close();
     store = new Store({ dataDir: dir, clock: fixedClock(), knownSecrets: () => [] });
-    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(7);
+    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(9);
+  });
+});
+
+describe("migration 9: messages_agent", () => {
+  it("applies on a migration-8 database and backfills agent messages from threads.agent", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { MIGRATIONS } = await import("./schema.ts");
+    store.close();
+    const db = new DatabaseSync(":memory:");
+    for (const m of MIGRATIONS.filter((x) => x.id <= 8)) db.exec(m.sql);
+    db.prepare("INSERT INTO threads (id, workspace, agent, title, status, created_at, updated_at) VALUES ('th', 'w', 'claude-code', 't', 'replied', 't', 't')").run();
+    db.prepare("INSERT INTO messages (id, thread, seq, sender, kind, body, created_at) VALUES ('m1', 'th', 1, 'owner', 'ask', 'hi', 't')").run();
+    db.prepare("INSERT INTO messages (id, thread, seq, sender, kind, body, created_at) VALUES ('m2', 'th', 2, 'agent', 'reply', 'hello', 't')").run();
+    db.prepare("INSERT INTO messages (id, thread, seq, sender, kind, body, created_at) VALUES ('m3', 'th', 3, 'system', 'note', 'note', 't')").run();
+    db.exec(MIGRATIONS.find((m) => m.id === 9)!.sql);
+    const rows = db.prepare("SELECT id, agent FROM messages ORDER BY seq").all() as { id: string; agent: string | null }[];
+    expect(rows).toEqual([
+      { id: "m1", agent: null },
+      { id: "m2", agent: "claude-code" },
+      { id: "m3", agent: null },
+    ]);
+    db.close();
+    store = new Store({ dataDir: dir, clock: fixedClock(), knownSecrets: () => [] });
+    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(9);
   });
 });
 
