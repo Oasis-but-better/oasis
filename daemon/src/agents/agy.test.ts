@@ -56,6 +56,25 @@ describe("agy parser on recorded fixtures", () => {
   it("ignores lines that are not JSON", () => {
     expect(agy.parse("jetski: warning")).toEqual([]);
   });
+
+  it("maps tool steps to activity, relativizes paths, and ignores Oasis MCP tools", () => {
+    const acts = readFileSync(new URL("./fixtures/agy-mcp-reply.ndjson", import.meta.url), "utf8")
+      .split("\n")
+      .flatMap((l) => agy.parse(l, "/home/user/Scratch/oasis-e2e"))
+      .filter((e) => e.kind === "activity")
+      .map((e) => (e as { text: string }).text);
+    expect(acts).toEqual([
+      "Reading README.md",
+      "Reading /home/user/.gemini/antigravity-cli/mcp/oasis-dev/reply.json",
+    ]);
+    const tool = (tool_name: string, parameters: Record<string, unknown>, state = "ACTIVE") =>
+      agy.parse(JSON.stringify({ event: "step_update", step_update: { step_type: "tool", state, tool_name, tool_info: { name: tool_name, parameters } } }), "/repo");
+    expect(tool("edit_file", { Path: "/repo/src/a.ts" })).toEqual([{ kind: "activity", text: "Editing src/a.ts" }]);
+    expect(tool("run_command", { CommandLine: "npx vitest run\necho done" })).toEqual([{ kind: "activity", text: "Running npx vitest run" }]);
+    expect(tool("grep_search", { Query: "ignoredClash" })).toEqual([{ kind: "activity", text: "Searching for ignoredClash" }]);
+    expect(tool("custom_tool", {})).toEqual([{ kind: "activity", text: "Using custom_tool" }]);
+    expect(tool("read_file", { Path: "/repo/src/a.ts" }, "DONE")).toEqual([]);
+  });
 });
 
 describe("agy argv", () => {

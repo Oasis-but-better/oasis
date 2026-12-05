@@ -6,6 +6,7 @@
 
 import type { Runner } from "../cli/runner.ts";
 import { MCP_TOOLS } from "../mcp/server.ts";
+import { agyToolActivity } from "./activity.ts";
 import { parseJson, type Adapter, type AgentEvent, type McpLaunch } from "./adapter.ts";
 
 /**
@@ -42,7 +43,7 @@ export function agyAdapter(opts: { mcpName?: string; run?: Runner; model?: strin
       };
     },
 
-    parse(line) {
+    parse(line, cwd) {
       const o = parseJson(line);
       if (!o) return [];
       const out: AgentEvent[] = [];
@@ -52,8 +53,21 @@ export function agyAdapter(opts: { mcpName?: string; run?: Runner; model?: strin
       }
       if (o.event === "step_update") {
         // A resumed conversation prints no init line: the id is on every step.
-        const id = (o.step_update as { conversation_id?: unknown } | undefined)?.conversation_id;
-        if (typeof id === "string") out.push({ kind: "session_id", id });
+        const step = o.step_update as {
+          conversation_id?: unknown;
+          step_type?: unknown;
+          state?: unknown;
+          tool_name?: unknown;
+          tool_info?: { name?: unknown; parameters?: Record<string, unknown> };
+        } | undefined;
+        if (typeof step?.conversation_id === "string") out.push({ kind: "session_id", id: step.conversation_id });
+        if (step?.step_type === "tool" && step.state === "ACTIVE") {
+          const toolName = typeof step.tool_name === "string" ? step.tool_name : typeof step.tool_info?.name === "string" ? step.tool_info.name : undefined;
+          if (toolName) {
+            const text = agyToolActivity(toolName, step.tool_info?.parameters, cwd);
+            if (text) out.push({ kind: "activity", text });
+          }
+        }
       }
       if (o.event === "result") {
         const r = (o.result ?? {}) as { conversation_id?: unknown; status?: unknown; response?: unknown; error?: unknown; denied_actions?: unknown };

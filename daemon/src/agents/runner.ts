@@ -327,6 +327,7 @@ export class Runner {
     const denials = new Set<string>();
     let sessionSeen = false;
     let limit = false;
+    let lastActivityAt = -Infinity;
     let result: { text: string; is_error: boolean } | undefined;
     let stderrTail: string[] = [];
     const onEvents = (events: AgentEvent[]) => {
@@ -335,6 +336,13 @@ export class Runner {
           sessionSeen = true;
           inbox.setRunSession(run.id, e.id);
           inbox.setSession(t.id, e.id);
+        } else if (e.kind === "activity") {
+          const nowMs = this.d.clock.now().getTime();
+          if (nowMs - lastActivityAt >= 1000) {
+            lastActivityAt = nowMs;
+            inbox.setActivity(t.id, e.text);
+            inbox.publish(undefined, t.id);
+          }
         } else if (e.kind === "denial") denials.add(e.tool);
         else if (e.kind === "limit") limit = true;
         else if (e.kind === "result") result = { text: e.text, is_error: e.is_error };
@@ -354,7 +362,7 @@ export class Runner {
         cwd: ws.folder,
         onLine: (line) => {
           try { writeSync(logFd, `${line}\n`); } catch { /* log closed */ }
-          onEvents(l.adapter.parse(line));
+          onEvents(l.adapter.parse(line, ws.folder));
         },
         onStderrLine: (line) => {
           stderrTail = [...stderrTail, line].slice(-5);
@@ -449,6 +457,7 @@ export class Runner {
       if (f.note) added.push(inbox.addMessage({ thread: run.thread, sender: "system", kind: "note", body: f.note, run: run.id }));
       if (f.denials) added.push(inbox.addMessage({ thread: run.thread, sender: "system", kind: "note", body: f.denials, run: run.id }));
       inbox.endRun(run.id, f.outcome, f.exitCode);
+      inbox.clearActivity(run.thread);
       if (!f.retry) inbox.setStatus(run.thread, f.status);
       inbox.publish(undefined, run.thread, added);
     });

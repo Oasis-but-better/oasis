@@ -23,7 +23,7 @@ export function visibleThreads(threads: ThreadT[], filter: InboxFilter): ThreadT
 type Mode = { m: "list" } | { m: "pick" } | { m: "pickWs"; agent: InboxAgent } | { m: "text"; agent: InboxAgent; ws: Workspace } | { m: "thread"; id: string };
 
 /** `workspace` is the current workspace: the default for a new ask. Rows come from every workspace. */
-export function InboxLane({ client, workspace }: { client: DaemonClient; workspace: Workspace | undefined }) {
+export function InboxLane({ client, workspace, onOpenThread }: { client: DaemonClient; workspace: Workspace | undefined; onOpenThread?: (threadId: string | undefined) => void }) {
   const [filter, setFilter] = useState<InboxFilter>("all");
   const [mode, setMode] = useState<Mode>({ m: "list" });
   const [error, setError] = useState<string>();
@@ -31,6 +31,11 @@ export function InboxLane({ client, workspace }: { client: DaemonClient; workspa
   useEffect(() => {
     void client.readInboxThreads(undefined, filter);
   }, [client, filter]);
+  const openThreadId = mode.m === "thread" ? mode.id : undefined;
+  useEffect(() => {
+    onOpenThread?.(openThreadId);
+    return () => onOpenThread?.(undefined);
+  }, [onOpenThread, openThreadId]);
 
   const live = client.state.workspaces.filter((w) => !w.archived);
   const nameOf = (id: string) => client.state.workspaces.find((w) => w.id === id)?.name ?? id;
@@ -112,14 +117,15 @@ export function InboxLane({ client, workspace }: { client: DaemonClient; workspa
 
 function Row({ t, sel, workspace }: { t: ThreadT; sel: boolean; workspace: string }) {
   const busy = t.status === "working" || t.status === "queued";
-  const snippet = busy ? `${agentName(t.agent)} is on it` : (t.last?.sender === "owner" ? "Sent" : t.last?.preview ?? "");
+  const snippet = busy ? (t.activity?.text ?? `${agentName(t.agent)} is working`) : (t.last?.sender === "owner" ? "Sent" : t.last?.preview ?? "");
   return (
     <Box flexDirection="column">
       <Text bold={sel}>
         <Text color="cyan">{t.unread > 0 ? "● " : "  "}</Text>
-        {agentName(t.agent).padEnd(11)}
-        <Text color="magenta">{workspace.slice(0, 14).padEnd(15)}</Text>
-        <Text dimColor>{relTime(t.updated_at).padEnd(5)}</Text>
+        {agentName(t.agent)}
+        <Text dimColor> · </Text>
+        <Text color="magenta">{workspace.slice(0, 14)}</Text>
+        <Text dimColor>{"  "}{relTime(t.updated_at).padEnd(5)}</Text>
         {firstLine(t.title)}
         {t.done ? <Text dimColor>  done</Text> : null}
       </Text>

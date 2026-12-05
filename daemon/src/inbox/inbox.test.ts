@@ -7,6 +7,7 @@ import { fixedClock } from "../core/clock.ts";
 import type { BusTopics } from "../core/interfaces.ts";
 import { parseCommandFrame } from "../contract/guards.ts";
 import { Store } from "../store/index.ts";
+import { MIGRATIONS } from "../store/schema.ts";
 import { InboxStore } from "./store.ts";
 import { leadPreviewOf, previewOf, titleOf } from "./status.ts";
 
@@ -36,7 +37,16 @@ describe("migration 4", () => {
   it("creates the inbox tables and records itself", () => {
     const tables = (store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name);
     for (const t of ["threads", "messages", "attachments", "runs"]) expect(tables).toContain(t);
-    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(7);
+    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(8);
+  });
+
+  it("migration 8 strips backticks from titles starting with Handed over from ", () => {
+    const a = mk("Handed over from `MacBook Pro`: fix `foo`");
+    const b = mk("Fix `foo` in README");
+    const m8 = MIGRATIONS.find((m) => m.id === 8)!;
+    store.db.exec(m8.sql);
+    expect(inbox.thread(a.id)!.title).toBe("Handed over from MacBook Pro: fix foo");
+    expect(inbox.thread(b.id)!.title).toBe("Fix `foo` in README");
   });
 
   it("rejects an unknown status or sender", () => {
@@ -69,6 +79,15 @@ describe("titles and previews", () => {
     expect(leadPreviewOf("Done. You said: Fix it\n\n| Check | Result |\n|---|---|\n| tests | pass |\n\n- [x] Fix the bug\n\n```ts\nconst a = 1;\n```")).toBe("Done. You said: Fix it");
     expect(leadPreviewOf("![shot](oasis-blob:abc)\n\nHere is the **result**.\n\n```\ncode\n```\n\nmore")).toBe("Here is the result.");
     expect(leadPreviewOf("| a | b |\n|---|---|\n| 1 | 2 |")).toBe("a b 1 2");
+  });
+
+  it("cuts previews at a word boundary before the limit without an ellipsis (U7)", () => {
+    const long = `${"alpha ".repeat(22)}supercalifragilisticexpialidocious`;
+    const p = previewOf(long);
+    expect(p.length).toBeLessThanOrEqual(140);
+    expect(p).toBe("alpha ".repeat(22).trimEnd());
+    expect(p).not.toContain("…");
+    expect(leadPreviewOf(`${long}\n\n\`\`\`\ncode\n\`\`\``)).toBe(p);
   });
 });
 

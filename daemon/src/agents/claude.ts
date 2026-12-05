@@ -1,6 +1,7 @@
 // Claude Code in print mode: `claude -p --output-format stream-json --verbose`.
 
 import { MCP_SERVER_NAME, MCP_TOOLS } from "../mcp/server.ts";
+import { claudeToolActivity } from "./activity.ts";
 import { parseJson, type Adapter, type AgentEvent } from "./adapter.ts";
 
 export const CLAUDE_ALLOWED_TOOLS = MCP_TOOLS.map((t) => `mcp__${MCP_SERVER_NAME}__${t}`);
@@ -36,11 +37,22 @@ export const claudeAdapter: Adapter = {
     };
   },
 
-  parse(line) {
+  parse(line, cwd) {
     const o = parseJson(line);
     if (!o) return [];
     const out: AgentEvent[] = [];
     if (o.type === "system" && o.subtype === "init" && str(o.session_id)) out.push({ kind: "session_id", id: o.session_id as string });
+    if (o.type === "assistant") {
+      const content = (o.message as { content?: unknown } | undefined)?.content;
+      if (Array.isArray(content)) {
+        for (const block of content as { type?: unknown; name?: unknown; input?: Record<string, unknown> }[]) {
+          if (block?.type === "tool_use" && typeof block.name === "string") {
+            const text = claudeToolActivity(block.name, block.input, cwd);
+            if (text) out.push({ kind: "activity", text });
+          }
+        }
+      }
+    }
     if (o.type === "rate_limit_event") {
       const info = o.rate_limit_info as { status?: unknown } | undefined;
       if (info && info.status !== "allowed" && info.status !== "allowed_warning") out.push({ kind: "limit", message: str(info.status) ?? "rate limited" });

@@ -530,6 +530,63 @@ describe("setup errors", () => {
   });
 });
 
+describe("live activity", () => {
+  it("throttles activity updates to at most once per second and clears when the run ends", async () => {
+    let nowMs = Date.parse("2026-12-05T00:00:00.000Z");
+    const clock = { now: () => new Date(nowMs) };
+    const bus = createBus<BusTopics>();
+    const threadFrames: { status: string; activity?: { text: string; at: string } }[] = [];
+    bus.on("state", (f) => {
+      if (f.entity === "thread") threadFrames.push(f.value as { status: string; activity?: { text: string; at: string } });
+    });
+    const localInbox = new InboxStore(store, clock, bus);
+    let sendLine!: (l: string) => void;
+    let finishProc!: () => void;
+    const localSpawner: Spawner = (_inv, o) => {
+      sendLine = o.onLine;
+      return {
+        pid: 4242,
+        kill() { finishProc(); },
+        exited: new Promise<ProcessExit>((r) => { finishProc = () => r({ code: 0, signal: null }); }),
+      };
+    };
+    const r = new Runner({
+      store, inbox: localInbox, bus, clock,
+      adapters: { "claude-code": claudeAdapter, antigravity: claudeAdapter },
+      resolveBin: async () => "/bin/claude", url: () => "ws://x", mcpCommand: { command: "n", args: [] }, spawner: localSpawner,
+    });
+    const th = localInbox.createThread({ workspace: "w1", agent: "claude-code", title: "check" });
+    localInbox.addMessage({ thread: th.id, sender: "owner", kind: "ask", body: "check" });
+    r.kick(th.id);
+    await until(() => sendLine !== undefined);
+
+    const toolLine = (name: string, file: string) =>
+      JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name, input: { file_path: join(dir, file) } }] } });
+
+    sendLine(toolLine("Read", "a.ts"));
+    expect(localInbox.view(th.id).activity?.text).toBe("Reading a.ts");
+
+    nowMs += 500;
+    sendLine(toolLine("Read", "b.ts"));
+    expect(localInbox.view(th.id).activity?.text).toBe("Reading a.ts");
+
+    nowMs += 600;
+    sendLine(toolLine("Edit", "c.ts"));
+    expect(localInbox.view(th.id).activity?.text).toBe("Editing c.ts");
+
+    sendLine(result("All done."));
+    finishProc();
+    await r.idle();
+
+    expect(localInbox.view(th.id).status).toBe("replied");
+    expect(localInbox.view(th.id).activity).toBeUndefined();
+    expect(threadFrames.some((f) => f.activity?.text === "Reading a.ts")).toBe(true);
+    expect(threadFrames.some((f) => f.activity?.text === "Reading b.ts")).toBe(false);
+    expect(threadFrames.some((f) => f.activity?.text === "Editing c.ts")).toBe(true);
+    expect(threadFrames.at(-1)?.activity).toBeUndefined();
+  });
+});
+
 async function until(p: () => boolean, ms = 3000): Promise<void> {
   const end = Date.now() + ms;
   while (Date.now() < end) {

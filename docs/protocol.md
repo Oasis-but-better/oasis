@@ -70,7 +70,7 @@ The owner tags an agent in a workspace (`@Claude`, `@Antigravity`) and sends an 
 
 | Entity | Id | Value |
 |---|---|---|
-| `thread` | thread id | `{ id, workspace, agent, title, status, done, unread, last: { sender, kind, preview, at }, worked_ms?, pr_url?, forwarded_from?, handoff_from?: { machine, thread }, handoff_to?: { machine, thread }, created_at, updated_at }`. `handoff_from` and `handoff_to` are set by a [handover](#handover): the machine id and the thread id on the other Mac |
+| `thread` | thread id | `{ id, workspace, agent, title, status, done, unread, last: { sender, kind, preview, at }, activity?: { text, at }, worked_ms?, pr_url?, forwarded_from?, handoff_from?: { machine, thread }, handoff_to?: { machine, thread }, created_at, updated_at }`. `handoff_from` and `handoff_to` are set by a [handover](#handover): the machine id and the thread id on the other Mac |
 | `message` | message id | `{ id, thread, seq, sender, kind, body, pr_url?, worked_ms?, synthesized, attachments: [{ id, sha256, name, mime, bytes, width?, height? }], created_at, read_at? }` |
 | `inbox_threads` (read) | `<workspace or empty>\|<filter>\|<cursor or 0>` | `{ workspace?, filter, threads: Thread[], next_cursor? }`, 50 per page, newest first |
 | `inbox_thread` (read) | thread id | `{ thread: Thread, messages: Message[] }` |
@@ -78,7 +78,7 @@ The owner tags an agent in a workspace (`@Claude`, `@Antigravity`) and sends an 
 | `inbox_search` (read) | `<workspace or empty>\|<query>\|<limit>` | `{ query, hits: [{ thread, workspace, title, message, sender, snippet, at }] }`, newest first |
 | `blob` (read) | `<sha256>\|<offset>` | `{ sha256, mime, bytes, offset, data (base64, 1 MiB at most), eof }` |
 
-- `agent` is `claude-code` or `antigravity`. `status` is `queued`, `working` ("<Agent> is on it"), `replied`, `question`, `failed` or `stopped`. `done` is separate from `status`. `sender` is `owner`, `agent` or `system`; `kind` is `ask`, `reply`, `question` or `note`.
+- `agent` is `claude-code` or `antigravity`. `status` is `queued`, `working` ("<Agent> is working"), `replied`, `question`, `failed` or `stopped`. `done` is separate from `status`. `sender` is `owner`, `agent` or `system`; `kind` is `ask`, `reply`, `question` or `note`. `activity` is set from tool steps while a run is queued or working (at most once a second) and cleared when the run ends.
 - `preview` is plain text, Markdown stripped, at most 140 characters. It takes the lead of the last message and leaves out tables, code blocks and image lines. Paragraphs, headings and list items are joined with " · " (a space after a sentence or a colon). `title` is the first line of the first message, at most 200 characters. Both are cut at a sentence end or a word, never with an ellipsis. `unread` counts agent and system messages with no `read_at`.
 - `worked_ms` on an agent message is the sum of run durations since the last owner message. On a thread it is the latest agent message's.
 - `synthesized: true` marks a reply the daemon made from the agent's final text because the agent ended without calling `reply` or `ask`.

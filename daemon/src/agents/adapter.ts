@@ -36,6 +36,7 @@ export interface Invocation {
 
 export type AgentEvent =
   | { kind: "session_id"; id: string }
+  | { kind: "activity"; text: string }
   | { kind: "result"; text: string; is_error: boolean }
   | { kind: "denial"; tool: string }
   | { kind: "limit"; message?: string }
@@ -49,7 +50,7 @@ export interface Adapter {
   /** Before the process starts: setup an agent needs once (it may throw; the run then fails with a note). */
   prepare?(turn: Turn): Promise<void>;
   /** One stdout line. Lines that are not JSON or not known give no events. */
-  parse(line: string): AgentEvent[];
+  parse(line: string, cwd?: string): AgentEvent[];
   /** One stderr line, for agents that report denials there. */
   parseStderr?(line: string): AgentEvent[];
   /** The command the owner can paste to continue the session by hand. */
