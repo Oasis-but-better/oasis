@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import type {
   Attachment, HandoffRef, InboxAgent, InboxFilter, InboxRunRow, InboxSession, InboxThreadView, InboxThreadsPage, Message, MessageKind, MessageSender,
-  RunOutcome, SearchHit, Thread, ThreadStatus,
+  RunOutcome, SearchHit, Thread, ThreadActivity, ThreadStatus,
 } from "../contract/index.ts";
 import { INBOX_PAGE, SNAPSHOT_THREADS_MAX } from "../contract/index.ts";
 import type { Bus, Clock } from "../core/interfaces.ts";
@@ -81,6 +81,8 @@ export interface NewMessage {
 const DAY_MS = 86_400_000;
 
 export class InboxStore {
+  private readonly activities = new Map<string, ThreadActivity>();
+
   constructor(
     readonly store: Store,
     private readonly clock: Clock,
@@ -114,7 +116,16 @@ export class InboxStore {
   }
 
   setStatus(thread: string, status: ThreadStatus): void {
+    if (status !== "queued" && status !== "working") this.activities.delete(thread);
     this.db.prepare("UPDATE threads SET status = ?, updated_at = ? WHERE id = ?").run(status, this.now(), thread);
+  }
+
+  setActivity(thread: string, text: string): void {
+    this.activities.set(thread, { text, at: this.now() });
+  }
+
+  clearActivity(thread: string): void {
+    this.activities.delete(thread);
   }
 
   setSession(thread: string, session: string | null): void {
@@ -156,6 +167,7 @@ export class InboxStore {
     const pr = this.db.prepare("SELECT pr_url FROM messages WHERE thread = ? AND pr_url IS NOT NULL ORDER BY seq DESC LIMIT 1").get(t.id) as
       | { pr_url: string }
       | undefined;
+    const activity = t.status === "queued" || t.status === "working" ? this.activities.get(t.id) : undefined;
     return {
       id: t.id,
       workspace: t.workspace,
@@ -165,6 +177,7 @@ export class InboxStore {
       done: t.done_at !== null,
       unread,
       ...(last ? { last: { sender: last.sender, kind: last.kind, preview: leadPreviewOf(last.body), at: last.created_at } } : {}),
+      ...(activity ? { activity } : {}),
       ...(agentMsg ? { worked_ms: agentMsg.worked_ms } : {}),
       ...(pr ? { pr_url: pr.pr_url } : {}),
       ...(t.forwarded_from ? { forwarded_from: t.forwarded_from } : {}),

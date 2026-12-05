@@ -60,6 +60,32 @@ describe("claude parser on recorded fixtures", () => {
     const e = claudeAdapter.parse(JSON.stringify({ type: "result", is_error: true, result: "Claude AI usage limit reached", permission_denials: [] }));
     expect(e.map((x) => x.kind)).toEqual(["limit", "result"]);
   });
+
+  it("maps tool_use blocks to activity, relativizes paths, and ignores Oasis MCP and bookkeeping tools", () => {
+    const acts = (name: string, cwd = "/home/user/Scratch/oasis-e2e") =>
+      readFileSync(new URL(`./fixtures/${name}.ndjson`, import.meta.url), "utf8")
+        .split("\n")
+        .flatMap((l) => claudeAdapter.parse(l, cwd, "/home/user"))
+        .filter((e) => e.kind === "activity")
+        .map((e) => (e as { text: string }).text);
+    expect(acts("claude-mcp-reply")).toEqual([
+      "Running cat /home/user/Scratch/oasis-e2e/README.md",
+      "Using ToolSearch",
+    ]);
+    expect(acts("claude-ask")).toEqual(["Using ToolSearch"]);
+
+    const block = (name: string, input: Record<string, unknown>) =>
+      claudeAdapter.parse(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name, input }] } }), "/Users/me/repo", "/Users/me");
+    expect(block("Read", { file_path: "/Users/me/repo/README.md" })).toEqual([{ kind: "activity", text: "Reading README.md" }]);
+    expect(block("Read", { file_path: "/Users/me/other/README.md" })).toEqual([{ kind: "activity", text: "Reading ~/other/README.md" }]);
+    expect(block("Edit", { file_path: "/Users/me/repo/src/github/handoff.ts" })).toEqual([{ kind: "activity", text: "Editing src/github/handoff.ts" }]);
+    expect(block("Grep", { pattern: "ignoredClash" })).toEqual([{ kind: "activity", text: "Searching for ignoredClash" }]);
+    expect(block("Bash", { command: `${"x".repeat(90)}\nline2` })).toEqual([{ kind: "activity", text: `Running ${"x".repeat(80)}` }]);
+    expect(block("mcp__oasis__reply", { markdown: "hi" })).toEqual([]);
+    expect(block("mcp__oasis-dev__ask", { markdown: "hi?" })).toEqual([]);
+    expect(block("TodoWrite", { todos: [] })).toEqual([]);
+    expect(block("WebFetch", { url: "https://example.com" })).toEqual([{ kind: "activity", text: "Using WebFetch" }]);
+  });
 });
 
 describe("claude argv", () => {

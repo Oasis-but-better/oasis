@@ -58,6 +58,8 @@ export function ThreadView({ client, workspace, threadId, onBack }: { client: Da
 
   if (!thread) return <Text dimColor>Opening the thread…</Text>;
   const name = agentName(thread.agent);
+  const mac = client.state.machine?.name;
+  const meta = [workspace.name, mac, thread.forwarded_from ? "forwarded" : undefined].filter(Boolean).join(" · ");
 
   if (mode.m === "session") return <Session client={client} threadId={threadId} />;
   if (mode.m === "forward") {
@@ -82,15 +84,23 @@ export function ThreadView({ client, workspace, threadId, onBack }: { client: Da
   return (
     <Box flexDirection="column">
       <Text bold>{thread.title}</Text>
-      <Text dimColor>{name} · {thread.status}{thread.done ? " · done" : ""}{thread.forwarded_from ? " · forwarded" : ""}</Text>
+      <Text dimColor>{meta}</Text>
       {thread.handoff_from ? <Text dimColor>Handed over from {thread.handoff_from.machine}</Text> : null}
       {thread.handoff_to ? <Text dimColor>Handed over to {thread.handoff_to.machine}</Text> : null}
       <Box flexDirection="column" marginTop={1}>
         {messages.length === 0 ? <Text dimColor>Loading messages…</Text> : null}
-        {messages.map((m) => <MessageView key={m.id} m={m} agent={thread.agent} />)}
+        {messages.map((m, i) => (
+          <Box key={m.id} flexDirection="column">
+            {i > 0 ? <Box marginBottom={1}><Text dimColor>{"─".repeat(24)}</Text></Box> : null}
+            <MessageView m={m} agent={thread.agent} />
+          </Box>
+        ))}
       </Box>
       {thread.status === "working" || thread.status === "queued" ? (
-        <Text color="cyan">{name} is on it. You get one reply when it is done.</Text>
+        <Box flexDirection="column">
+          <Text color="cyan">{name} is working</Text>
+          {thread.activity ? <Text dimColor>{thread.activity.text}</Text> : null}
+        </Box>
       ) : null}
       {error ? <Text color="red">{error}</Text> : null}
       {mode.m === "reply" ? (
@@ -120,12 +130,11 @@ function MessageView({ m, agent }: { m: Message; agent: InboxAgent }) {
   return (
     <Box flexDirection="column" marginBottom={1}>
       <Text>
-        <Text bold color={own ? undefined : "cyan"}>{own ? "You" : agentName(agent)}</Text>
+        <Text bold color={own ? undefined : "cyan"}>{own ? `You to ${agentName(agent)}` : `${agentName(agent)} to you`}</Text>
         {!own && m.kind === "question" ? <Text color="yellow"> asks</Text> : null}
         <Text dimColor>  {relTime(m.created_at)}</Text>
       </Text>
-      {!own && m.worked_ms !== undefined ? <Text dimColor>{agentName(agent)} worked {workedText(m.worked_ms)}</Text> : null}
-      {own ? <Text>{m.body}</Text> : <Markdown body={m.body} />}
+      <Markdown body={m.body} />
       {m.pr_url ? <Text>PR: <Text underline>{m.pr_url}</Text></Text> : null}
       {m.attachments.map((a) => (
         <Text key={a.id} dimColor>  attachment: {a.name} ({a.sha256.slice(0, 8)}, {a.mime}, {size(a.bytes)}{a.width ? `, ${a.width}x${a.height}` : ""})</Text>
@@ -145,12 +154,16 @@ function Session({ client, threadId }: { client: DaemonClient; threadId: string 
       <Box flexDirection="column" marginTop={1}>
         <Text dimColor>Runs</Text>
         {s.runs.length === 0 ? <Text dimColor>  none</Text> : null}
-        {s.runs.map((r) => (
-          <Text key={r.id}>
-            {"  "}{r.id.slice(0, 8)} {r.state}{r.outcome ? ` · ${r.outcome}` : ""}{r.exit_code !== undefined ? ` · exit ${r.exit_code}` : ""}
-            {r.denials.length > 0 ? <Text color="yellow"> · denied: {r.denials.join(", ")}</Text> : null}
-          </Text>
-        ))}
+        {s.runs.map((r) => {
+          const worked = r.started_at && r.ended_at ? ` · Worked ${workedText(Date.parse(r.ended_at) - Date.parse(r.started_at))}` : "";
+          return (
+            <Text key={r.id}>
+              {"  "}{r.id.slice(0, 8)} {r.state}{r.outcome ? ` · ${r.outcome}` : ""}{r.started_at ? ` · ${relTime(r.started_at)}` : ""}{worked}
+              {r.exit_code !== undefined ? ` · exit ${r.exit_code}` : ""}
+              {r.denials.length > 0 ? <Text color="yellow"> · denied: {r.denials.join(", ")}</Text> : null}
+            </Text>
+          );
+        })}
       </Box>
       {s.resume_command ? (
         <Box flexDirection="column" marginTop={1}>

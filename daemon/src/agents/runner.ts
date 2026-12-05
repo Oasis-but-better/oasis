@@ -3,6 +3,7 @@
 
 import { execFileSync } from "node:child_process";
 import { chmodSync, closeSync, mkdirSync, openSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type { InboxAgent, Message, Workspace } from "../contract/index.ts";
 import type { Bus, Clock } from "../core/interfaces.ts";
@@ -43,6 +44,7 @@ export interface RunnerDeps {
   dropToken?(hash: string): void;
   spawner?: Spawner;
   log?: (line: string) => void;
+  userHome?: string;
   options?: RunnerOptions;
 }
 
@@ -225,13 +227,14 @@ export class Runner {
     }
   }
 
-  private timer(l: Live, ms: number, fn: () => void): void {
+  private timer(l: Live, ms: number, fn: () => void): ReturnType<typeof setTimeout> {
     const t = setTimeout(() => {
       l.timers.delete(t);
       fn();
     }, ms);
     t.unref();
     l.timers.add(t);
+    return t;
   }
 
   private terminate(l: Live): void {
@@ -324,9 +327,26 @@ export class Runner {
       mcp,
     };
 
+    const home = this.d.userHome ?? process.env.OASIS_USER_HOME ?? homedir();
     const denials = new Set<string>();
     let sessionSeen = false;
     let limit = false;
+    let lastActivityAt = -Infinity;
+    let pendingActivity: string | undefined;
+    let activityTimer: ReturnType<typeof setTimeout> | undefined;
+    const cancelActivityTimer = () => {
+      if (activityTimer) {
+        clearTimeout(activityTimer);
+        l.timers.delete(activityTimer);
+        activityTimer = undefined;
+      }
+      pendingActivity = undefined;
+    };
+    const emitActivity = (text: string) => {
+      lastActivityAt = this.d.clock.now().getTime();
+      inbox.setActivity(t.id, text);
+      inbox.publish(undefined, t.id);
+    };
     let result: { text: string; is_error: boolean } | undefined;
     let stderrTail: string[] = [];
     const onEvents = (events: AgentEvent[]) => {
@@ -335,6 +355,22 @@ export class Runner {
           sessionSeen = true;
           inbox.setRunSession(run.id, e.id);
           inbox.setSession(t.id, e.id);
+        } else if (e.kind === "activity") {
+          const elapsed = this.d.clock.now().getTime() - lastActivityAt;
+          if (elapsed >= 1000) {
+            cancelActivityTimer();
+            emitActivity(e.text);
+          } else {
+            pendingActivity = e.text;
+            if (!activityTimer) {
+              activityTimer = this.timer(l, 1000 - elapsed, () => {
+                activityTimer = undefined;
+                const next = pendingActivity;
+                pendingActivity = undefined;
+                if (next !== undefined && this.live.get(t.id) === l) emitActivity(next);
+              });
+            }
+          }
         } else if (e.kind === "denial") denials.add(e.tool);
         else if (e.kind === "limit") limit = true;
         else if (e.kind === "result") result = { text: e.text, is_error: e.is_error };
@@ -354,7 +390,7 @@ export class Runner {
         cwd: ws.folder,
         onLine: (line) => {
           try { writeSync(logFd, `${line}\n`); } catch { /* log closed */ }
-          onEvents(l.adapter.parse(line));
+          onEvents(l.adapter.parse(line, ws.folder, home));
         },
         onStderrLine: (line) => {
           stderrTail = [...stderrTail, line].slice(-5);
@@ -373,6 +409,7 @@ export class Runner {
         exit = await l.proc.exited;
       }
     } finally {
+      cancelActivityTimer();
       try { closeSync(logFd); } catch { /* already closed */ }
       rmSync(mcpConfigPath, { force: true });
       store.revokeToken(tokenHash);
@@ -449,6 +486,7 @@ export class Runner {
       if (f.note) added.push(inbox.addMessage({ thread: run.thread, sender: "system", kind: "note", body: f.note, run: run.id }));
       if (f.denials) added.push(inbox.addMessage({ thread: run.thread, sender: "system", kind: "note", body: f.denials, run: run.id }));
       inbox.endRun(run.id, f.outcome, f.exitCode);
+      inbox.clearActivity(run.thread);
       if (!f.retry) inbox.setStatus(run.thread, f.status);
       inbox.publish(undefined, run.thread, added);
     });

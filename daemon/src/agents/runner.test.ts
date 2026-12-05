@@ -530,6 +530,98 @@ describe("setup errors", () => {
   });
 });
 
+describe("live activity", () => {
+  const toolLine = (name: string, file: string) =>
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name, input: { file_path: join(dir, file) } }] } });
+
+  function setupHarness(clockNow: () => number) {
+    const clock = { now: () => new Date(clockNow()) };
+    const bus = createBus<BusTopics>();
+    const threadFrames: { status: string; activity?: { text: string; at: string } }[] = [];
+    bus.on("state", (f) => {
+      if (f.entity === "thread") threadFrames.push(f.value as { status: string; activity?: { text: string; at: string } });
+    });
+    const localInbox = new InboxStore(store, clock, bus);
+    let sendLine!: (l: string) => void;
+    let finishProc!: (code?: number | null, signal?: NodeJS.Signals | null) => void;
+    const localSpawner: Spawner = (_inv, o) => {
+      sendLine = o.onLine;
+      return {
+        pid: 4242,
+        kill(sig) { finishProc(null, sig); },
+        exited: new Promise<ProcessExit>((r) => { finishProc = (code = 0, signal = null) => r({ code, signal }); }),
+      };
+    };
+    const r = new Runner({
+      store, inbox: localInbox, bus, clock,
+      adapters: { "claude-code": claudeAdapter, antigravity: claudeAdapter },
+      resolveBin: async () => "/bin/claude", url: () => "ws://x", mcpCommand: { command: "n", args: [] }, spawner: localSpawner,
+    });
+    return { localInbox, r, threadFrames, getSendLine: () => sendLine, getFinishProc: () => finishProc };
+  }
+
+  it("throttles to at most once per second, publishes trailing activity after the window, and cancels on run end", async () => {
+    let nowMs = Date.parse("2026-12-05T00:00:00.000Z");
+    const h = setupHarness(() => nowMs);
+    const th = h.localInbox.createThread({ workspace: "w1", agent: "claude-code", title: "check" });
+    h.localInbox.addMessage({ thread: th.id, sender: "owner", kind: "ask", body: "check" });
+    h.r.kick(th.id);
+    await until(() => h.getSendLine() !== undefined);
+
+    // Step 1 emits immediately; step 2 at +500ms is deferred and fires after the 1s window.
+    h.getSendLine()(toolLine("Read", "a.ts"));
+    expect(h.localInbox.view(th.id).activity?.text).toBe("Reading a.ts");
+
+    nowMs += 500;
+    h.getSendLine()(toolLine("Edit", "b.ts"));
+    expect(h.localInbox.view(th.id).activity?.text).toBe("Reading a.ts");
+
+    nowMs += 600;
+    await until(() => h.localInbox.view(th.id).activity?.text === "Editing b.ts");
+    expect(h.localInbox.view(th.id).activity?.text).toBe("Editing b.ts");
+
+    // Step 3 inside the next window is cancelled when the run ends, so nothing is set after clearActivity.
+    nowMs += 200;
+    h.getSendLine()(toolLine("Read", "c.ts"));
+    h.getSendLine()(result("All done."));
+    h.getFinishProc()(0, null);
+    await h.r.idle();
+    await new Promise((r) => setTimeout(r, 900));
+
+    expect(h.localInbox.view(th.id).status).toBe("replied");
+    expect(h.localInbox.view(th.id).activity).toBeUndefined();
+    expect(h.threadFrames.some((f) => f.activity?.text === "Reading c.ts")).toBe(false);
+    expect(h.threadFrames.at(-1)?.activity).toBeUndefined();
+  });
+
+  it("clears activity when the run fails and when it is stopped", async () => {
+    const nowMs = Date.parse("2026-12-05T00:00:00.000Z");
+    const h1 = setupHarness(() => nowMs);
+    const tFail = h1.localInbox.createThread({ workspace: "w1", agent: "claude-code", title: "fail" });
+    h1.localInbox.addMessage({ thread: tFail.id, sender: "owner", kind: "ask", body: "fail" });
+    h1.r.kick(tFail.id);
+    await until(() => h1.getSendLine() !== undefined);
+    h1.getSendLine()(toolLine("Read", "a.ts"));
+    expect(h1.localInbox.view(tFail.id).activity?.text).toBe("Reading a.ts");
+    h1.getFinishProc()(1, null);
+    await h1.r.idle();
+    expect(h1.localInbox.view(tFail.id).status).toBe("failed");
+    expect(h1.localInbox.view(tFail.id).activity).toBeUndefined();
+
+    const h2 = setupHarness(() => nowMs);
+    const tStop = h2.localInbox.createThread({ workspace: "w1", agent: "claude-code", title: "stop" });
+    h2.localInbox.addMessage({ thread: tStop.id, sender: "owner", kind: "ask", body: "stop" });
+    h2.r.kick(tStop.id);
+    await until(() => h2.getSendLine() !== undefined);
+    h2.getSendLine()(toolLine("Edit", "b.ts"));
+    expect(h2.localInbox.view(tStop.id).activity?.text).toBe("Editing b.ts");
+    h2.r.stop(tStop.id);
+    await h2.r.idle();
+    expect(h2.localInbox.view(tStop.id).status).toBe("stopped");
+    expect(h2.localInbox.view(tStop.id).activity).toBeUndefined();
+  });
+});
+
 async function until(p: () => boolean, ms = 3000): Promise<void> {
   const end = Date.now() + ms;
   while (Date.now() < end) {

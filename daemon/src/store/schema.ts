@@ -188,4 +188,14 @@ ALTER TABLE threads ADD COLUMN handoff_from TEXT;
 ALTER TABLE threads ADD COLUMN handoff_to TEXT;
 `,
   },
+  {
+    id: 8,
+    name: "strip_handover_title_backticks",
+    // Older handover threads kept Markdown backticks in their title.
+    sql: `
+UPDATE threads
+SET title = replace(title, char(96), '')
+WHERE substr(title, 1, 17) = 'Handed over from ' AND instr(title, char(96)) > 0;
+`,
+  },
 ];
