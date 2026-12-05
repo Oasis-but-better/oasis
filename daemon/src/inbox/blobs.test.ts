@@ -27,16 +27,25 @@ describe("BlobStore", () => {
     expect(blobs.has("0".repeat(64))).toBe(false);
   });
 
-  it("reads in chunks of at most 1 MiB and flags the end", () => {
+  it("reads in chunks whose base64 JSON state frame fits under 1 MiB and flags the end", () => {
     const big = Buffer.alloc(1024 * 1024 + 10, 7);
     const { sha256 } = blobs.putBytes(big, "big.bin");
-    const first = blobs.readChunk(sha256, 0);
-    expect(first.data.length).toBe(1024 * 1024);
-    expect(first.eof).toBe(false);
-    expect(first.bytes).toBe(big.length);
-    const rest = blobs.readChunk(sha256, first.data.length);
-    expect(rest.data.length).toBe(10);
-    expect(rest.eof).toBe(true);
+    const chunks: Buffer[] = [];
+    let offset = 0;
+    while (true) {
+      const c = blobs.readChunk(sha256, offset);
+      const frame = JSON.stringify({
+        type: "state",
+        entity: "blob",
+        id: `${sha256}|${offset}`,
+        value: { sha256, mime: "application/octet-stream", bytes: c.bytes, offset, data: c.data.toString("base64"), eof: c.eof },
+      });
+      expect(Buffer.byteLength(frame, "utf8")).toBeLessThan(1024 * 1024);
+      chunks.push(c.data);
+      offset += c.data.length;
+      if (c.eof) break;
+    }
+    expect(Buffer.concat(chunks)).toEqual(big);
   });
 });
 

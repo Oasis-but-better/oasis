@@ -134,7 +134,7 @@ final class DaemonConnection {
     /// One connection, from open to close. True when the snapshot arrived (the link went live).
     private func connectOnce() async -> Bool {
         guard let url = machine.url else { return false }
-        let task = URLSession.shared.webSocketTask(with: url)
+        let task = Self.makeWebSocketTask(url: url)
         socket = task
         task.resume()
         var live = false
@@ -169,11 +169,20 @@ final class DaemonConnection {
         return live
     }
 
+    /// Raised from Apple's 1 MiB default so large `blob` / `fs_file` frames never drop the socket.
+    static let maxMessageSize = 16 * 1024 * 1024
+
+    static func makeWebSocketTask(url: URL) -> URLSessionWebSocketTask {
+        let task = URLSession.shared.webSocketTask(with: url)
+        task.maximumMessageSize = maxMessageSize
+        return task
+    }
+
     // MARK: Joining
 
     /// Opens a socket, sends `hello` (with optional token) and waits for the snapshot. Returns the snapshot frame.
     static func probe(url: URL, name: String, token: String? = nil, version: String) async throws -> JSON {
-        let task = URLSession.shared.webSocketTask(with: url)
+        let task = makeWebSocketTask(url: url)
         task.resume()
         defer { task.cancel(with: .normalClosure, reason: nil) }
         guard let data = ClientFrame.hello(token: token, version: version).data, let text = String(data: data, encoding: .utf8) else { throw ConnectError.badHost }

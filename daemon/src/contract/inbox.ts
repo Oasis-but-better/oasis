@@ -30,7 +30,7 @@ export interface Preapproved {
 export const DEFAULT_PREAPPROVED: Preapproved = { checks: true, push_pr: true };
 
 export const ATTACHMENT_LIMITS = { files: 10, bytes: 20 * 1024 * 1024 } as const;
-export const BLOB_CHUNK_BYTES = 1024 * 1024;
+export const BLOB_CHUNK_BYTES = 512 * 1024;
 export const INBOX_PAGE = 50;
 export const SNAPSHOT_THREADS_MAX = 1000;
 

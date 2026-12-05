@@ -69,6 +69,13 @@ struct BlobImage: View {
     var onTap: (() -> Void)?
     @State private var image: UIImage?
     @State private var failed = false
+    @State private var retry = 0
+
+    private struct LoadKey: Equatable {
+        let sha: String
+        let live: Bool
+        let retry: Int
+    }
 
     /// The image's own size, one pixel per point. A placeholder size until it is known.
     private var natural: CGSize {
@@ -86,13 +93,26 @@ struct BlobImage: View {
     var shownSize: CGSize { Self.fit(natural, maxWidth: maxWidth, maxHeight: maxHeight) }
 
     var body: some View {
-        Button { onTap?() } label: {
+        Button {
+            if image != nil {
+                onTap?()
+            } else if failed {
+                failed = false
+                retry += 1
+            }
+        } label: {
             ZStack {
                 T.well
                 if let image {
                     Image(uiImage: image).resizable().scaledToFill()
                 } else if failed {
-                    VStack(spacing: 6) { Icon("page", size: 22, color: T.ink3); Text("Could not load").font(.sans(12)).foregroundStyle(T.ink3) }
+                    VStack(spacing: 4) {
+                        Icon("page", size: 22, color: T.ink3)
+                        Text("Could not load").font(.sans(12)).foregroundStyle(T.ink3)
+                        Text("Tap to retry").font(.sans(11)).foregroundStyle(T.ink3)
+                    }
+                    .multilineTextAlignment(.center)
+                    .padding(8)
                 } else {
                     ProgressView().controlSize(.small)
                 }
@@ -103,8 +123,10 @@ struct BlobImage: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(attachment.name)
-        .accessibilityHint("Opens the image full screen")
-        .task(id: attachment.sha256) {
+        .accessibilityHint(failed ? "Retries loading the image" : "Opens the image full screen")
+        .task(id: LoadKey(sha: attachment.sha256, live: store.link(of: machine) == .live, retry: retry)) {
+            guard image == nil else { return }
+            failed = false
             image = await store.blobs.image(attachment.sha256, machine: machine)
             failed = image == nil
         }

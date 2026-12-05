@@ -21,7 +21,7 @@ final class LiveSync {
     private var inflight: [String: OutCommand] = [:]
     private var commandLabels: [String: String] = [:]
     private var pendingSends: [String: String] = [:]
-    private var readHandlers: [String: (String) -> Void] = [:]
+    private var readHandlers: [String: (machine: String, fail: (String) -> Void)] = [:]
     private var pendingReads: [String: [String: OutCommand]] = [:]
     private var commandWaiters: [String: CheckedContinuation<JSON?, Error>] = [:]
     private var refreshWaiters: [String: CheckedContinuation<Void, Never>] = [:]
@@ -87,7 +87,15 @@ final class LiveSync {
 
     private func linkChanged(_ l: LinkState, _ id: String) {
         links[id] = l
-        if l != .live { store.terminalHub.linkDown(id) }
+        if l != .live {
+            store.terminalHub.linkDown(id)
+            let label = machines.first(where: { $0.id == id })?.name ?? id
+            let dropped = readHandlers.filter { $0.value.machine == id }
+            for (cmdId, entry) in dropped {
+                readHandlers.removeValue(forKey: cmdId)
+                entry.fail("\(label) disconnected")
+            }
+        }
         if l == .live, let reads = pendingReads.removeValue(forKey: id) {
             for c in reads.values { transmit(c) }
         }
@@ -484,14 +492,14 @@ final class LiveSync {
 
     func read(_ cmd: String, _ args: JSON, machine: String, onFail: ((String) -> Void)? = nil) {
         let c = OutCommand(machine: machine, cmd: cmd, args: args)
-        if let onFail { readHandlers[c.id] = onFail }
+        if let onFail { readHandlers[c.id] = (machine, onFail) }
         guard links[machine] == .live else {
             if conns[machine] != nil {
                 pendingReads[machine, default: [:]]["\(cmd) \(Self.compactKey(args))"] = c
             }
-            if let fail = readHandlers.removeValue(forKey: c.id) {
+            if let entry = readHandlers.removeValue(forKey: c.id) {
                 let label = machines.first(where: { $0.id == machine })?.name ?? machine
-                fail("\(label) is not answering right now")
+                entry.fail("\(label) is not answering right now")
             }
             return
         }
@@ -499,9 +507,9 @@ final class LiveSync {
         if readHandlers[c.id] != nil {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(20))
-                guard let fail = self?.readHandlers.removeValue(forKey: c.id) else { return }
+                guard let entry = self?.readHandlers.removeValue(forKey: c.id) else { return }
                 let label = self?.machines.first(where: { $0.id == machine })?.name ?? machine
-                fail("Timed out reading from \(label)")
+                entry.fail("Timed out reading from \(label)")
             }
         }
     }
@@ -555,8 +563,8 @@ final class LiveSync {
     }
 
     private func receiveAck(id: String, ok: Bool, error: String?, result: JSON?) {
-        if let onFail = readHandlers.removeValue(forKey: id) {
-            if !ok { onFail(error ?? "The Mac could not read that") }
+        if let entry = readHandlers.removeValue(forKey: id) {
+            if !ok { entry.fail(error ?? "The Mac could not read that") }
             return
         }
         finishRefresh(id)

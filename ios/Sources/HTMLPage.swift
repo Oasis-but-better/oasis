@@ -77,6 +77,13 @@ struct HTMLAttachmentCard: View {
     @State private var html: String?
     @State private var height: CGFloat = 220
     @State private var failed = false
+    @State private var retry = 0
+
+    private struct LoadKey: Equatable {
+        let sha: String
+        let live: Bool
+        let retry: Int
+    }
 
     static let maxHeight: CGFloat = 480
 
@@ -88,7 +95,10 @@ struct HTMLAttachmentCard: View {
                     HTMLPageView(html: html) { h in height = min(max(h, 120), Self.maxHeight) }
                         .clipShape(RoundedRectangle(cornerRadius: 14))
                 } else if failed {
-                    Text("Could not load the page").font(.sans(13)).foregroundStyle(T.ink2)
+                    VStack(spacing: 4) {
+                        Text("Could not load the page").font(.sans(13)).foregroundStyle(T.ink2)
+                        Text("Tap to retry").font(.sans(11)).foregroundStyle(T.ink3)
+                    }
                 } else {
                     ProgressView()
                 }
@@ -96,14 +106,18 @@ struct HTMLAttachmentCard: View {
             .frame(height: height)
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(T.hairline, lineWidth: 0.5))
             .contentShape(Rectangle())
-            .onTapGesture(perform: open)
+            .onTapGesture {
+                if html != nil { open() } else if failed { failed = false; retry += 1 }
+            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Page: \(attachment.name)")
             .accessibilityAddTraits(.isButton)
-            .accessibilityHint("Opens it full screen")
+            .accessibilityHint(failed ? "Retries loading the page" : "Opens it full screen")
             Text(attachment.name).font(.sans(12)).foregroundStyle(T.ink2).lineLimit(2)
         }
-        .task(id: attachment.sha256) {
+        .task(id: LoadKey(sha: attachment.sha256, live: store.link(of: machine) == .live, retry: retry)) {
+            guard html == nil else { return }
+            failed = false
             do {
                 let d = try await store.blobs.data(attachment.sha256, machine: machine)
                 html = String(decoding: d, as: UTF8.self)
