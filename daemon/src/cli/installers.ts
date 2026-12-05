@@ -39,7 +39,7 @@ export function coreActions(results: readonly CheckResult[]): SetupAction[] {
   return out;
 }
 
-/** Optional AI CLI + agent-kit skill actions (completely skippable). */
+/** Optional AI CLI + skills repo actions (completely skippable). */
 export function optionalCliActions(results: readonly CheckResult[], userHome: string, skillsDir?: string): SetupAction[] {
   const out: SetupAction[] = [];
   const claude = byId(results, "claude");
@@ -63,15 +63,15 @@ export function optionalCliActions(results: readonly CheckResult[], userHome: st
     out.push({ id: "login-codex", label: "Sign in to Codex (codex login)", cmd: codex.bin ?? "codex", args: ["login"], interactive: true });
   }
 
-  const kitDir = join(userHome, "agent-kit");
+  const skillsRepoDir = join(userHome, "skills");
   if (missingSkills(skillsDir).length > 0) {
-    const script = existsSync(join(kitDir, "install.sh"))
-      ? `git -C "${kitDir}" pull --ff-only && "${kitDir}/install.sh"`
-      : `git clone https://github.com/Oasis-but-better/agent-kit.git "${kitDir}" && "${kitDir}/install.sh"`;
-    out.push({ id: "install-skills", label: "Install agent-kit skills (~/.agents/skills)", cmd: "sh", args: ["-c", script], interactive: false, shell: script });
-  } else if (existsSync(join(kitDir, "install.sh"))) {
-    const script = `git -C "${kitDir}" pull --ff-only && "${kitDir}/install.sh"`;
-    out.push({ id: "update-skills", label: "Update agent-kit skills", cmd: "sh", args: ["-c", script], interactive: false, shell: script });
+    const script = existsSync(join(skillsRepoDir, "install.sh"))
+      ? `git -C "${skillsRepoDir}" pull --ff-only && "${skillsRepoDir}/install.sh"`
+      : `git clone https://github.com/Oasis-but-better/skills.git "${skillsRepoDir}" && "${skillsRepoDir}/install.sh"`;
+    out.push({ id: "install-skills", label: "Install skills (~/.agents/skills)", cmd: "sh", args: ["-c", script], interactive: false, shell: script });
+  } else if (existsSync(join(skillsRepoDir, "install.sh"))) {
+    const script = `git -C "${skillsRepoDir}" pull --ff-only && "${skillsRepoDir}/install.sh"`;
+    out.push({ id: "update-skills", label: "Update skills", cmd: "sh", args: ["-c", script], interactive: false, shell: script });
   }
   return out;
 }

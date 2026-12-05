@@ -118,8 +118,8 @@ export async function runReadiness(d: ReadinessDeps): Promise<ReadinessCheck[]> 
     : { id: "autostart", title: "Autostart", status: "warn", detail: "Not set", hint: HINT_AUTOSTART };
   const skills: ReadinessCheck[] = d.skillsReady
     ? [d.skillsReady()
-      ? { id: "skills", title: "Agent-Kit skills", status: "ok", detail: "~/.agents/skills ready" }
-      : { id: "skills", title: "Agent-Kit skills", status: "warn", detail: "~/.agents/skills not installed", hint: SKILLS_SETUP_HINT }]
+      ? { id: "skills", title: "Skills", status: "ok", detail: "~/.agents/skills ready" }
+      : { id: "skills", title: "Skills", status: "warn", detail: "~/.agents/skills not installed", hint: SKILLS_SETUP_HINT }]
     : [];
   return [...(d.setup?.() ?? []), sleepCheck(power, d.awakeHeld()), autorestartCheck(power), tailscale, ...skills, autostart];
 }

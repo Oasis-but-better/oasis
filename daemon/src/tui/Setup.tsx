@@ -1,6 +1,6 @@
 // First-run setup in TUI:
 //   1. Startup & core features (node, git; installable/fixable gh & Tailscale; optional Xcode)
-//   2. Optional agent desktop apps (and their CLIs) & agent-kit skills (skippable, or install/sign in right here)
+//   2. Optional agent desktop apps (and their CLIs) & skills (skippable, or install/sign in right here)
 //   3. Workspace Home (~/.oasis & ~/Workspaces or ~/Oasis)
 //   4. Tailscale QR & LaunchAgent autostart
 
@@ -151,14 +151,14 @@ function OptionalClisStep({
 
   return (
     <Box flexDirection="column">
-      <Text dimColor>Optional: the Claude app, the ChatGPT app (for Codex) and the Antigravity app, then their CLIs, and agent-kit skills. Skip for now if you like.</Text>
+      <Text dimColor>Optional: the Claude app, the ChatGPT app (for Codex) and the Antigravity app, then their CLIs, and skills. Skip for now if you like.</Text>
       <Text dimColor>Antigravity still needs its agy CLI for sign-in and usage.</Text>
       <Box marginTop={1} flexDirection="column">
         {clis.flatMap((r, i) => formatCheck(r).map((l, j) => (
           <Text key={`${i}-${j}`} color={r.status === "ok" ? "green" : "yellow"}>{l}</Text>
         )))}
         <Text color={skillsOk ? "green" : "yellow"}>
-          {skillsOk ? "[ ok ]" : "[miss]"} {"agent-kit".padEnd(12)} {skillsOk ? "ready in ~/.agents/skills" : "not installed (optional)"}
+          {skillsOk ? "[ ok ]" : "[miss]"} {"skills".padEnd(12)} {skillsOk ? "ready in ~/.agents/skills" : "not installed (optional)"}
         </Text>
       </Box>
       <Box marginTop={1}>

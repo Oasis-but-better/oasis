@@ -18,4 +18,4 @@ Workspace manager daemon and Ink TUI. Run `../scripts/verify.sh --full` from the
 | `src/mcp/` | `oasis mcp-mail` MCP server (`reply`, `ask`, `search_mail`) |
 | `src/cli/` | `oasis` CLI subcommands (`main.ts` incl. `mcp-mail`, `daemonctl.ts`, `onboarding.ts`, `pair.ts`, `qr.ts`, `tailnetStep.ts`, `launchd.ts`, `update.ts`, `logs.ts`, `terminal.ts`) |
 | `src/tui/` | Ink terminal UI (`App.tsx`, `Setup.tsx`, `Workspaces.tsx`, `Settings.tsx`, `client.ts`, `services.ts`) |
-| `src/skills/` | Checks `agent-kit` skill install (`~/.agents/skills`) |
+| `src/skills/` | Checks `skills` install (`~/.agents/skills`) |

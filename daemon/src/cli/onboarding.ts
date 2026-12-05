@@ -50,7 +50,7 @@ export async function runOnboarding(ctx: CliContext): Promise<boolean> {
   for (const dir of [paths.root, paths.data, paths.logs, paths.workspaces]) mkdirSync(dir, { recursive: true });
   io.say(`     ${paths.root}  (data, database, logs)`);
   io.say(`     ${paths.workspaces}  (Workspace Home)`);
-  io.say(`     agent-kit: ${missingSkills().length === 0 ? "ready in ~/.agents/skills" : `not installed. ${SKILLS_SETUP_HINT}`}`);
+  io.say(`     skills: ${missingSkills().length === 0 ? "ready in ~/.agents/skills" : `not installed. ${SKILLS_SETUP_HINT}`}`);
 
   io.say();
   io.say("3/4  Autostart");

@@ -46,7 +46,7 @@ Mirrors the iOS Machine lane: Mac name and model, daemon version and uptime, hos
 ## Setup Wizard (`oasis setup`)
 
 1. **Startup & core features:** Checks required startup tools (`node >= 25`, `git`), core feature tools (`gh`, `tailscale`), and optional `xcodebuild`, with built-in install and login actions (`brew install gh`, `gh auth login`, `brew install --cask tailscale`, `open -a Tailscale`).
-2. **Agent CLIs & skills (optional):** Skippable step showing `claude-code`, `antigravity`, `codex`, and `agent-kit` skills (`~/.agents/skills`), with built-in install and sign-in actions for any you want to enable.
+2. **Agent CLIs & skills (optional):** Skippable step showing `claude-code`, `antigravity`, `codex`, and `skills` (`~/.agents/skills`), with built-in install and sign-in actions for any you want to enable.
 3. **Workspace Home:** Confirms `~/Workspaces` (or existing `~/Oasis`) and initializes `~/.oasis/{data,logs}`.
 4. **Tailscale & autostart:** Checks Tailscale status, displays the scannable Unicode QR code (`oasis://connect?host=<MagicDNS>`) alongside power settings and LaunchAgent autostart (`oasis autostart on`).
 

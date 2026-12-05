@@ -33,7 +33,7 @@ oasis pair                              # QR code for the iPhone app
 
 1. **Startup requirements:** `Node >= 25` and `git`.
 2. **Core features:** `GitHub CLI (gh)` and `Tailscale` (installable and configurable directly inside the `oasis` setup wizard; `Xcode` is optional for iOS builds).
-3. **Optional tools:** `Claude Code`, `Antigravity`, `Codex`, and `agent-kit` skills (`~/.agents/skills`) can be installed, signed in, or skipped during setup.
+3. **Optional tools:** `Claude Code`, `Antigravity`, `Codex`, and `skills` (`~/skills`, installed to `~/.agents/skills`) can be installed, signed in, or skipped during setup.
 4. **Pair iPhone:** Scan the QR code (`oasis://connect?host=<MagicDNS>`) printed at setup, pick your Mac nearby, or enter its Tailscale name in the iOS app.
 
 ## Author

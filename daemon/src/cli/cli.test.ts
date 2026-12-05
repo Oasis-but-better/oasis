@@ -154,6 +154,9 @@ describe("onboarding checks", () => {
     expect(runner.calls.some((c) => c.cmd === "/Applications/ChatGPT.app/Contents/Resources/codex" && c.args[0] === "login")).toBe(true);
     // No login action for an app whose CLI is missing: there is nothing to run.
     expect(optionalCliActions([by.agy!, by.claude!], "/Users/me").map((a) => a.id)).toEqual(["install-claude", expect.stringMatching(/skills/)]);
+    const installSkills = optionalCliActions([by.agy!, by.claude!], "/Users/me", "/tmp/nonexistent-skills").find((a) => a.id === "install-skills");
+    expect(installSkills?.shell).toContain("https://github.com/Oasis-but-better/skills.git");
+    expect(installSkills?.shell).toContain("/Users/me/skills");
   });
 
   it("signs in with the bundled CLI's own path when PATH has none", async () => {
