@@ -90,6 +90,7 @@ export interface Message {
   thread: string;
   seq: number;
   sender: MessageSender;
+  agent?: InboxAgent;
   kind: MessageKind;
   body: string;
   pr_url?: string;

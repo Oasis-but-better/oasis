@@ -48,6 +48,8 @@ The inbox is where the iPhone hands work to an agent. `src/inbox/` holds threads
 - **MCP:** `oasis mcp-mail` offers `reply`, `ask` and `search_mail`. Each call goes back to the daemon as an `agent.*` command with the run's token ([protocol](../docs/protocol.md#inbox)). Claude gets the server through `--mcp-config`; Antigravity through `agy mcp add` (once, name `oasis`, or `oasis-dev` for the dev daemon), with the run's config path in the environment.
 - **Antigravity model:** each run passes `--model gemini-4-hydrogen-medium` (`AGY_DEFAULT_MODEL` in `src/agents/agy.ts`). `OASIS_AGY_MODEL` picks another id from `agy models`, such as `gemini-4-hydrogen-low`.
 - **Fake agents:** `OASIS_FAKE_AGENTS=1` makes both agents a node script (`src/agents/fake.ts`) that calls the real MCP server. Put a tag in the ask: `[fake:question]`, `[fake:reply-images]`, `[fake:silent-exit]`, `[fake:exit2]`, `[fake:fail]`, `[fake:slow]`, `[fake:linger]`, `[fake:denial]`, `[fake:search]`.
+- **Hand-over:** `inbox.reply` with `agent` switches the thread's agent (refused with `thread_busy` while queued or working), adds a system note and starts a fresh session with the labelled transcript; `@` in the TUI reply field picks the agent.
+- **Migration 9:** adds `messages.agent` on agent messages (backfilled from `threads.agent`) so earlier replies keep their sender after a hand-over.
 - **Spike findings** (agy pipe versus PTY, flags, fixtures): [../docs/spike-d0-findings.md](../docs/spike-d0-findings.md).
 
 ## Handover

@@ -197,4 +197,43 @@ describe("inbox end to end", () => {
     expect(await c.cmd("inbox.send", { workspace: "w1", agent: "antigravity", text: "hi" })).toMatchObject({ ok: false, error: "agent_not_enabled" });
     expect(await c.cmd("inbox.reply", { thread: "nope", text: "hi" })).toMatchObject({ ok: false, error: "unknown_thread" });
   });
+
+  it("hand-over by inbox.reply: switches agent, adds note, refuses busy and disabled, runs fresh", async () => {
+    const sent = await c.cmd("inbox.send", { workspace: "w1", agent: "claude-code", text: "first turn" });
+    expect(sent.ok).toBe(true);
+    const id = sent.result!.thread.id as string;
+    await waitStatus(id, "replied");
+    const claudeSession = k.daemon.inbox.thread(id)!.session;
+    expect((await threadView(id)).messages.at(-1)?.agent).toBe("claude-code");
+
+    // Refused while queued or working.
+    const busy = await c.cmd("inbox.send", { workspace: "w1", agent: "claude-code", text: "[fake:slow] working" });
+    expect(busy.ok).toBe(true);
+    const busyId = busy.result!.thread.id as string;
+    await c.until(() => k.daemon.inbox.thread(busyId)?.status === "working", "working");
+    expect(await c.cmd("inbox.reply", { thread: busyId, text: "take over", agent: "antigravity" })).toMatchObject({ ok: false, error: "thread_busy" });
+    expect((await c.cmd("inbox.done", { thread: busyId })).ok).toBe(true);
+    await waitStatus(busyId, "stopped");
+
+    // Refused when the target agent is disabled.
+    expect((await c.cmd("workspace.update", { workspace: "w1", agents: { antigravity: { enabled: false } } })).ok).toBe(true);
+    expect(await c.cmd("inbox.reply", { thread: id, text: "take over", agent: "antigravity" })).toMatchObject({ ok: false, error: "agent_not_enabled" });
+    expect((await c.cmd("workspace.update", { workspace: "w1", agents: { antigravity: { enabled: true } } })).ok).toBe(true);
+
+    // Hand-over switches agent, adds system note, clears session, and runs fresh on the new agent.
+    const handed = await c.cmd("inbox.reply", { thread: id, text: "now antigravity", agent: "antigravity" });
+    expect(handed.ok).toBe(true);
+    expect(handed.result!.thread.agent).toBe("antigravity");
+    await waitStatus(id, "replied");
+
+    const v = await threadView(id);
+    expect(v.thread.agent).toBe("antigravity");
+    const note = v.messages.find((m) => m.sender === "system" && m.body === "Handed over to Antigravity");
+    expect(note).toBeDefined();
+    expect(v.messages.at(-1)?.agent).toBe("antigravity");
+    const runs = k.daemon.inbox.runsOf(id);
+    const lastRun = runs.at(-1)!;
+    expect(lastRun.agent).toBe("antigravity");
+    expect(lastRun.vendor_session).not.toBe(claudeSession);
+  });
 });
