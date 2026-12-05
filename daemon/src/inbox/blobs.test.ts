@@ -145,4 +145,17 @@ describe("BlobStore info & pruneUnreferenced", () => {
     expect(blobs.has(freshUnref.sha256)).toBe(true);
     expect(blobs.has(oldRef.sha256)).toBe(true);
   });
+
+  it("putBytes refreshes mtime when the blob already exists", () => {
+    const data = Buffer.from("re-upload me");
+    const first = blobs.putBytes(data, "a.txt");
+    const oldTime = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    const { utimesSync } = require("node:fs") as typeof import("node:fs");
+    utimesSync(blobs.pathOf(first.sha256), oldTime, oldTime);
+
+    blobs.putBytes(data, "a.txt");
+    const removed = blobs.pruneUnreferenced(new Set(), 24 * 60 * 60 * 1000, Date.now());
+    expect(removed).toBe(0);
+    expect(blobs.has(first.sha256)).toBe(true);
+  });
 });

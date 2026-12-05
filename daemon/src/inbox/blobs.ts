@@ -2,7 +2,7 @@
 // Attachment paths are checked here: realpath inside the workspace folder or the run's out dir.
 
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { ATTACHMENT_LIMITS, BLOB_CHUNK_BYTES } from "../contract/index.ts";
 
@@ -109,6 +109,10 @@ export class BlobStore {
       writeFileSync(tmp, data, { mode: 0o600 });
       renameSync(tmp, dest);
       chmodSync(dest, 0o600);
+    } else {
+      // Refresh mtime so a re-uploaded blob is not swept by 24h unreferenced-blob pruning.
+      const now = new Date();
+      try { utimesSync(dest, now, now); } catch { /* ignore */ }
     }
     const mime = MIME[extname(clean).toLowerCase()] ?? "application/octet-stream";
     const size = mime.startsWith("image/") ? imageSize(data) : undefined;
