@@ -6,11 +6,11 @@ Findings from the dogfood run (thread `0c7cbeb3`, 2026-12-04) are named U1–U9 
 
 ## 1. What a thread looks like (both clients)
 
-- **Subject first.** The thread's title (its first line) is the subject. It is shown in full at the top of the thread, wrapped, never cut. Under it, one quiet line: `<workspace> · <Mac>` (the Mac only with several Macs paired). The agent name is no longer the thread's title.
+- **Subject first.** The thread's title (its first line) is the subject, shown in the sticky header (below). The agent name is no longer the thread's title.
 - **Entries, not bubbles.** Every message, yours or the agent's, is one entry in a single column: a sender line, then the body. A hairline separates entries. No bubbles, no cards, no right-aligned messages.
 - **Sender line.** Avatar, sender and recipient as in an email ("You to Antigravity", "Antigravity to you"), and the time it was sent, on the right.
 - **Collapsed like Gmail.** Only the newest message is open. Older ones show the sender line and one line of the body inside the margins, faded at the right edge (no ellipsis). Tap the sender line to open or close one.
-- **Sticky subject and place.** `<workspace> · <Mac>` sits in the header; the subject (19 pt, up to 3 lines) stays pinned under it while the messages scroll. The subject is the first line of your first message, cut to 200 characters by the daemon (`titleOf`); no model writes it.
+- **Sticky header.** The header carries the subject on one line (16 pt sans, cut with an ellipsis when long; owner's call, 2026-12-05) and `<workspace> · <Mac>` under it (13 pt sans). Messages scroll under it. The subject is the first line of your first message, cut to 200 characters by the daemon (`titleOf`); no model writes it.
   - Agents: their brand icon (Claude, Antigravity), tinted in the agent colour on a soft circle. No letters.
   - You: your Tailscale profile picture, else your initial. Name "You".
 - **Bodies are Markdown, both ways (U1).** Your messages render with the same Markdown renderer as agent replies: headings, lists, bold, code, links, tables.

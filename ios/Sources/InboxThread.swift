@@ -34,13 +34,6 @@ struct InboxThreadView: View {
         let wsName = store.workspace(t.workspaceRef)?.name ?? t.workspace
         let place = InboxMath.place(workspace: wsName, mac: store.machineLabel(machine), multiMac: store.multiMac)
         return VStack(spacing: 0) {
-            // The subject stays put above the messages, like an email's subject line; the header keeps the place.
-            Text(t.title).font(.sans(19, .bold, relativeTo: .title3)).foregroundStyle(T.ink)
-                .lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityAddTraits(.isHeader)
-                .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 12)
-            Hairline(inset: 0)
             ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -120,7 +113,13 @@ struct InboxThreadView: View {
         .floatingHeader {
             BackButton()
         } center: {
-            Text(place).font(.mono(12)).foregroundStyle(T.ink2).lineLimit(1).minimumScaleFactor(0.8)
+            // Sticky: the subject on one line (cut with an ellipsis when long), the place under it.
+            VStack(spacing: 1) {
+                Text(t.title).font(.sans(16, .semibold, relativeTo: .headline)).foregroundStyle(T.ink)
+                    .lineLimit(1).truncationMode(.tail)
+                    .accessibilityAddTraits(.isHeader)
+                Text(place).font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2).lineLimit(1)
+            }
         } trailing: {
             CircleMenu(icon: "more-horiz", label: "Thread actions", items: menu(t))
         }
