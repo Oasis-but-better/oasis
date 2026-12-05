@@ -249,4 +249,36 @@ describe("inbox end to end", () => {
     expect(v.messages.some((m) => m.sender === "system")).toBe(false);
     expect(k.daemon.inbox.runsOf(id).at(-1)!.vendor_session).toBe(session);
   });
+
+  it("blob.put uploads an asset for inbox.send and inbox.reply", async () => {
+    const payload = Buffer.from("hello from ios\n", "utf8");
+    const put = await c.cmd("blob.put", { name: "notes.txt", data: payload.toString("base64") });
+    expect(put.ok).toBe(true);
+    const blob = put.result!.blob as { sha256: string; name: string; mime: string; bytes: number };
+    expect(blob.name).toBe("notes.txt");
+    expect(blob.mime).toBe("text/plain");
+    expect(blob.bytes).toBe(payload.length);
+
+    // Missing blob fails with unknown_blob.
+    const bad = await c.cmd("inbox.send", { workspace: "w1", agent: "claude-code", text: "hi", attachments: [{ sha256: "f".repeat(64) }] });
+    expect(bad).toMatchObject({ ok: false, error: "unknown_blob" });
+
+    // Send with attachment only (empty text) uses attachment name as title.
+    const sent = await c.cmd("inbox.send", { workspace: "w1", agent: "claude-code", text: "", attachments: [{ sha256: blob.sha256, name: "notes.txt" }] });
+    expect(sent.ok).toBe(true);
+    const id = sent.result!.thread.id as string;
+    expect(sent.result!.thread.title).toBe("notes.txt");
+    await waitStatus(id, "replied");
+    const v1 = await threadView(id);
+    expect(v1.messages[0]!.attachments).toMatchObject([{ sha256: blob.sha256, name: "notes.txt", mime: "text/plain", bytes: payload.length }]);
+
+    // Reply with attachment.
+    const rep = await c.cmd("inbox.reply", { thread: id, text: "see file", attachments: [{ sha256: blob.sha256, name: "notes.txt" }] });
+    expect(rep.ok).toBe(true);
+    await waitStatus(id, "replied");
+    const v2 = await threadView(id);
+    const ownerMsgs = v2.messages.filter((m) => m.sender === "owner");
+    expect(ownerMsgs).toHaveLength(2);
+    expect(ownerMsgs[1]!.attachments).toHaveLength(1);
+  });
 });

@@ -2,7 +2,7 @@
 // Attachment paths are checked here: realpath inside the workspace folder or the run's out dir.
 
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { ATTACHMENT_LIMITS, BLOB_CHUNK_BYTES } from "../contract/index.ts";
 
@@ -13,6 +13,17 @@ const MIME: Record<string, string> = {
 };
 
 export const mimeOf = (name: string): string => MIME[extname(name).toLowerCase()] ?? "application/octet-stream";
+
+export const BLOB_UNREFERENCED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** Rejects `.`, `..`, empty, and slash/NUL-containing attachment names. */
+export function safeAttachmentName(name: string): string {
+  const t = name.trim();
+  if (!t || t === "." || t === ".." || name.includes("/") || name.includes("\\") || name.includes("\0") || name.length > 255) {
+    throw new Error("invalid_attachment_name");
+  }
+  return name;
+}
 
 /** Width and height of a PNG, JPEG or GIF; undefined for anything else. */
 export function imageSize(buf: Buffer): { width: number; height: number } | undefined {
@@ -89,6 +100,7 @@ export class BlobStore {
   }
 
   putBytes(data: Buffer, name: string): BlobInfo {
+    const clean = safeAttachmentName(basename(name));
     const sha256 = createHash("sha256").update(data).digest("hex");
     const dest = this.pathOf(sha256);
     if (!existsSync(dest)) {
@@ -97,10 +109,57 @@ export class BlobStore {
       writeFileSync(tmp, data, { mode: 0o600 });
       renameSync(tmp, dest);
       chmodSync(dest, 0o600);
+    } else {
+      // Refresh mtime so a re-uploaded blob is not swept by 24h unreferenced-blob pruning.
+      const now = new Date();
+      try { utimesSync(dest, now, now); } catch { /* ignore */ }
     }
-    const mime = mimeOf(name);
+    const mime = MIME[extname(clean).toLowerCase()] ?? "application/octet-stream";
     const size = mime.startsWith("image/") ? imageSize(data) : undefined;
-    return { sha256, name, mime, bytes: data.length, ...(size ?? {}) };
+    return { sha256, name: clean, mime, bytes: data.length, ...(size ?? {}) };
+  }
+
+  /** Metadata for a blob already in the store. Throws `unknown_blob` when missing or `invalid_attachment_name` when bad. */
+  info(sha256: string, name = sha256.slice(0, 12)): BlobInfo {
+    const clean = safeAttachmentName(name);
+    const dest = this.pathOf(sha256);
+    if (!existsSync(dest)) throw new Error("unknown_blob");
+    const bytes = statSync(dest).size;
+    const mime = MIME[extname(clean).toLowerCase()] ?? "application/octet-stream";
+    let size: { width: number; height: number } | undefined;
+    if (mime.startsWith("image/") && bytes > 0) {
+      const head = Buffer.alloc(Math.min(bytes, 65_536));
+      const fd = openSync(dest, "r");
+      try {
+        const n = readSync(fd, head, 0, head.length, 0);
+        size = imageSize(head.subarray(0, n));
+      } finally {
+        closeSync(fd);
+      }
+    }
+    return { sha256, name: clean, mime, bytes, ...(size ?? {}) };
+  }
+
+  /** Removes unreferenced blob files older than `maxAgeMs`. Returns the count removed. */
+  pruneUnreferenced(referenced: ReadonlySet<string>, maxAgeMs = BLOB_UNREFERENCED_MAX_AGE_MS, nowMs = Date.now()): number {
+    if (!existsSync(this.root)) return 0;
+    let removed = 0;
+    for (const sub of readdirSync(this.root, { withFileTypes: true })) {
+      if (!sub.isDirectory() || !/^[0-9a-f]{2}$/.test(sub.name)) continue;
+      const dir = join(this.root, sub.name);
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isFile() || !/^[0-9a-f]{64}$/.test(entry.name)) continue;
+        if (referenced.has(entry.name)) continue;
+        const p = join(dir, entry.name);
+        try {
+          if (nowMs - statSync(p).mtimeMs > maxAgeMs) {
+            unlinkSync(p);
+            removed++;
+          }
+        } catch { /* ignore concurrent removal */ }
+      }
+    }
+    return removed;
   }
 
   /** One chunk of at most `BLOB_CHUNK_BYTES` (512 KiB). */

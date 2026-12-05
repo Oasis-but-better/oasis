@@ -3,7 +3,7 @@
 import { COMMAND_NAMES, DESKTOP_APP_PROVIDERS, REFRESH_KINDS } from "./commands.ts";
 import { TERMINAL_LIMITS, WORKER_PROVIDERS } from "./common.ts";
 import { ENTITY_NAMES } from "./entities.ts";
-import { INBOX_AGENTS, INBOX_FILTERS } from "./inbox.ts";
+import { ATTACHMENT_LIMITS, BLOB_PUT_MAX_BYTES, INBOX_AGENTS, INBOX_FILTERS } from "./inbox.ts";
 import type { Command } from "./commands.ts";
 import { TERMINAL_DENY_REASONS, TERMINAL_END_REASONS } from "./frames.ts";
 import type { ClientFrame, ServerFrame, TypedCommandFrame } from "./frames.ts";
@@ -27,7 +27,12 @@ const shape = (fields: Record<string, V>): V => (x) =>
 
 const int = (min: number, max: number): V => (x) => num(x) && Number.isInteger(x) && x >= min && x <= max;
 const idText: V = (x) => str(x) && x.length > 0 && x.length <= 128;
-const base64 = (maxBytes: number): V => (x) => str(x) && x.length <= Math.ceil(maxBytes / 3) * 4 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(x);
+const base64 = (maxBytes: number): V => (x) => {
+  if (!str(x) || x.length % 4 !== 0 || x.length > Math.ceil(maxBytes / 3) * 4) return false;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(x)) return false;
+  const pad = x.endsWith("==") ? 2 : x.endsWith("=") ? 1 : 0;
+  return (x.length / 4) * 3 - pad <= maxBytes;
+};
 const cols = int(TERMINAL_LIMITS.minCols, TERMINAL_LIMITS.maxCols);
 const rows = int(TERMINAL_LIMITS.minRows, TERMINAL_LIMITS.maxRows);
 
@@ -46,6 +51,16 @@ const enabledFlag = shape({ enabled: bool });
 const agentsMap: V = (x) => isObj(x) && Object.entries(x).every(([k, v]) => (INBOX_AGENTS as readonly string[]).includes(k) && enabledFlag(v));
 const sha: V = (x) => str(x) && /^[0-9a-f]{64}$/.test(x);
 const bodyText: V = (x) => str(x) && x.trim().length > 0 && x.length <= 100_000;
+const optBodyText: V = (x) => str(x) && x.length <= 100_000;
+const fileName: V = (x) => {
+  if (!str(x) || x.length > 255) return false;
+  const t = x.trim();
+  return t.length > 0 && t !== "." && t !== ".." && !x.includes("/") && !x.includes("\\") && !x.includes("\0");
+};
+const attachmentRef: V = shape({ sha256: sha, name: opt(fileName) });
+const attachmentRefs: V = (x) => Array.isArray(x) && x.length <= ATTACHMENT_LIMITS.files && x.every(attachmentRef);
+const hasTextOrAttachments: V = (x) =>
+  isObj(x) && str(x.text) && (x.text.trim().length > 0 || (Array.isArray(x.attachments) && x.attachments.length > 0));
 /** A GitHub username: 1 to 39 letters, digits or single hyphens, no leading or trailing hyphen. Also allows the `_` of enterprise managed users. */
 export const GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])|_(?=[A-Za-z0-9])){0,38}$/;
 const githubLogin: V = (x) => str(x) && GITHUB_LOGIN_RE.test(x);
@@ -114,10 +129,14 @@ const commandArgs: Record<Command["cmd"], V> = {
     repos: (x) => Array.isArray(x) && x.length >= 1 && x.length <= 100 && x.every(handoffRepo),
     save_local: opt(bool),
   }),
-  "inbox.send": shape({ workspace: idText, agent: agentName, text: bodyText, handoff_from: opt(handoffRef) }),
+  "inbox.send": (x) =>
+    shape({ workspace: idText, agent: agentName, text: optBodyText, handoff_from: opt(handoffRef), attachments: opt(attachmentRefs) })(x) &&
+    hasTextOrAttachments(x),
   "inbox.handoff_note": shape({ thread: idText, to: (x) => str(x) && x.trim().length > 0 && x.length <= 80 }),
   "inbox.handed_over": shape({ thread: idText, to: handoffRef }),
-  "inbox.reply": shape({ thread: idText, text: bodyText, fresh: opt(bool), agent: opt(agentName) }),
+  "inbox.reply": (x) =>
+    shape({ thread: idText, text: optBodyText, fresh: opt(bool), agent: opt(agentName), attachments: opt(attachmentRefs) })(x) &&
+    hasTextOrAttachments(x),
   "inbox.done": shape({ thread: idText }),
   "inbox.reopen": shape({ thread: idText }),
   "inbox.forward": shape({ thread: idText, agent: agentName, note: opt(str) }),
@@ -127,6 +146,7 @@ const commandArgs: Record<Command["cmd"], V> = {
   "inbox.session": shape({ thread: idText }),
   "inbox.search": shape({ workspace: opt(idText), query: (x) => str(x) && x.trim().length > 0 && x.length <= 500, limit: opt(int(1, 50)) }),
   "blob.read": shape({ sha256: sha, offset: opt(int(0, Number.MAX_SAFE_INTEGER)) }),
+  "blob.put": shape({ name: fileName, data: base64(BLOB_PUT_MAX_BYTES) }),
   "agent.reply": shape({ markdown: (x) => str(x) && x.length <= 200_000, attachments: pathList, pr_url: opt(str) }),
   "agent.ask": shape({ markdown: (x) => str(x) && x.length <= 200_000, attachments: pathList }),
   "agent.search": shape({ query: (x) => str(x) && x.length <= 500, limit: opt(int(1, 50)) }),

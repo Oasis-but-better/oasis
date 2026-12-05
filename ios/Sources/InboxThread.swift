@@ -87,7 +87,8 @@ struct InboxThreadView: View {
             }
             }
         }
-        .background(T.canvas)
+        .background(T.canvas.ignoresSafeArea())
+        .containerBackground(T.canvas, for: .navigation)
         .keyboardBar {
             if t.done {
                 HStack {
@@ -100,9 +101,15 @@ struct InboxThreadView: View {
                 .glass(26)
                 .padding(.horizontal, 12).padding(.bottom, 6)
             } else {
-                ReplyBar(agent: t.agent, others: others(t), fresh: fresh) { text, handTo in
-                    store.replyInbox(id, text: text, fresh: fresh, agent: handTo)
-                    fresh = false
+                ReplyBar(agent: t.agent, others: others(t), fresh: fresh) { text, handTo, attachments in
+                    do {
+                        try await store.replyInbox(id, text: text, fresh: fresh, agent: handTo, attachments: attachments)
+                        fresh = false
+                        return true
+                    } catch {
+                        store.flash(error.localizedDescription, error: true)
+                        return false
+                    }
                 }
             }
         }
@@ -291,6 +298,26 @@ private struct MessageView: View {
         // Standalone pages (charts) show inline, at their own height; tap opens the thread carousel.
         ForEach(message.attachments.filter(\.isPage)) { a in
             HTMLAttachmentCard(attachment: a, machine: machine) { openImage(a) }
+        }
+        let files = message.attachments.filter { !$0.isImage && !$0.isPage }
+        if !files.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(files) { a in
+                        HStack(spacing: 8) {
+                            Icon("page", size: 16, color: T.ink2)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(a.name).font(.sans(13, .medium)).foregroundStyle(T.ink).lineLimit(1)
+                                Text(ByteCountFormatter.string(fromByteCount: Int64(a.bytes), countStyle: .file))
+                                    .font(.sans(11)).foregroundStyle(T.ink3)
+                            }
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(T.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
+                    }
+                }
+            }
         }
     }
 

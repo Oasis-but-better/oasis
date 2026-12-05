@@ -227,7 +227,10 @@ enum InboxFixtures {
 
     // MARK: Blobs
 
+    private static var uploaded: [String: Data] = [:]
+
     static func blobData(_ sha: String) -> Data? {
+        if let d = uploaded[sha] { return d }
         guard sha.hasPrefix("fixture-") else { return nil }
         let key = String(sha.dropFirst("fixture-".count))
         let file = ["home": "01-home", "workspace": "03-workspace-pebble", "repo": "04-workspace-repo", "files": "05-files"][key] ?? key
@@ -238,11 +241,23 @@ enum InboxFixtures {
 
     // MARK: Commands on local data
 
+    private static func attach(_ items: [PendingAttachment]) -> [InboxAttachment] {
+        items.map { item in
+            let sha = "local-\(item.id.uuidString)"
+            uploaded[sha] = item.data
+            let mime = item.isImage ? "image/jpeg" : "application/octet-stream"
+            let w = item.thumbnail.map { Int($0.size.width) }
+            let h = item.thumbnail.map { Int($0.size.height) }
+            return InboxAttachment(id: item.id.uuidString, sha256: sha, name: item.name, mime: mime, bytes: item.data.count, width: w, height: h)
+        }
+    }
+
     @MainActor
-    static func send(workspace: WorkspaceRef, agent: Provider, text: String, in store: AppStore) -> ThreadRef {
+    static func send(workspace: WorkspaceRef, agent: Provider, text: String, attachments: [PendingAttachment] = [], in store: AppStore) -> ThreadRef {
         let id = "n\(Int(Date.now.timeIntervalSince1970))"
         let ref = ThreadRef(machine: workspace.machine, id: id)
-        let ask = owner(id, 1, text, at: 0)
+        var ask = owner(id, 1, text, at: 0)
+        ask.attachments = attach(attachments)
         store.inbox.messages[ref] = [ask]
         store.inbox.threads[ref] = thread(id, workspace.id, agent, machine: workspace.machine, status: .working, last: ask, first: ask, unread: false)
         answer(ref, after: 5)
@@ -250,7 +265,7 @@ enum InboxFixtures {
     }
 
     @MainActor
-    static func reply(thread ref: ThreadRef, text: String, handTo: Provider? = nil, in store: AppStore) {
+    static func reply(thread ref: ThreadRef, text: String, handTo: Provider? = nil, attachments: [PendingAttachment] = [], in store: AppStore) {
         guard var t = store.inbox.threads[ref] else { return }
         var seq = (store.inbox.messages[ref]?.last?.seq ?? 0) + 1
         if let to = handTo, to != t.agent {
@@ -267,7 +282,8 @@ enum InboxFixtures {
             seq += 1
             t.agent = to
         }
-        let m = owner(ref.id, seq, text, at: 0)
+        var m = owner(ref.id, seq, text, at: 0)
+        m.attachments = attach(attachments)
         store.inbox.messages[ref, default: []].append(m)
         t.done = false; t.status = .working; t.lastSender = .owner; t.lastKind = .ask; t.preview = plain(text); t.updatedAt = .now; t.lastAt = .now
         store.inbox.threads[ref] = t

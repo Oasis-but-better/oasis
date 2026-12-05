@@ -128,3 +128,43 @@ describe("rewriteImages", () => {
     expect([...r.used].sort()).toEqual(["aaa", "bbb"]);
   });
 });
+
+describe("BlobStore info & pruneUnreferenced", () => {
+  it("info rejects bad names", () => {
+    const info = blobs.putBytes(Buffer.from("hi"), "ok.txt");
+    expect(blobs.info(info.sha256, "ok.txt").name).toBe("ok.txt");
+    for (const bad of ["..", ".", "a/b", "a\\b", ""]) {
+      expect(() => blobs.info(info.sha256, bad)).toThrow("invalid_attachment_name");
+    }
+  });
+
+  it("pruneUnreferenced deletes unreferenced blobs older than 24h and keeps referenced or recent ones", () => {
+    const oldUnref = blobs.putBytes(Buffer.from("old-unref"), "a.txt");
+    const freshUnref = blobs.putBytes(Buffer.from("fresh-unref"), "b.txt");
+    const oldRef = blobs.putBytes(Buffer.from("old-ref"), "c.txt");
+    const now = Date.now();
+    const oldTime = new Date(now - 25 * 60 * 60 * 1000);
+    const { utimesSync } = require("node:fs") as typeof import("node:fs");
+    utimesSync(blobs.pathOf(oldUnref.sha256), oldTime, oldTime);
+    utimesSync(blobs.pathOf(oldRef.sha256), oldTime, oldTime);
+
+    const removed = blobs.pruneUnreferenced(new Set([oldRef.sha256]), 24 * 60 * 60 * 1000, now);
+    expect(removed).toBe(1);
+    expect(blobs.has(oldUnref.sha256)).toBe(false);
+    expect(blobs.has(freshUnref.sha256)).toBe(true);
+    expect(blobs.has(oldRef.sha256)).toBe(true);
+  });
+
+  it("putBytes refreshes mtime when the blob already exists", () => {
+    const data = Buffer.from("re-upload me");
+    const first = blobs.putBytes(data, "a.txt");
+    const oldTime = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    const { utimesSync } = require("node:fs") as typeof import("node:fs");
+    utimesSync(blobs.pathOf(first.sha256), oldTime, oldTime);
+
+    blobs.putBytes(data, "a.txt");
+    const removed = blobs.pruneUnreferenced(new Set(), 24 * 60 * 60 * 1000, Date.now());
+    expect(removed).toBe(0);
+    expect(blobs.has(first.sha256)).toBe(true);
+  });
+});
