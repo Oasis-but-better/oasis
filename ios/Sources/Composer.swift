@@ -84,12 +84,16 @@ struct Composer: View {
         guard let p = mentionPrefix else { return [] }
         return enabled.filter { p.isEmpty || $0.shortName.lowercased().hasPrefix(p) }
     }
+    /// The workspace chip shows while you write a job: focused, an agent picked, or text typed.
+    private var expanded: Bool { focused || agent != nil || !text.isEmpty || picking }
     private var canSend: Bool { target != nil && live && agent != nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending }
 
     var body: some View {
         VStack(spacing: 8) {
             if mentionPrefix != nil { picker }
             VStack(alignment: .leading, spacing: 8) {
+                // At rest the bar is one line; the target shows once you start a job.
+                if expanded {
                 HStack(spacing: 8) {
                     workspaceChip
                     if let agent {
@@ -106,6 +110,7 @@ struct Composer: View {
                 }
                 if let line = offlineNote ?? note {
                     Text(line).font(.sans(13)).foregroundStyle(offlineNote != nil ? T.danger : T.ink2).padding(.leading, 4)
+                }
                 }
                 HStack(spacing: 10) {
                     TextField(agent.map { "What should \($0.shortName) do?" } ?? "Type @ to pick an agent", text: $text, axis: .vertical)
@@ -126,6 +131,7 @@ struct Composer: View {
         }
         .padding(.horizontal, 12).padding(.bottom, 6).padding(.top, 4)
         .animation(.snappy(duration: 0.2), value: mentionPrefix != nil)
+        .animation(.snappy(duration: 0.2), value: expanded)
         .sheet(isPresented: $picking) { workspacePicker }
         .onChange(of: nav.composeWorkspace) { picked = nil }
     }

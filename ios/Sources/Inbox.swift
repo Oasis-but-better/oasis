@@ -136,6 +136,16 @@ enum InboxMath {
         return lines.joined(separator: "\n")
     }
 
+    /// One plain line of a Markdown body for a collapsed message: marks dropped, lines joined.
+    static func snippet(_ body: String) -> String {
+        body.split(separator: "\n")
+            .map { $0.replacingOccurrences(of: #"^\s*(#{1,6}|[-*+]|\d+[.)]|>)\s+"#, with: "", options: .regularExpression)
+                     .replacingOccurrences(of: #"[*_`~]+"#, with: "", options: .regularExpression)
+                     .trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("|") && !$0.hasPrefix("!") }
+            .joined(separator: " ")
+    }
+
     static func worked(_ ms: Int?) -> String? {
         guard let ms else { return nil }
         if ms < 60_000 { return "under a minute" }

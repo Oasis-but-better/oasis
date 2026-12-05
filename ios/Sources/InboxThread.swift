@@ -12,6 +12,8 @@ struct InboxThreadView: View {
     @State private var gaveUp = false
     /// Off once the subject at the top scrolls away: the header then carries it.
     @State private var subjectVisible = true
+    /// Messages you opened or closed by hand; the rest follow Gmail: only the newest is open.
+    @State private var opened: [String: Bool] = [:]
     @Environment(Nav.self) private var nav
 
     var body: some View {
@@ -36,20 +38,19 @@ struct InboxThreadView: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(t.title).font(.sans(22, .bold, relativeTo: .title2)).foregroundStyle(T.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityAddTraits(.isHeader)
-                        Text(place).font(.mono(12)).foregroundStyle(T.ink3)
-                    }
-                    .padding(.bottom, 14)
+                    Text(t.title).font(.sans(19, .bold, relativeTo: .title3)).foregroundStyle(T.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.bottom, 14)
                     .onScrollVisibilityChange(threshold: 0.2) { subjectVisible = $0 }
                     if let from = t.handoffFrom {
                         handoffLine("Handed over from \(store.machineLabel(from.machine))", to: from).padding(.bottom, 10)
                     }
                     ForEach(Array(messages.enumerated()), id: \.element.id) { i, m in
                         if i > 0 { Hairline(inset: 0) }
-                        MessageView(message: m, thread: t, machine: machine, subject: i == 0 ? t.title : nil) { att in
+                        let open = opened[m.id] ?? (i == messages.count - 1)
+                        MessageView(message: m, thread: t, machine: machine, subject: i == 0 ? t.title : nil, collapsed: !open,
+                                    toggle: { withAnimation(.snappy) { opened[m.id] = !open } }) { att in
                             let imgs = m.attachments.filter(\.isImage)
                             viewer = ViewerItem(images: imgs, index: imgs.firstIndex(of: att) ?? 0, machine: machine)
                         }
@@ -80,6 +81,12 @@ struct InboxThreadView: View {
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: messages.count) { withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) } }
             .onChange(of: t.isWorking) { withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) } }
+            // Messages often arrive after the first layout: then open at the start of the newest one.
+            .task(id: messages.first?.id) {
+                guard let last = messages.last?.id, messages.count > 1 else { return }
+                try? await Task.sleep(for: .milliseconds(120))
+                proxy.scrollTo(last, anchor: .top)
+            }
         }
         .keyboardBar {
             if t.done {
@@ -186,6 +193,9 @@ private struct MessageView: View {
     let machine: String
     /// The thread's subject, for the first message only: its first line is not repeated under the subject.
     var subject: String? = nil
+    /// Collapsed: the sender line and one line of the body, as in Gmail. Tap the sender line to toggle.
+    var collapsed = false
+    var toggle: () -> Void = {}
     var openImage: (InboxAttachment) -> Void
     @State private var blocks: [MdBlock]?
 
@@ -203,12 +213,29 @@ private struct MessageView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 if message.sender == .owner { OwnerAvatar(size: 30) } else { AgentAvatar(provider: thread.agent, size: 30) }
-                Text(message.sender == .owner ? "You" : thread.agent.shortName).font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                // Email-style sender and recipient: "You to Antigravity", "Antigravity to you".
+                (Text(message.sender == .owner ? "You" : thread.agent.shortName).font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                 + Text(message.sender == .owner ? " to \(thread.agent.shortName)" : " to you").font(.sans(15)).foregroundStyle(T.ink3))
+                    .lineLimit(1)
                 if message.kind == .question { Tag(text: "Question", color: T.warning) }
                 Spacer(minLength: 6)
                 Text(message.createdAt.inboxStamp).font(.sans(12, relativeTo: .caption)).foregroundStyle(T.ink3).lineLimit(1)
             }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: toggle)
             .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint(collapsed ? "Shows the message" : "Hides the message")
+            if collapsed {
+                Text(InboxMath.snippet(InboxMath.bodyUnderSubject(message.body, subject: subject)))
+                    .font(.sans(14)).foregroundStyle(T.ink2).lineLimit(1)
+                    // No ellipsis: the line runs on and fades out at the edge.
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(maxWidth: .infinity, alignment: .leading).clipped()
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0.8), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing))
+                    .padding(.top, -4)
+                    .contentShape(Rectangle()).onTapGesture(perform: toggle)
+            } else {
             VStack(alignment: .leading, spacing: 12) {
                 ForEach((blocks ?? []).indices, id: \.self) { MdBlockView(block: blocks![$0]) }
                 leftover
@@ -217,6 +244,7 @@ private struct MessageView: View {
                 }
             }
             .textSelection(.enabled)
+            }
         }
         .environment(\.mdImageResolver, MdImageResolver { imgs in AnyView(gallery(imgs.map { attachment(for: $0) })) })
         .environment(\.openURL, OpenURLAction { Markdown.isAllowed($0) ? .systemAction : .discarded })
@@ -331,19 +359,18 @@ private struct SessionSheet: View {
 
 // MARK: - Thread pieces
 
-/// The header centre: the place while the subject is on screen, the subject (two lines at most) once it scrolls away.
+/// The header centre: the place (workspace · Mac) always, sticky; the subject joins it once it scrolls away.
 private struct ThreadHeaderTitle: View {
     let subject: String
     let place: String
     let showSubject: Bool
     var body: some View {
         VStack(spacing: 1) {
-            // While the subject is on screen it already says all this: the header stays quiet.
             if showSubject {
                 Text(subject).font(.sans(15, .semibold, relativeTo: .headline)).foregroundStyle(T.ink)
                     .lineLimit(2).minimumScaleFactor(0.85).multilineTextAlignment(.center)
-                Text(place).font(.mono(11)).foregroundStyle(T.ink2).lineLimit(1).minimumScaleFactor(0.8)
             }
+            Text(place).font(.mono(12)).foregroundStyle(T.ink2).lineLimit(1).minimumScaleFactor(0.8)
         }
         .transition(.opacity)
         .animation(.snappy, value: showSubject)

@@ -8,7 +8,9 @@ Findings from the dogfood run (thread `0c7cbeb3`, 2026-12-04) are named U1–U9 
 
 - **Subject first.** The thread's title (its first line) is the subject. It is shown in full at the top of the thread, wrapped, never cut. Under it, one quiet line: `<workspace> · <Mac>` (the Mac only with several Macs paired). The agent name is no longer the thread's title.
 - **Entries, not bubbles.** Every message, yours or the agent's, is one entry in a single column: a sender line, then the body. A hairline separates entries. No bubbles, no cards, no right-aligned messages.
-- **Sender line.** Avatar, name, and the time it was sent, on the right.
+- **Sender line.** Avatar, sender and recipient as in an email ("You to Antigravity", "Antigravity to you"), and the time it was sent, on the right.
+- **Collapsed like Gmail.** Only the newest message is open. Older ones show the sender line and one line of the body, faded at the edge (no ellipsis). Tap the sender line to open or close one.
+- **Sticky place.** `<workspace> · <Mac>` stays pinned in the header; the subject (19 pt) scrolls with the thread and joins the header once it scrolls away. The subject is the first line of your first message, cut to 200 characters by the daemon (`titleOf`); no model writes it.
   - Agents: their brand icon (Claude, Antigravity), tinted in the agent colour on a soft circle. No letters.
   - You: your Tailscale profile picture, else your initial. Name "You".
 - **Bodies are Markdown, both ways (U1).** Your messages render with the same Markdown renderer as agent replies: headings, lists, bold, code, links, tables.
@@ -40,6 +42,10 @@ Each run row shows its outcome, start time and "Worked <duration>" (from `starte
 - U5 (TUI): the agent and workspace in a row are separated by " · ", never run together ("Antigravityoasis").
 - U7: a preview ends at a word boundary, never mid-word. The daemon's `leadPreviewOf` and `previewOf` cut at the last space before the limit. No ellipsis is added (design rule: no ellipsis in UI text).
 - U8: older handover threads keep backticks in their title. A daemon migration strips the backticks from titles that start with "Handed over from ".
+
+## 4b. Inbox composer
+
+At rest the Inbox composer is one line. The workspace chip shows while you write: focused, an agent picked, or text typed.
 
 ## 5. TUI header and compose target (U6)
 

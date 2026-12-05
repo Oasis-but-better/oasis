@@ -145,4 +145,8 @@ final class InboxProjectionTests: XCTestCase {
         XCTAssertEqual(InboxMath.bodyUnderSubject("Other\nFix it.", subject: "Fix it."), "Other\nFix it.")
         XCTAssertEqual(InboxMath.bodyUnderSubject("Fix it.\nmore", subject: nil), "Fix it.\nmore")
     }
+
+    func testSnippetIsOnePlainLine() {
+        XCTAssertEqual(InboxMath.snippet("## Where\n- Work **only** in `wt`\n\n| a |\n![x](y)\nDone."), "Where Work only in wt Done.")
+    }
 }
