@@ -120,7 +120,7 @@ Do not touch the id rules in `daemon/src/workspace/manager.ts`.
 12. Target after success (owner decision Q1): each handed-over repo is on the source's branch name (`source_branch`; for a detached source, a local `oasis/handoff/<workspace>-<time>`). The branch points at the source's `base`, so real commits arrive as commits. For `kind: "snapshot"` the working tree then equals the snapshot tree and the index equals `HEAD`: changes show as uncommitted, new files as untracked, deletions as deleted, as on the source. `git status --porcelain=v1 -uall` on the target equals the source's, staged/unstaged columns aside. The target leaves repos alone that were clean on the source.
 12a. Q3: after a successful receive the target deletes the carrier branch on origin (`git push origin --delete <branch>`) and its remote-tracking ref. A failed delete is not an error; the result says `carrier_deleted: false`. A failed receive leaves the carrier on origin for a retry. `oasis/saved/*` branches stay local; the daemon never pushes them.
 12b. Q2: after the new target thread exists, the app calls `inbox.handed_over` on the source thread. The source thread gets `handoff_to: { machine, thread }`, is marked done, and its view shows a closing line "Handed over to <Mac>" that opens the new thread. Reopen still works.
-13. A new thread on the target Mac: its ask holds "Handed over from <Mac>. Branch `<branch>` is checked out in: <repos>." and then the note. The thread has `handoff_from`. Its view shows "Handed over from <Mac>", which opens the source thread.
+13. A new thread on the target Mac: its ask holds "Handed over from <Mac>. Branch <branch> is checked out in: <repos>." and then the note. The thread has `handoff_from`. Its view shows "Handed over from <Mac>", which opens the source thread.
 14. Every failure case in 4.4 has a Vitest case and returns its error code.
 15. Screenshots in the PR: the switcher with a linked group, the chip row, the handover sheet, each step state, the dirty-target prompt, the new thread with its back link.
 
@@ -172,14 +172,15 @@ Receive, per repo:
    - `refs/heads/T` absent: `git branch T H`; if `refs/remotes/origin/T` exists, `git branch --set-upstream-to=origin/T T`.
    - `refs/heads/T` equals `H` or is an ancestor of `H`: fast-forward with `git update-ref refs/heads/T H <old>` (only while `T` is not checked out; if it is checked out, `git merge --ff-only H`).
    - Otherwise (diverged, or ahead of `H`): `handoff_branch_exists`.
-   - `git switch T`. A refusal (for example an ignored file on the target in the way) gives `handoff_checkout_failed` with git's first line.
+   - Pre-check before any repo changes: refuse with `handoff_checkout_failed` if `T` is checked out in another worktree, or if any path in `commit` or `H` clashes with an ignored file or folder on the target ("ignored here, in the handover", checking file/folder clashes, `core.ignorecase`, and NFC normalization, scoped to tree paths). Re-check `runActive` after all fetches, before any change.
+   - `git switch T`. A failure gives `handoff_checkout_failed` with git's first line.
 6. For `kind: "snapshot"`: `git read-tree -u --reset <commit>` (the tree is clean, so this only writes the snapshot), then `git reset -q` (index back to `HEAD`, working tree kept). Unborn source: `git switch --orphan T`, then the same two steps.
 7. `git push origin --delete <branch>` and `git update-ref -d refs/remotes/origin/<branch>`. A failure sets `carrier_deleted: false`.
 8. Emit a fresh `workspace_status` for the workspace.
 
 ### 4.4 Failure cases (one Vitest case each)
 
-No origin. Auth fail (an origin URL with a credential helper that exits 1). Detached HEAD on the source (works; `source_branch` absent). Unborn HEAD (works; no parent). Push rejected (pre-create the branch on the bare origin at another commit, and the `-2` name too). File over 50 MB (a test override of the limit). Run active. All clean. Dirty target, without and with `save_local`. Target branch exists at another commit. Target branch exists at the same commit (works). Fetch fails (origin removed on the target). Commit mismatch (the branch moved on origin between save and receive). Source branch exists on the target and is behind `base` (fast-forward works) or diverged (`handoff_branch_exists`). Carrier delete fails (`carrier_deleted: false`, receive still succeeds). Snapshot with a deleted file, a new file and an edit: target status equals source status.
+No origin. Auth fail (an origin URL with a credential helper that exits 1). Detached HEAD on the source (works; `source_branch` absent). Unborn HEAD (works; no parent). Push rejected (pre-create the branch on the bare origin at another commit, and the `-2` name too). File over 50 MB (a test override of the limit). Run active (before fetch and after fetch). All clean. Dirty target, without and with `save_local`. Target branch exists at another commit. Target branch exists at the same commit (works). Fetch fails (origin removed on the target). Commit mismatch (the branch moved on origin between save and receive). Source branch exists on the target and is behind `base` (fast-forward works) or diverged (`handoff_branch_exists`). Ignored file or folder clash on target (carrier tree, base tree, file/folder clash in both directions, `core.ignorecase`, NFD/NFC). Carrier delete fails (`carrier_deleted: false`, receive still succeeds). Snapshot with a deleted file, a new file and an edit: target status equals source status.
 
 ### 4.5 App orchestration (`ios/Sources/Handover.swift`)
 
@@ -189,6 +190,8 @@ No origin. Auth fail (an origin URL with a credential helper that exits 1). Deta
 4. `inbox.send` on the target workspace with the agent from the sheet, the text of item 13, and `handoff_from: { machine: <source>, thread: <source thread> }` (left out with "No agent note").
 4a. If a source thread was picked: `inbox.handed_over { thread: <source thread>, to: { machine: <target>, thread: <new thread> } }` on the source Mac.
 5. Make the target workspace current in the Workspace tab, read `workspace.status` on both Macs, and open the new thread.
+
+Cancelling after `handoff.save` returns stops before `handoff.receive` and leaves the carrier branch on origin. Cancelling while `handoff.receive` is in flight stops the sheet from advancing to step 4, while the daemon's `handoff.receive` runs to completion (either finishing the checkout and deleting the carrier, or failing with no rollback and keeping the carrier).
 
 ### 4.6 Data migration
 

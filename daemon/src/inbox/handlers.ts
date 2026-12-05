@@ -66,7 +66,7 @@ export function createInboxHandlers(deps: InboxDeps): AnyHandler[] {
       notAgent(ctx);
       const ws = wsOf(tx, args.workspace);
       if (!isInboxAgent(args.agent) || !agentEnabled(ws, args.agent, deps.installed)) throw new Error("agent_not_enabled");
-      const t = inbox.createThread({ workspace: ws.id, agent: args.agent, title: titleOf(args.text) });
+      const t = inbox.createThread({ workspace: ws.id, agent: args.agent, title: titleOf(args.text), ...(args.handoff_from ? { handoffFrom: args.handoff_from } : {}) });
       const msg = inbox.addMessage({ thread: t.id, sender: "owner", kind: "ask", body: args.text });
       inbox.publish(tx, t.id, [msg]);
       tx.afterCommit(() => runner.kick(t.id));
@@ -83,6 +83,35 @@ export function createInboxHandlers(deps: InboxDeps): AnyHandler[] {
       inbox.setDone(t.id, false);
       inbox.publish(tx, t.id, [msg]);
       tx.afterCommit(() => runner.kick(t.id, args.fresh ? { fresh: true } : {}));
+      return { thread: inbox.view(t.id) };
+    },
+  };
+
+  /** The fixed ask of a handover: the agent writes the note the target thread starts from. */
+  const handoffNote: CommandHandler<"inbox.handoff_note", undefined> = {
+    cmd: "inbox.handoff_note",
+    apply(tx, args, _p, ctx) {
+      notAgent(ctx);
+      const t = threadOf(args.thread);
+      const to = args.to.replace(/\s+/g, " ").trim();
+      const text = `Write a handoff note for ${to}. The work moves to that Mac on a git branch. Do not change files. Reply with three short sections: Done, Open, Next steps.`;
+      const msg = inbox.addMessage({ thread: t.id, sender: "owner", kind: "ask", body: text });
+      inbox.setDone(t.id, false);
+      inbox.publish(tx, t.id, [msg]);
+      tx.afterCommit(() => runner.kick(t.id));
+      return { thread: inbox.view(t.id) };
+    },
+  };
+
+  const handedOver: CommandHandler<"inbox.handed_over", undefined> = {
+    cmd: "inbox.handed_over",
+    apply(tx, args, _p, ctx) {
+      notAgent(ctx);
+      const t = threadOf(args.thread);
+      inbox.setHandoffTo(t.id, args.to);
+      inbox.setDone(t.id, true);
+      inbox.publish(tx, t.id);
+      tx.afterCommit(() => runner.stop(t.id));
       return { thread: inbox.view(t.id) };
     },
   };
@@ -198,7 +227,7 @@ export function createInboxHandlers(deps: InboxDeps): AnyHandler[] {
     },
   };
 
-  return [send, reply, done, reopen, forward, read, agentReply, agentAsk, agentSearch] as unknown as AnyHandler[];
+  return [send, reply, handoffNote, handedOver, done, reopen, forward, read, agentReply, agentAsk, agentSearch] as unknown as AnyHandler[];
 }
 
 /** Answers `inbox.threads`, `inbox.thread`, `inbox.session`, `inbox.search` and `blob.read`. */

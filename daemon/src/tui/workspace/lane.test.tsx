@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { render } from "ink-testing-library";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { GraphCommit, Workspace } from "../../contract/index.ts";
 import { emptyState, type DaemonClient } from "../client.ts";
 import { TypingContext } from "../ui.tsx";
@@ -120,21 +120,28 @@ describe("WorkspaceLane", () => {
   });
 
   it("renders the git log with graph, hash, subject, author, time and branch labels", async () => {
-    const { client, calls } = fake();
-    const { stdin, lastFrame } = mount(client);
-    await wait();
-    stdin.write(TAB);
-    await wait(100);
-    const f = lastFrame()!;
-    expect(calls.some((c) => c.cmd === "repo.graph")).toBe(true);
-    expect(f).toContain("aaaaaaa  2d Ada Merge feature");
-    expect(f).toContain("*   aaaaaaa");
-    expect(f).not.toContain("all by");
-    expect(f).toContain("| * ccccccc");
-    expect(f).toContain("(HEAD -> main, origin/main)");
-    expect(f).toContain("| * ccccccc  3d Bo Add widget");
-    expect(f).toContain("(feature)");
-    evidence("git", f);
+    // A fixed clock, two days after the newest commit. Only Date is faked; timers stay real.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-03T10:00:00Z"));
+    try {
+      const { client, calls } = fake();
+      const { stdin, lastFrame } = mount(client);
+      await wait();
+      stdin.write(TAB);
+      await wait(100);
+      const f = lastFrame()!;
+      expect(calls.some((c) => c.cmd === "repo.graph")).toBe(true);
+      expect(f).toContain("aaaaaaa  2d Ada Merge feature");
+      expect(f).toContain("*   aaaaaaa");
+      expect(f).not.toContain("all by");
+      expect(f).toContain("| * ccccccc");
+      expect(f).toContain("(HEAD -> main, origin/main)");
+      expect(f).toContain("| * ccccccc  3d Bo Add widget");
+      expect(f).toContain("(feature)");
+      evidence("git", f);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("browses folders, opens a file in the pager, and goes back", async () => {

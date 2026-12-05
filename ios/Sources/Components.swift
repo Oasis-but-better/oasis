@@ -129,6 +129,9 @@ struct MenuItem: Identifiable {
     var destructive = false
     /// A divider follows this row (it ends a group, such as the workspace's panes).
     var dividerAfter = false
+    /// A second line under the title (a disabled row says why).
+    var detail: String? = nil
+    var disabled = false
     var action: () -> Void
 }
 
@@ -148,10 +151,12 @@ struct CircleMenu: View {
                 Button(role: item.destructive ? .destructive : nil, action: item.action) {
                     Label {
                         Text(item.title)
+                        if let detail = item.detail { Text(detail) }
                     } icon: {
                         MenuGlyph.image(item.icon, item.destructive ? T.danger : T.ink2)
                     }
                 }
+                .disabled(item.disabled)
                 .tint(item.destructive ? T.danger : T.ink)
                 if item.dividerAfter { Divider() }
             }

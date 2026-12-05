@@ -1,7 +1,8 @@
 // Commands from the app. Source: docs/protocol.md.
 
 import type { KeepAwakeMode, MergeMethod, WorkerProvider } from "./common.ts";
-import type { InboxAgent, InboxFilter, Preapproved, WorkspaceAgents } from "./inbox.ts";
+import type { HandoffRepo } from "./entities.ts";
+import type { HandoffRef, InboxAgent, InboxFilter, Preapproved, WorkspaceAgents } from "./inbox.ts";
 
 export type WorkspaceSource =
   | { kind: "github"; repos: string[] }
@@ -62,7 +63,12 @@ export type Command =
   | { cmd: "fs.read"; args: { workspace: string; path: string; offset?: number } }
   | { cmd: "repo.graph"; args: { workspace: string; repo: string; cursor?: string; fresh?: boolean } }
   | { cmd: "repo.commit"; args: { workspace: string; repo: string; sha: string } }
-  | { cmd: "inbox.send"; args: { workspace: string; agent: InboxAgent; text: string } }
+  | { cmd: "workspace.status"; args: { workspace: string } }
+  | { cmd: "handoff.save"; args: { workspace: string; repos?: string[] } }
+  | { cmd: "handoff.receive"; args: { workspace: string; branch: string; repos: HandoffRepo[]; save_local?: boolean } }
+  | { cmd: "inbox.send"; args: { workspace: string; agent: InboxAgent; text: string; handoff_from?: HandoffRef } }
+  | { cmd: "inbox.handoff_note"; args: { thread: string; to: string } }
+  | { cmd: "inbox.handed_over"; args: { thread: string; to: HandoffRef } }
   | { cmd: "inbox.reply"; args: { thread: string; text: string; fresh?: boolean } }
   | { cmd: "inbox.done"; args: { thread: string } }
   | { cmd: "inbox.reopen"; args: { thread: string } }
@@ -94,7 +100,8 @@ export const COMMAND_NAMES = [
   "repo.overview", "repo.prs", "pr.view", "github.repos",
   "fs.browse", "fs.list", "fs.read",
   "repo.graph", "repo.commit",
-  "inbox.send", "inbox.reply", "inbox.done", "inbox.reopen", "inbox.forward", "inbox.read", "inbox.threads", "inbox.thread", "inbox.session", "inbox.search", "blob.read",
+  "workspace.status", "handoff.save", "handoff.receive",
+  "inbox.send", "inbox.handoff_note", "inbox.handed_over", "inbox.reply", "inbox.done", "inbox.reopen", "inbox.forward", "inbox.read", "inbox.threads", "inbox.thread", "inbox.session", "inbox.search", "blob.read",
   "agent.reply", "agent.ask", "agent.search",
   "machine.display_off", "github.switch", "device.revoke", "refresh",
 ] as const satisfies readonly CommandName[];

@@ -52,6 +52,12 @@ export interface ThreadLast {
   at: string;
 }
 
+/** A thread on another Mac: that Mac's machine id and the thread id there. */
+export interface HandoffRef {
+  machine: string;
+  thread: string;
+}
+
 export interface Thread {
   id: string;
   workspace: string;
@@ -64,6 +70,10 @@ export interface Thread {
   worked_ms?: number;
   pr_url?: string;
   forwarded_from?: string;
+  /** Set on a thread started by a handover: the source Mac's thread. */
+  handoff_from?: HandoffRef;
+  /** Set on a source thread once the work moved on: the new thread on the target Mac. */
+  handoff_to?: HandoffRef;
   created_at: string;
   updated_at: string;
 }

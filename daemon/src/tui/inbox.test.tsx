@@ -226,6 +226,26 @@ describe("thread", () => {
     expect(calls.some((c) => c.cmd === "inbox.read" && c.args.thread === "a")).toBe(true);
   });
 
+  it("shows one line for a handover on either side", async () => {
+    const from = fake([th("a", { handoff_from: { machine: "studio", thread: "s1" } })], { a: msgs });
+    const appFrom = mount(from.client);
+    await wait();
+    appFrom.stdin.write(ENTER);
+    await wait();
+    expect(appFrom.lastFrame()).toContain("Handed over from studio");
+    expect(appFrom.lastFrame()).not.toContain("Handed over to");
+    const to = fake([th("a", { done: true, handoff_to: { machine: "mini", thread: "m1" } })], { a: msgs });
+    const appTo = mount(to.client);
+    await wait();
+    appTo.stdin.write("f");
+    await wait();
+    appTo.stdin.write("f");
+    await wait();
+    appTo.stdin.write(ENTER);
+    await wait();
+    expect(appTo.lastFrame()).toContain("Handed over to mini");
+  });
+
   it("done, reopen, reply, fresh reply and forward send the right commands", async () => {
     const { client, calls } = fake([t], { a: msgs });
     const app = mount(client);

@@ -405,6 +405,74 @@ export interface TerminalStatus {
   sessions: TerminalSession[];
 }
 
+/** One repo's local git state. No fetch, no `gh`. */
+export interface RepoLocalStatus {
+  repo: string;
+  /** Absent when `detached`. */
+  branch?: string;
+  detached: boolean;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  /** Staged, unstaged and conflicted paths. */
+  changed: number;
+  /** Untracked paths that are not ignored. */
+  untracked: number;
+  /** Absent on an unborn branch. */
+  head?: string;
+}
+
+export interface WorkspaceStatus {
+  workspace: string;
+  repos: RepoLocalStatus[];
+  read_at: string;
+}
+
+/** What `handoff.save` pushed for one repo, and what `handoff.receive` is given back. */
+export interface HandoffRepo {
+  repo: string;
+  /** The commit on the carrier branch. */
+  commit: string;
+  /** The source's HEAD when saved. Absent on an unborn source. */
+  base?: string;
+  /** Absent when the source HEAD was detached. */
+  source_branch?: string;
+  /** `head`: the tree had no changes, the current commit was pushed as it is. */
+  kind: "snapshot" | "head";
+}
+
+export interface HandoffSaved {
+  workspace: string;
+  /** The carrier branch on origin: `oasis/handoff/<workspace>-<YYYYMMDD>-<HHMMSS>Z`. */
+  branch: string;
+  created_at: string;
+  repos: HandoffRepo[];
+  skipped: { repo: string; reason: "clean" | "not_github" }[];
+}
+
+export interface HandoffDirtyRepo {
+  repo: string;
+  branch?: string;
+  changed: number;
+  untracked: number;
+}
+
+export interface HandoffReceivedRepo {
+  repo: string;
+  /** The branch now checked out. */
+  branch: string;
+  /** HEAD of that branch after the receive. */
+  commit: string;
+  /** With `save_local`: the local branch that holds the target's old work. */
+  saved_branch?: string;
+  /** With `save_local`: the stash commit that holds it too. */
+  stash?: string;
+}
+
+export type HandoffReceiveResult =
+  | { received: true; carrier_deleted: boolean; repos: HandoffReceivedRepo[] }
+  | { received: false; dirty: HandoffDirtyRepo[] };
+
 /** Entities a `state` frame can upsert. */
 export interface EntityMap {
   workspace: Workspace;
@@ -426,6 +494,7 @@ export interface EntityMap {
   fs_file: FsChunk;
   host_dir: HostDir;
   workspace_inspect: WorkspaceInspect;
+  workspace_status: WorkspaceStatus;
   repo_graph: RepoGraphPage;
   repo_commit: RepoCommitDetail;
   terminal: TerminalStatus;
@@ -443,7 +512,7 @@ export type EntityName = keyof EntityMap;
 export const ENTITY_NAMES = [
   "workspace", "plan_limit", "setting",
   "worker_cli", "tool", "readiness", "keep_awake", "machine_status", "github_login", "github_accounts", "github_repos",
-  "repo_overview", "repo_prs", "gh_pr", "repo_check", "fs_dir", "fs_file", "host_dir", "workspace_inspect",
+  "repo_overview", "repo_prs", "gh_pr", "repo_check", "fs_dir", "fs_file", "host_dir", "workspace_inspect", "workspace_status",
   "repo_graph", "repo_commit", "terminal",
   "thread", "message", "inbox_threads", "inbox_thread", "inbox_session", "inbox_search", "blob",
 ] as const satisfies readonly EntityName[];

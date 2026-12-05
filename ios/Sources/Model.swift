@@ -462,6 +462,8 @@ final class AppStore {
 
     var workspaces: [Workspace] = []
     var machines: [Machine] = []
+    /// The latest `workspace.status` per workspace: the chips of linked workspaces and the handover sheet.
+    var workspaceStatuses: [WorkspaceRef: WorkspaceStatus] = [:]
 
     var toast: String?
     var toastIsError = false

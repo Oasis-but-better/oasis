@@ -131,6 +131,25 @@ describe("afterCommit", () => {
   });
 });
 
+describe("migration 7: thread_handoff", () => {
+  it("applies on a migration-6 database, leaves old threads NULL and takes JSON", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { MIGRATIONS } = await import("./schema.ts");
+    store.close();
+    const db = new DatabaseSync(":memory:");
+    for (const m of MIGRATIONS.filter((x) => x.id <= 6)) db.exec(m.sql);
+    db.prepare("INSERT INTO threads (id, workspace, agent, title, status, created_at, updated_at) VALUES ('old', 'w', 'claude-code', 't', 'replied', 't', 't')").run();
+    db.exec(MIGRATIONS.find((m) => m.id === 7)!.sql);
+    const row = db.prepare("SELECT handoff_from, handoff_to FROM threads WHERE id = 'old'").get() as { handoff_from: string | null; handoff_to: string | null };
+    expect(row).toEqual({ handoff_from: null, handoff_to: null });
+    db.prepare("UPDATE threads SET handoff_from = ? WHERE id = 'old'").run(JSON.stringify({ machine: "m", thread: "t" }));
+    expect(db.prepare("SELECT handoff_from FROM threads").get()).toEqual({ handoff_from: '{"machine":"m","thread":"t"}' });
+    db.close();
+    store = new Store({ dataDir: dir, clock: fixedClock(), knownSecrets: () => [] });
+    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(7);
+  });
+});
+
 describe("migration 6: threads_updated_index", () => {
   it("applies on a migration-5 database and adds the index", async () => {
     const { DatabaseSync } = await import("node:sqlite");

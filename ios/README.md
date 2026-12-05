@@ -29,7 +29,7 @@ OASIS_DEV_HOME=~/.oasis-dev2 OASIS_DEV_PORT=7880 OASIS_DEV_WORKSPACES=~/Scratch/
 xcrun simctl launch <sim> dev.oasis.app -connectHost "127.0.0.1:7879,127.0.0.1:7880" -connectToken "$(cat ~/.oasis-dev/dev-token),$(cat ~/.oasis-dev2/dev-token)"
 ```
 
-DEBUG fixtures: launch with `-inboxFixtures 1` and the app runs on typed threads from the prototype, with no daemon (`Sources/InboxFixtures.swift`, PNGs in `DebugResources/Fixtures`, copied into Debug builds only). `-fixtureMacs 2` adds a second Mac whose `pebble` workspace shares its id with the first. Start screens: `-start lane:inbox|workspace|settings` (Inbox is the default), `tab:<anything>` (opens the Workspace tab), `workspace:<mac>/<id>`, `thread:<mac>/<thread>`, `inbox:<mac>/<id>` (Inbox with the compose chip on that workspace), `repo:<mac>/<id>|<owner/repo>`, `workspaceSettings:<mac>/<id>`, `files:<mac>/<id>`, `commitGraph:<mac>/<id>|<repo>`, `repoPRs:<mac>/<id>|<repo>|<state>`. A bare `<id>` still works: it resolves to the first active workspace with that id, in paired-Mac order. Links: `oasis://workspace?mac=<machine id>&id=<id>[&repo=]`, `oasis://thread?mac=<machine id>&id=<thread id>`.
+DEBUG fixtures: launch with `-inboxFixtures 1` and the app runs on typed threads from the prototype, with no daemon (`Sources/InboxFixtures.swift`, PNGs in `DebugResources/Fixtures`, copied into Debug builds only). `-fixtureMacs 2` adds a second Mac whose `pebble` workspace shares its id with the first. With two Macs, `-handoverFixture slow|dirty|fail|noteFail` runs the hand-over on local data (slow steps, a dirty target, a failed check out, no note), and `-fixtureOffline 1` takes the second Mac offline. Live dev daemons: `-connectHost "127.0.0.1:7879,127.0.0.1:7880" -connectToken "<token1>,<token2>"` pairs with one or more Macs at launch. Start screens: `-start lane:inbox|workspace|settings` (Inbox is the default), `tab:<anything>` (opens the Workspace tab), `workspace:<mac>/<id>`, `thread:<mac>/<thread>`, `inbox:<mac>/<id>` (Inbox with the compose chip on that workspace), `repo:<mac>/<id>|<owner/repo>`, `workspaceSettings:<mac>/<id>`, `files:<mac>/<id>`, `commitGraph:<mac>/<id>|<repo>`, `repoPRs:<mac>/<id>|<repo>|<state>`. A bare `<id>` still works: it resolves to the first active workspace with that id, in paired-Mac order. Links: `oasis://workspace?mac=<machine id>&id=<id>[&repo=]`, `oasis://thread?mac=<machine id>&id=<thread id>`.
 
 Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 
@@ -58,8 +58,11 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 | `Sources/MarkdownView.swift` | Markdown blocks as views, image resolver, PR link chip |
 | `Sources/ImageViewer.swift` | Full-screen image viewer with zoom, paging and swipe-down close |
 | `Sources/InboxFixtures.swift` | DEBUG-only fixtures for `-inboxFixtures 1` |
+| `Sources/LinkMath.swift` | Linked workspaces: the same GitHub repos on several Macs, and the chip text per Mac |
+| `Sources/Handover.swift` | `HandoverFlow` (note, save and push, check out, new thread), its command layer and pure helpers |
+| `Sources/HandoverSheet.swift` | The hand-over sheet: note source, agent, steps and the dirty-target prompt |
 | `Sources/Live/Blobs.swift` | `blob.read` in chunks, disk cache by sha256 |
-| `Tests/` | `OasisTests`: Markdown parser, inbox projection, tab navigation |
+| `Tests/` | `OasisTests`: Markdown parser, inbox projection, tab navigation, linked workspaces, hand-over flow |
 | `Sources/Onboarding.swift` | Multi-step Mac setup & Tailscale connect flow |
 | `Sources/Home.swift` | `MacSetupCard`: one card per Mac with open setup checks, at the top of Settings |
 | `Sources/Greeting.swift` | Dynamic time/weekday greeting copy |

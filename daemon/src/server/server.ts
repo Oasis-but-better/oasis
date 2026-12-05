@@ -21,7 +21,7 @@ import type { MachineInfo } from "./snapshot.ts";
 import type { Tailnet, TailnetIdentity, TailnetPeer, TailnetSelf, TailnetWho } from "./tailnet.ts";
 
 export const READ_COMMANDS = [
-  "repo.overview", "repo.prs", "pr.view", "github.repos", "fs.browse", "fs.list", "fs.read", "repo.graph", "repo.commit", "workspace.inspect",
+  "repo.overview", "repo.prs", "pr.view", "github.repos", "fs.browse", "fs.list", "fs.read", "repo.graph", "repo.commit", "workspace.inspect", "workspace.status",
   "inbox.threads", "inbox.thread", "inbox.session", "inbox.search", "blob.read",
 ] as const;
 export type ReadCommandName = (typeof READ_COMMANDS)[number];
@@ -42,6 +42,7 @@ const READ_ENTITY = {
   "repo.graph": "repo_graph",
   "repo.commit": "repo_commit",
   "workspace.inspect": "workspace_inspect",
+  "workspace.status": "workspace_status",
   "inbox.threads": "inbox_threads",
   "inbox.thread": "inbox_thread",
   "inbox.session": "inbox_session",
@@ -54,7 +55,8 @@ function readId(cmd: ReadCommandName, args: unknown): string {
   switch (cmd) {
     case "github.repos": return "global";
     case "fs.browse": return a.path ?? "";
-    case "workspace.inspect": return a.workspace ?? "";
+    case "workspace.inspect":
+    case "workspace.status": return a.workspace ?? "";
     case "repo.overview": return `${a.workspace}|${a.repo}`;
     case "repo.prs": return `${a.workspace}|${a.repo}|${a.state}|${a.cursor ?? "0"}`;
     case "pr.view": return `${a.workspace}|${a.repo}|${a.number}`;
