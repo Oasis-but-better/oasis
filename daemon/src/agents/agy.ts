@@ -37,7 +37,8 @@ export function agyAdapter(opts: { mcpName?: string; run?: Runner; model?: strin
       const prompt = t.session ? t.prompt : `${t.rules}\nUse the \`${MCP_TOOLS[0]}\` and \`${MCP_TOOLS[1]}\` tools of the MCP server "${mcpName}".\n\n${t.prompt}`;
       return {
         file: t.bin,
-        args: ["--output-format", "stream-json", "--model", model, "--settings", settings, ...(t.session ? ["--conversation", t.session] : []), `-p=${prompt}`],
+        // `--add-dir` lets the run write its attachments (pages, images) to its out folder, outside the workspace.
+        args: ["--output-format", "stream-json", "--model", model, "--settings", settings, "--add-dir", t.outDir, ...(t.session ? ["--conversation", t.session] : []), `-p=${prompt}`],
         env: { OASIS_RUN_CONFIG: t.mcpConfigPath },
         stdin: "ignore",
       };

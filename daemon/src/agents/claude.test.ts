@@ -95,7 +95,8 @@ describe("claude argv", () => {
     expect(inv.args.slice(0, 4)).toEqual(["-p", "--output-format", "stream-json", "--verbose"]);
     expect(inv.args).toContain("--mcp-config");
     expect(inv.args[inv.args.indexOf("--mcp-config") + 1]).toBe("/c/mcp.json");
-    expect(inv.args[inv.args.indexOf("--allowedTools") + 1]).toBe(CLAUDE_ALLOWED_TOOLS.join(","));
+    expect(inv.args[inv.args.indexOf("--allowedTools") + 1]).toBe([...CLAUDE_ALLOWED_TOOLS, `Edit(/${turn.outDir}/**)`].join(","));
+    expect(inv.args[inv.args.indexOf("--add-dir") + 1]).toBe(turn.outDir);
     expect(CLAUDE_ALLOWED_TOOLS).toEqual(["mcp__oasis__reply", "mcp__oasis__ask", "mcp__oasis__search_mail"]);
     expect(inv.args[inv.args.indexOf("--append-system-prompt") + 1]).toBe("the rules");
     expect(inv.args.slice(-2)).toEqual(["--", "-start with a dash"]);

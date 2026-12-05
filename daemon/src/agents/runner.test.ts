@@ -230,6 +230,23 @@ describe("resume", () => {
     await runner.idle();
     expect(calls[1]!.args.at(-1)).not.toContain("stopped");
   });
+
+  it("fresh brief after hand-over labels earlier replies by their own message.agent", async () => {
+    scripts.push({ lines: [init("s1"), result("first answer")] });
+    const t = ask("one");
+    await settle(t);
+    inbox.setAgent(t, "antigravity");
+    inbox.addMessage({ thread: t, sender: "system", kind: "note", body: "Handed over to Antigravity" });
+    inbox.addMessage({ thread: t, sender: "owner", kind: "ask", body: "two" });
+    scripts.push({ lines: [init("s2"), result("second answer")] });
+    runner.kick(t, { fresh: true });
+    await runner.idle();
+    const prompt = calls[1]!.args.at(-1)!;
+    expect(prompt).toContain("Owner:\none");
+    expect(prompt).toContain("Claude:\nfirst answer");
+    expect(prompt).not.toContain("Handed over to Antigravity");
+    expect(prompt).toContain("New message from the owner:\n\ntwo");
+  });
 });
 
 describe("one run at a time per thread, four per Mac", () => {

@@ -479,7 +479,7 @@ export class Runner {
       if (f.denied?.length) inbox.setRunDenials(run.id, f.denied);
       if (f.synth) {
         added.push(inbox.addMessage({
-          thread: run.thread, sender: "agent", kind: f.synth.kind, body: f.synth.text, run: run.id,
+          thread: run.thread, sender: "agent", agent: run.agent, kind: f.synth.kind, body: f.synth.text, run: run.id,
           synthesized: true, workedMs: inbox.workedSinceOwner(run.thread),
         }));
       }

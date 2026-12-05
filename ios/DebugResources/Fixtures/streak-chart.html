@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Streaks kept</title>
+<style>
+  :root { --ink:#1f1d1a; --ink2:#6b665e; --grid:#e6e1d7; --accent:#1f5fbf; --bg:#fbf8f1; }
+  @media (prefers-color-scheme: dark) { :root { --ink:#f2efe8; --ink2:#a59f95; --grid:#3a3631; --accent:#f2d675; --bg:#1c1b19; } }
+  body { margin:0; padding:16px; font: 15px -apple-system, system-ui, sans-serif; color:var(--ink); background:var(--bg); }
+  h1 { font-size:17px; margin:0 0 4px; } p { margin:8px 0 0; color:var(--ink2); font-size:14px; }
+  svg { width:100%; height:auto; display:block; }
+  .lbl { fill:var(--ink2); font-size:11px; } .val { fill:var(--ink); font-size:11px; font-weight:600; }
+</style></head>
+<body>
+<h1>Streaks kept after a missed day</h1>
+<svg viewBox="0 -16 320 186" role="img" aria-label="Before the fix 38% of streaks survived a missed day; after, 100%.">
+  <line x1="0" y1="140" x2="320" y2="140" stroke="var(--grid)"/>
+  <rect x="40" y="87" width="90" height="53" rx="4" fill="var(--grid)"/>
+  <text class="val" x="85" y="80" text-anchor="middle">38%</text>
+  <text class="lbl" x="85" y="158" text-anchor="middle">Before</text>
+  <rect x="190" y="0" width="90" height="140" rx="4" fill="var(--accent)"/>
+  <text class="val" x="235" y="-4" text-anchor="middle">100%</text>
+  <text class="lbl" x="235" y="158" text-anchor="middle">After</text>
+</svg>
+<p>Every streak now survives a missed day in the user's own time zone.</p>
+</body></html>

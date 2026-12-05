@@ -91,6 +91,7 @@ describe("agy argv", () => {
     expect(p.startsWith("-p=the rules")).toBe(true);
     expect(p.endsWith("do it")).toBe(true);
     expect(inv.args).not.toContain("--conversation");
+    expect(inv.args[inv.args.indexOf("--add-dir") + 1]).toBe(turn.outDir);
     expect(inv.env).toEqual({ OASIS_RUN_CONFIG: "/c/mcp.json" });
   });
 

@@ -23,7 +23,7 @@ targets:
           if [ "${CONFIGURATION}" = "Debug" ]; then
             dest="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Fixtures"
             mkdir -p "$dest"
-            cp "${SRCROOT}/DebugResources/Fixtures/"*.png "$dest/"
+            cp "${SRCROOT}/DebugResources/Fixtures/"*.png "${SRCROOT}/DebugResources/Fixtures/"*.html "$dest/"
           fi
     # Merged with the generated Info.plist. Plain ws:// reaches Macs by tailnet name: unqualified names
     # (local networking), *.ts.net and Tailscale IPs (exceptions). WireGuard encrypts the tailnet.

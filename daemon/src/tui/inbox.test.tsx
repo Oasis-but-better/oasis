@@ -345,6 +345,41 @@ describe("thread", () => {
     await wait();
     expect(app.lastFrame()).toContain("Please add the widget");
   });
+
+  it("reply @ hand-over lists other enabled agents, sends with agent, and sender lines use message.agent", async () => {
+    const handedMsgs: Message[] = [
+      msg("a", 1, { sender: "owner", kind: "ask", body: "Start" }),
+      msg("a", 2, { sender: "agent", agent: "claude-code", kind: "reply", body: "From Claude" }),
+      msg("a", 3, { sender: "system", kind: "note", body: "Handed over to Antigravity" }),
+      msg("a", 4, { sender: "agent", agent: "antigravity", kind: "reply", body: "From Antigravity" }),
+    ];
+    const { client, calls } = fake([th("a", { agent: "antigravity" })], { a: handedMsgs });
+    const app = mount(client);
+    await wait();
+    app.stdin.write(ENTER);
+    await wait();
+    expect(app.lastFrame()).toContain("Claude to you");
+    expect(app.lastFrame()).toContain("Antigravity to you");
+
+    app.stdin.write("r");
+    await wait();
+    expect(app.lastFrame()).toContain("Reply to Antigravity, or @ to hand over");
+    app.stdin.write("@");
+    await wait();
+    const pickFrame = app.lastFrame()!;
+    shot("inbox-handover-pick.txt", pickFrame);
+    expect(pickFrame).toContain("Hand over to another agent");
+    expect(pickFrame).toContain("@Claude");
+    expect(pickFrame).not.toContain("@Antigravity");
+    app.stdin.write(ENTER);
+    await wait();
+    expect(app.lastFrame()).toContain("Hand over to Claude");
+    app.stdin.write("take over");
+    await wait();
+    app.stdin.write(ENTER);
+    await wait();
+    expect(calls.find((c) => c.cmd === "inbox.reply")?.args).toEqual({ thread: "a", text: "take over", agent: "claude-code" });
+  });
 });
 
 describe("markdown", () => {

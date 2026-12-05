@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// What the viewer shows: the images of one reply, opened at one of them.
+/// What the viewer shows: the images and pages of a thread, opened at one of them.
 struct ViewerItem: Identifiable {
     let id = UUID()
     var images: [InboxAttachment]
@@ -55,6 +55,14 @@ struct ImageViewer: View {
     }
 
     @ViewBuilder private func page(_ a: InboxAttachment) -> some View {
+        if a.isPage {
+            PageSlide(attachment: a, machine: item.machine).padding(.top, 60).padding(.bottom, 20)
+        } else {
+            imagePage(a)
+        }
+    }
+
+    @ViewBuilder private func imagePage(_ a: InboxAttachment) -> some View {
         Group {
             if let img = images[a.sha256] {
                 ZoomableImage(image: img, onDrag: { dragY = $0 }, onEnd: { dy, vy in
@@ -169,5 +177,29 @@ struct ZoomableImage: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { false }
+    }
+}
+
+/// An HTML page in the viewer: scrolls and pinch-zooms like an image. Close with the button.
+private struct PageSlide: View {
+    @Environment(AppStore.self) private var store
+    let attachment: InboxAttachment
+    let machine: String
+    @State private var html: String?
+
+    var body: some View {
+        Group {
+            if let html {
+                HTMLPageView(html: html, interactive: true)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .padding(.horizontal, 8)
+                    .accessibilityLabel(attachment.name)
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .task(id: attachment.sha256) {
+            if let d = try? await store.blobs.data(attachment.sha256, machine: machine) { html = String(decoding: d, as: UTF8.self) }
+        }
     }
 }

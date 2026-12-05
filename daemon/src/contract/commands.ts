@@ -69,7 +69,7 @@ export type Command =
   | { cmd: "inbox.send"; args: { workspace: string; agent: InboxAgent; text: string; handoff_from?: HandoffRef } }
   | { cmd: "inbox.handoff_note"; args: { thread: string; to: string } }
   | { cmd: "inbox.handed_over"; args: { thread: string; to: HandoffRef } }
-  | { cmd: "inbox.reply"; args: { thread: string; text: string; fresh?: boolean } }
+  | { cmd: "inbox.reply"; args: { thread: string; text: string; fresh?: boolean; agent?: InboxAgent } }
   | { cmd: "inbox.done"; args: { thread: string } }
   | { cmd: "inbox.reopen"; args: { thread: string } }
   | { cmd: "inbox.forward"; args: { thread: string; agent: InboxAgent; note?: string } }

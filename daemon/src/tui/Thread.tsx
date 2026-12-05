@@ -11,7 +11,11 @@ import { Hint, Pick, TextField } from "./ui.tsx";
 import { relTime } from "./workspace/graph.ts";
 import { useRerender } from "./workspace/Lane.tsx";
 
-type Mode = { m: "view" } | { m: "reply"; fresh: boolean } | { m: "forward" } | { m: "session" };
+type Mode =
+  | { m: "view" }
+  | { m: "reply"; fresh: boolean; handover?: InboxAgent; draft?: string; picking?: boolean }
+  | { m: "forward" }
+  | { m: "session" };
 
 const size = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 
@@ -104,17 +108,41 @@ export function ThreadView({ client, workspace, threadId, onBack }: { client: Da
       ) : null}
       {error ? <Text color="red">{error}</Text> : null}
       {mode.m === "reply" ? (
-        <Box flexDirection="column" marginTop={1}>
-          <TextField
-            label={mode.fresh ? "Reply (new session):" : "Reply:"}
-            onSubmit={(t) => {
-              if (t.trim() === "") return view();
-              void act(client.command("inbox.reply", { thread: threadId, text: t.trim(), ...(mode.fresh ? { fresh: true } : {}) })).then(view);
-            }}
-            onCancel={view}
-          />
-          <Hint>Enter send · Esc cancel</Hint>
-        </Box>
+        mode.picking ? (
+          <Box flexDirection="column" marginTop={1}>
+            <Text bold>Hand over to another agent</Text>
+            <Pick
+              items={enabledAgents(client, workspace).filter((a) => a !== thread.agent)}
+              empty="No other agent is enabled for this workspace."
+              render={(a, sel) => <Text bold={sel}>@{agentName(a)}</Text>}
+              onSelect={(a: InboxAgent) => setMode({ ...mode, handover: a, picking: false })}
+              onCancel={() => setMode({ ...mode, picking: false })}
+            />
+            <Hint>Enter select · Esc cancel</Hint>
+          </Box>
+        ) : (
+          <Box flexDirection="column" marginTop={1}>
+            {mode.handover ? <Text color="cyan">Hand over to {agentName(mode.handover)}</Text> : null}
+            <TextField
+              label={mode.fresh ? "Reply (new session):" : "Reply:"}
+              initial={mode.draft ?? ""}
+              placeholder={`Reply to ${name}, or @ to hand over`}
+              onAt={(draft) => setMode({ ...mode, draft, picking: true })}
+              onSubmit={(t) => {
+                if (t.trim() === "") return view();
+                const args = {
+                  thread: threadId,
+                  text: t.trim(),
+                  ...(mode.fresh ? { fresh: true } : {}),
+                  ...(mode.handover ? { agent: mode.handover } : {}),
+                };
+                void act(client.command("inbox.reply", args)).then(view);
+              }}
+              onCancel={view}
+            />
+            <Hint>Enter send · @ hand over · Esc cancel</Hint>
+          </Box>
+        )
       ) : (
         <Hint>
           {thread.done ? "Done · o reopen" : "r reply · R reply in a new session · d done"} · F forward · i session · Esc back
@@ -127,10 +155,11 @@ export function ThreadView({ client, workspace, threadId, onBack }: { client: Da
 function MessageView({ m, agent, subject }: { m: Message; agent: InboxAgent; subject?: string }) {
   if (m.sender === "system") return <Box marginBottom={1}><Text dimColor>· {m.body}</Text></Box>;
   const own = m.sender === "owner";
+  const label = agentName(own ? agent : (m.agent ?? agent));
   return (
     <Box flexDirection="column" marginBottom={1}>
       <Text>
-        <Text bold color={own ? undefined : "cyan"}>{own ? `You to ${agentName(agent)}` : `${agentName(agent)} to you`}</Text>
+        <Text bold color={own ? undefined : "cyan"}>{own ? `You to ${label}` : `${label} to you`}</Text>
         {!own && m.kind === "question" ? <Text color="yellow"> asks</Text> : null}
         <Text dimColor>  {relTime(m.created_at)}</Text>
       </Text>

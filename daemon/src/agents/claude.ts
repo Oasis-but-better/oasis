@@ -25,7 +25,9 @@ export const claudeAdapter: Adapter = {
         "--output-format", "stream-json",
         "--verbose",
         "--mcp-config", t.mcpConfigPath,
-        "--allowedTools", CLAUDE_ALLOWED_TOOLS.join(","),
+        // The run's out folder is the one place outside the workspace it may write: pages and images to attach.
+        "--add-dir", t.outDir,
+        "--allowedTools", [...CLAUDE_ALLOWED_TOOLS, `Edit(/${t.outDir}/**)`].join(","),
         "--append-system-prompt", t.rules,
         ...(t.session ? ["--resume", t.session] : []),
         // `--` ends the variadic options, so the prompt is never taken as a tool name.
