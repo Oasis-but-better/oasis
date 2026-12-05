@@ -121,4 +121,18 @@ describe("handover commands", () => {
     expect(frame("inbox.send", { workspace: "w", agent: "claude-code", text: "hi", handoff_from: { machine: "studio" } }).ok).toBe(false);
     expect(frame("inbox.send", { workspace: "w", agent: "claude-code", text: "hi" }).ok).toBe(true);
   });
+
+  it("blob.put and attachment names: rejects over-limit and bad names", () => {
+    const okData = Buffer.from("abc").toString("base64");
+    expect(frame("blob.put", { name: "photo.png", data: okData }).ok).toBe(true);
+    // Over 10 MiB raw limit.
+    const tooBig = Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64");
+    expect(frame("blob.put", { name: "big.bin", data: tooBig }).ok).toBe(false);
+    // Bad names: .., ., slash, backslash, empty.
+    for (const bad of ["..", ".", " .. ", "a/b", "a\\b", ""]) {
+      expect(frame("blob.put", { name: bad, data: okData }).ok).toBe(false);
+      expect(frame("inbox.send", { workspace: "w", agent: "claude-code", text: "hi", attachments: [{ sha256: "a".repeat(64), name: bad }] }).ok).toBe(false);
+      expect(frame("inbox.reply", { thread: "t", text: "hi", attachments: [{ sha256: "a".repeat(64), name: bad }] }).ok).toBe(false);
+    }
+  });
 });

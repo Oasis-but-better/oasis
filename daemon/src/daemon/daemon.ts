@@ -310,6 +310,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       ...(opts.agentOptions ? { options: opts.agentOptions } : {}),
     });
     agents.recover();
+    blobs.pruneUnreferenced(inbox.referencedBlobs(), undefined, clock.now().getTime());
     all.push(...createInboxHandlers({
       inbox, blobs, runner: agents,
       installed: (a) => opts.fakeAgents === true || workerClis.find((c) => c.provider === a)?.installed === true,

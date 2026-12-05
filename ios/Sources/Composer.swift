@@ -19,7 +19,7 @@ final class KeyboardLift {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-                let screen = window?.bounds.height ?? 0
+                let screen = window?.bounds.height ?? UIScreen.main.bounds.height
                 let h = max(0, screen - end.minY - (window?.safeAreaInsets.bottom ?? 0))
                 withAnimation(.easeOut(duration: duration)) { self.height = h }
             }
@@ -498,6 +498,10 @@ private struct AttachmentPickersModifier: ViewModifier {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 do {
+                    if let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > AppStore.maxAttachmentBytes {
+                        store.flash("\(url.lastPathComponent) is over 10 MB", error: true)
+                        continue
+                    }
                     let data = try Data(contentsOf: url)
                     guard data.count <= AppStore.maxAttachmentBytes else {
                         store.flash("\(url.lastPathComponent) is over 10 MB", error: true)

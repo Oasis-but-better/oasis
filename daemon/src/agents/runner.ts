@@ -282,17 +282,15 @@ export class Runner {
   private materializeAttachments(runDir: string, list: Attachment[]): { dir?: string; note: string } {
     if (list.length === 0) return { note: "" };
     const dir = join(runDir, "attachments");
-    const used = new Set<string>();
     const lines: string[] = [];
-    for (const a of list) {
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i]!;
       const src = join(this.d.store.dataDir, "inbox-blobs", a.sha256.slice(0, 2), a.sha256);
       if (!existsSync(src)) continue;
       if (lines.length === 0) mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const raw = basename(a.name).replace(/[/\\]/g, "_") || "file";
-      let name = raw;
-      for (let i = 2; used.has(name); i++) name = `${i}-${raw}`;
-      used.add(name);
-      const dest = join(dir, name);
+      const raw = basename(a.name).replace(/[/\\\0]/g, "_").trim();
+      const safe = !raw || raw === "." || raw === ".." ? "file" : raw;
+      const dest = join(dir, `${i + 1}-${safe}`);
       copyFileSync(src, dest);
       chmodSync(dest, 0o400);
       lines.push(`- ${dest} (${a.mime}, ${a.bytes} bytes)`);
@@ -321,6 +319,14 @@ export class Runner {
     const runDir = join(store.dataDir, "runs", run.id);
     const outDir = join(runDir, "out");
     mkdirSync(outDir, { recursive: true, mode: 0o700 });
+    const built = this.promptFor(t, fresh, kick.from);
+    let mat: { dir?: string; note: string };
+    try {
+      mat = this.materializeAttachments(runDir, built.attachments);
+    } catch (e: unknown) {
+      return fail(`${label} could not start: ${(e as Error).message}`);
+    }
+    this.delivered.set(t.id, built.upTo);
     const token = issueToken(store, `agent:${run.id}`);
     const tokenHash = hashToken(token);
     // Stored at once, not only at spawn: a crash during setup leaves a token that `recover` can revoke.
@@ -337,9 +343,6 @@ export class Runner {
     const logFd = openSync(logPath, "a", 0o600);
     chmodSync(logPath, 0o600);
 
-    const built = this.promptFor(t, fresh, kick.from);
-    this.delivered.set(t.id, built.upTo);
-    const mat = this.materializeAttachments(runDir, built.attachments);
     const prompt = (built.prompt + mat.note).trim();
     const turn: Turn = {
       bin,

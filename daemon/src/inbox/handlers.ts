@@ -63,12 +63,18 @@ export function createInboxHandlers(deps: InboxDeps): AnyHandler[] {
   const ownerAttachments = (refs?: AttachmentRef[]): BlobInfo[] =>
     (refs ?? []).map((a) => blobs.info(a.sha256, a.name));
 
+  let lastPrune = 0;
   const blobPut: CommandHandler<"blob.put", undefined> = {
     cmd: "blob.put",
     apply(_tx, args, _p, ctx) {
       notAgent(ctx);
       const data = Buffer.from(args.data, "base64");
       if (data.length > BLOB_PUT_MAX_BYTES) throw new Error("attachment_too_large");
+      const now = Date.now();
+      if (now - lastPrune >= 60 * 60 * 1000) {
+        lastPrune = now;
+        blobs.pruneUnreferenced(inbox.referencedBlobs());
+      }
       return { blob: blobs.putBytes(data, args.name) };
     },
   };

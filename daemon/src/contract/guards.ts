@@ -27,7 +27,12 @@ const shape = (fields: Record<string, V>): V => (x) =>
 
 const int = (min: number, max: number): V => (x) => num(x) && Number.isInteger(x) && x >= min && x <= max;
 const idText: V = (x) => str(x) && x.length > 0 && x.length <= 128;
-const base64 = (maxBytes: number): V => (x) => str(x) && x.length <= Math.ceil(maxBytes / 3) * 4 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(x);
+const base64 = (maxBytes: number): V => (x) => {
+  if (!str(x) || x.length % 4 !== 0 || x.length > Math.ceil(maxBytes / 3) * 4) return false;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(x)) return false;
+  const pad = x.endsWith("==") ? 2 : x.endsWith("=") ? 1 : 0;
+  return (x.length / 4) * 3 - pad <= maxBytes;
+};
 const cols = int(TERMINAL_LIMITS.minCols, TERMINAL_LIMITS.maxCols);
 const rows = int(TERMINAL_LIMITS.minRows, TERMINAL_LIMITS.maxRows);
 
@@ -47,7 +52,11 @@ const agentsMap: V = (x) => isObj(x) && Object.entries(x).every(([k, v]) => (INB
 const sha: V = (x) => str(x) && /^[0-9a-f]{64}$/.test(x);
 const bodyText: V = (x) => str(x) && x.trim().length > 0 && x.length <= 100_000;
 const optBodyText: V = (x) => str(x) && x.length <= 100_000;
-const fileName: V = (x) => str(x) && x.trim().length > 0 && x.length <= 255;
+const fileName: V = (x) => {
+  if (!str(x) || x.length > 255) return false;
+  const t = x.trim();
+  return t.length > 0 && t !== "." && t !== ".." && !x.includes("/") && !x.includes("\\") && !x.includes("\0");
+};
 const attachmentRef: V = shape({ sha256: sha, name: opt(fileName) });
 const attachmentRefs: V = (x) => Array.isArray(x) && x.length <= ATTACHMENT_LIMITS.files && x.every(attachmentRef);
 const hasTextOrAttachments: V = (x) =>

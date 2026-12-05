@@ -7,7 +7,6 @@ struct OasisApp: App {
 
     init() {
         UIColor.useThemedSystemRed()
-        UIWindow.appearance().backgroundColor = UIColor(T.canvas)
         Fonts.register()
     }
 

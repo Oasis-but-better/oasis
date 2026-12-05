@@ -246,7 +246,7 @@ extension AppStore {
     /// `inbox.send` on the workspace's own Mac: returns the new thread.
     func sendInbox(workspace: WorkspaceRef, agent: Provider, text: String, attachments: [PendingAttachment] = []) async throws -> ThreadRef {
         #if DEBUG
-        if inbox.fixtureMode { return InboxFixtures.send(workspace: workspace, agent: agent, text: text, in: self) }
+        if inbox.fixtureMode { return InboxFixtures.send(workspace: workspace, agent: agent, text: text, attachments: attachments, in: self) }
         #endif
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
         let uploaded = try await uploadAttachments(attachments, machine: workspace.machine)
@@ -265,7 +265,7 @@ extension AppStore {
     /// `agent`: hand the thread over to another agent with this reply (it must be on in the workspace).
     func replyInbox(_ thread: ThreadRef, text: String, fresh: Bool = false, agent: Provider? = nil, attachments: [PendingAttachment] = []) async throws {
         #if DEBUG
-        if inbox.fixtureMode { InboxFixtures.reply(thread: thread, text: text, handTo: agent, in: self); return }
+        if inbox.fixtureMode { InboxFixtures.reply(thread: thread, text: text, handTo: agent, attachments: attachments, in: self); return }
         #endif
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
         let uploaded = try await uploadAttachments(attachments, machine: thread.machine)

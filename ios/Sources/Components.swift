@@ -298,28 +298,20 @@ private struct InteractivePopEnabler: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: Controller, context: Context) {}
 
     final class Controller: UIViewController {
-        override func viewWillAppear(_ animated: Bool) {
-            super.viewWillAppear(animated)
-            paintContainers()
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            let bg = UIColor(T.canvas)
+            navigationController?.view.backgroundColor = bg
+            tabBarController?.view.backgroundColor = bg
         }
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            paintContainers()
             guard let nav = navigationController else { return }
             PopDelegate.shared.nav = nav
             nav.interactivePopGestureRecognizer?.delegate = PopDelegate.shared
             // iOS 26's swipe-back from anywhere in the content: same rule, so a root screen never slides.
             nav.interactiveContentPopGestureRecognizer?.delegate = PopDelegate.shared
-        }
-
-        private func paintContainers() {
-            let bg = UIColor(T.canvas)
-            view.backgroundColor = .clear
-            parent?.view.backgroundColor = bg
-            navigationController?.view.backgroundColor = bg
-            tabBarController?.view.backgroundColor = bg
-            view.window?.backgroundColor = bg
         }
     }
 
