@@ -36,17 +36,21 @@ struct InboxThreadView: View {
         return VStack(spacing: 0) {
             ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                // A plain stack: threads are short, and lazy layout lost its place when a page card changed height.
+                VStack(alignment: .leading, spacing: 0) {
                     if let from = t.handoffFrom {
                         handoffLine("Handed over from \(store.machineLabel(from.machine))", to: from).padding(.bottom, 10)
                     }
                     ForEach(Array(messages.enumerated()), id: \.element.id) { i, m in
                         if i > 0 { Hairline(inset: 0) }
                         let open = opened[m.id] ?? (i == messages.count - 1)
-                        MessageView(message: m, thread: t, machine: machine, subject: i == 0 ? t.title : nil, collapsed: !open,
+                        // An owner message went to the agent that answered it (a hand-over can change it mid-thread).
+                        let to = messages[(i + 1)...].first { $0.sender == .agent }?.agent ?? t.agent
+                        MessageView(message: m, thread: t, machine: machine, subject: i == 0 ? t.title : nil, sentTo: to, collapsed: !open,
                                     toggle: { withAnimation(.snappy) { opened[m.id] = !open } }) { att in
-                            let imgs = m.attachments.filter(\.isImage)
-                            viewer = ViewerItem(images: imgs, index: imgs.firstIndex(of: att) ?? 0, machine: machine)
+                            // One carousel over every image and page in the thread, in message order.
+                            let all = messages.flatMap { $0.attachments.filter(\.isVisual) }
+                            viewer = ViewerItem(images: all, index: all.firstIndex(of: att) ?? 0, machine: machine)
                         }
                         .padding(.vertical, 16)
                         .id(m.id)
@@ -96,8 +100,8 @@ struct InboxThreadView: View {
                 .glass(26)
                 .padding(.horizontal, 12).padding(.bottom, 6)
             } else {
-                ReplyBar(agent: t.agent, fresh: fresh) { text in
-                    store.replyInbox(id, text: text, fresh: fresh)
+                ReplyBar(agent: t.agent, others: others(t), fresh: fresh) { text, handTo in
+                    store.replyInbox(id, text: text, fresh: fresh, agent: handTo)
                     fresh = false
                 }
             }
@@ -197,6 +201,8 @@ private struct MessageView: View {
     let machine: String
     /// The thread's subject, for the first message only: its first line is not repeated under the subject.
     var subject: String? = nil
+    /// For an owner message: the agent it went to.
+    var sentTo: Provider? = nil
     /// Collapsed: the sender line and one line of the body, as in Gmail. Tap the sender line to toggle.
     var collapsed = false
     var toggle: () -> Void = {}
@@ -216,10 +222,10 @@ private struct MessageView: View {
     private var entry: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                if message.sender == .owner { OwnerAvatar(size: 30) } else { AgentAvatar(provider: thread.agent, size: 30) }
+                if message.sender == .owner { OwnerAvatar(size: 30) } else { AgentAvatar(provider: author, size: 30) }
                 // Email-style sender and recipient: "You to Antigravity", "Antigravity to you".
-                (Text(message.sender == .owner ? "You" : thread.agent.shortName).font(.sans(15, .semibold)).foregroundStyle(T.ink)
-                 + Text(message.sender == .owner ? " to \(thread.agent.shortName)" : " to you").font(.sans(15)).foregroundStyle(T.ink3))
+                (Text(message.sender == .owner ? "You" : author.shortName).font(.sans(15, .semibold)).foregroundStyle(T.ink)
+                 + Text(message.sender == .owner ? " to \(recipient.shortName)" : " to you").font(.sans(15)).foregroundStyle(T.ink3))
                     .lineLimit(1)
                 if message.kind == .question { Tag(text: "Question", color: T.warning) }
                 Spacer(minLength: 6)
@@ -236,14 +242,14 @@ private struct MessageView: View {
                 Text("M").font(.sans(14)).hidden()
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .overlay(alignment: .leading) {
-                        Text(InboxMath.snippet(InboxMath.bodyUnderSubject(message.body, subject: subject)))
+                        Text(collapsedLine)
                             .font(.sans(14)).foregroundStyle(T.ink2).lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     .clipped()
                     .mask(LinearGradient(stops: [.init(color: .black, location: 0.82), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing))
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(InboxMath.snippet(InboxMath.bodyUnderSubject(message.body, subject: subject)))
+                    .accessibilityLabel(collapsedLine)
                     .padding(.top, -4)
                     .contentShape(Rectangle()).onTapGesture(perform: toggle)
             } else {
@@ -265,6 +271,12 @@ private struct MessageView: View {
         }
     }
 
+    /// The collapsed line: the body under the subject, or the whole body when the subject is all there is.
+    private var collapsedLine: String {
+        let under = InboxMath.snippet(InboxMath.bodyUnderSubject(message.body, subject: subject))
+        return under.isEmpty ? InboxMath.snippet(message.body) : under
+    }
+
     private func attachment(for img: MdImage) -> (InboxAttachment, String)? {
         let sha = img.src.hasPrefix("oasis-blob:") ? String(img.src.dropFirst("oasis-blob:".count)) : img.src
         guard let a = message.attachments.first(where: { $0.sha256 == sha }) else { return nil }
@@ -276,7 +288,16 @@ private struct MessageView: View {
         let referenced = Set(message.body.components(separatedBy: "oasis-blob:").dropFirst().map { String($0.prefix { $0 != ")" && $0 != " " && $0 != ">" }) })
         let rest = message.attachments.filter { $0.isImage && !referenced.contains($0.sha256) }
         if !rest.isEmpty { gallery(rest.map { ($0, $0.name) }) }
+        // Standalone pages (charts) show inline, at their own height; tap opens the thread carousel.
+        ForEach(message.attachments.filter(\.isPage)) { a in
+            HTMLAttachmentCard(attachment: a, machine: machine) { openImage(a) }
+        }
     }
+
+    /// Who wrote an agent message: its own agent, else the thread's (older daemons).
+    private var author: Provider { message.agent ?? thread.agent }
+    /// Who an owner message went to.
+    private var recipient: Provider { sentTo ?? thread.agent }
 
     @ViewBuilder private func gallery(_ items: [(InboxAttachment, String)?]) -> some View {
         let shown = items.compactMap { $0 }

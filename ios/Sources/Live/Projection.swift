@@ -233,7 +233,8 @@ extension Mapper {
             synthesized: j["synthesized"]?.bool ?? ((j["synthesized"]?.int ?? 0) != 0),
             attachments: (j["attachments"]?.array ?? []).compactMap(attachment),
             createdAt: j["created_at"]?.string.flatMap(Wire.date) ?? .now,
-            readAt: j["read_at"]?.string.flatMap(Wire.date))
+            readAt: j["read_at"]?.string.flatMap(Wire.date),
+            agent: Provider(wire: j["agent"]?.string))
     }
 
     static func thread(_ j: JSON, machine: String) -> InboxThread? {

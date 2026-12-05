@@ -15,6 +15,10 @@ struct InboxAttachment: Identifiable, Hashable {
     var width: Int?
     var height: Int?
     var isImage: Bool { mime.hasPrefix("image/") }
+    /// A standalone HTML page (a chart or small visual) the agent attached.
+    var isPage: Bool { mime == "text/html" }
+    /// Shown in the thread viewer's carousel: images and pages.
+    var isVisual: Bool { isImage || isPage }
 }
 
 struct InboxMessage: Identifiable, Hashable {
@@ -32,6 +36,8 @@ struct InboxMessage: Identifiable, Hashable {
     var attachments: [InboxAttachment]
     var createdAt: Date
     var readAt: Date?
+    /// The agent that wrote an agent message; nil for older daemons (then the thread's agent).
+    var agent: Provider? = nil
 }
 
 struct InboxThread: Identifiable, Hashable {
@@ -222,11 +228,13 @@ extension AppStore {
         return ref
     }
 
-    func replyInbox(_ thread: ThreadRef, text: String, fresh: Bool = false) {
+    /// `agent`: hand the thread over to another agent with this reply (it must be on in the workspace).
+    func replyInbox(_ thread: ThreadRef, text: String, fresh: Bool = false, agent: Provider? = nil) {
         #if DEBUG
-        if inbox.fixtureMode { InboxFixtures.reply(thread: thread, text: text, in: self); return }
+        if inbox.fixtureMode { InboxFixtures.reply(thread: thread, text: text, handTo: agent, in: self); return }
         #endif
-        live?.command("inbox.reply", .obj(["thread": .string(thread.id), "text": .string(text), "fresh": fresh ? .bool(true) : nil]),
+        live?.command("inbox.reply", .obj(["thread": .string(thread.id), "text": .string(text), "fresh": fresh ? .bool(true) : nil,
+                                            "agent": agent.map { .string($0.wire) }]),
                       machine: thread.machine, label: "Reply")
     }
 

@@ -149,4 +149,23 @@ final class InboxProjectionTests: XCTestCase {
     func testSnippetIsOnePlainLine() {
         XCTAssertEqual(InboxMath.snippet("## Where\n- Work **only** in `wt`\n\n| a |\n![x](y)\nDone."), "Where Work only in wt Done.")
     }
+
+    func testMessageAgentAndPages() throws {
+        let j = JSON.parse(#"{"id":"m","thread":"t","sender":"agent","kind":"reply","body":"Done","agent":"claude-code","attachments":[{"id":"a","sha256":"s","name":"chart.html","mime":"text/html","bytes":10}]}"#)!
+        let m = try XCTUnwrap(Mapper.message(j))
+        XCTAssertEqual(m.agent, .claude)
+        XCTAssertTrue(m.attachments[0].isPage)
+        XCTAssertTrue(m.attachments[0].isVisual)
+        XCTAssertFalse(m.attachments[0].isImage)
+        let old = try XCTUnwrap(Mapper.message(JSON.parse(#"{"id":"m","thread":"t","sender":"agent","body":"x"}"#)!))
+        XCTAssertNil(old.agent)
+    }
+
+    func testPagesAreLockedDown() {
+        let s = HTMLPageView.lockedDown("<html><head><title>x</title></head><body>hi</body></html>")
+        XCTAssertTrue(s.contains("Content-Security-Policy"))
+        XCTAssertTrue(s.contains("default-src 'none'"))
+        XCTAssertLessThan(s.range(of: "Content-Security-Policy")!.lowerBound, s.range(of: "<title>")!.lowerBound)
+        XCTAssertTrue(HTMLPageView.lockedDown("<svg></svg>").hasPrefix("<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\""))
+    }
 }
