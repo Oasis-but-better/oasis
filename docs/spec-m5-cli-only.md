@@ -1,0 +1,130 @@
+# M5: Oasis becomes a CLI for one-time Mac setup
+
+## Why
+
+Claude Code (`claude remote-control`) and Antigravity (`agy remote-control`) now let the phone start sessions on this Mac.
+Oasis no longer runs agents. It sets the Mac up, keeps it in the right power state, keeps tools and skills current,
+and creates workspaces the agents can see.
+
+## Shape
+
+One command, `oasis`, plus launchd jobs. No long-running server, no WebSocket protocol, no iOS app, no TUI lanes.
+
+| Command | Does |
+|---|---|
+| `oasis setup` | Install and check tools (brew, node, git, gh, Tailscale, claude, agy), link skills, write `~/.oasis/config.json`, offer power profile and agent hosts. Plain prompts (readline), no Ink. Safe to rerun. |
+| `oasis doctor` | Check tools, sign-ins (`gh auth status`, claude, agy), skills links (`skills --check`), power state, launchd jobs, disk. Exit 1 on a problem. |
+| `oasis update` | `brew upgrade` of the listed tools, update claude and agy, `git pull` of `~/skills`, re-link skills, update Oasis itself (existing update path). `oasis update --schedule on|off` installs a daily LaunchAgent `dev.oasis.update`. |
+| `oasis skills [install\|--check\|--uninstall] [--repo <path>]` | The skills linker, moved here from `skills/agent-kit/scripts/install.sh`. Default repo `~/skills`. Behaviour unchanged. |
+| `oasis workspace new <name> [--repo owner/name ...]` | Create `~/Workspaces/<name>` (root from config). Clone each repo with `gh repo clone`; for a repo the owner does not own, `gh repo fork --clone` so `upstream` is set. `--create owner/name` creates a new GitHub repo. |
+| `oasis workspace add <path>` / `list` / `remove <name>` | Register an existing folder; list; unregister (never deletes files; `--delete` moves to Trash after a local-work check). |
+| `oasis hosts [status\|enable\|disable] [claude\|agy] [--workspace <name>]` | Manage the agents' own remote-control hosts as launchd jobs (below). |
+| `oasis power [status\|set <profile>\|rule ...\|install\|uninstall]` | Power policy (below). |
+
+Workspaces stay plain folders. The registry is `~/.oasis/config.json` (JSON, no SQLite).
+
+## Agent hosts
+
+Findings (docs fetched 2026-12-06):
+
+- Claude: `claude remote-control` works from the CLI alone (https://code.claude.com/docs/en/remote-control.md).
+  Server mode spawns new sessions on demand from the phone or claude.ai, in its own folder (`--spawn same-dir|worktree|session`).
+  One server serves one folder. A new folder needs its own server.
+  Long-lived tokens (`setup-token`, `CLAUDE_CODE_OAUTH_TOKEN`) are refused: the Mac needs a full `claude auth login`.
+  An untrusted folder exits with `Workspace not trusted` when no terminal is attached. No launchd support is documented.
+  The process exits after ~10 minutes offline; `--continue` reattaches within ~4 hours.
+- Antigravity: `agy remote-control start --name <name>` runs a daemon from the CLI alone, one per machine,
+  as a LaunchAgent that starts at login (https://antigravity.google/docs/remote-control.md). Which folders it offers is undocumented.
+
+Design:
+
+- Claude: one LaunchAgent per workspace, `dev.oasis.claude.<workspace>`, running
+  `claude remote-control --name <workspace> --spawn worktree --permission-mode <config, default acceptEdits>`
+  (`--spawn same-dir` when the workspace folder is not a git repo), `WorkingDirectory` = the workspace,
+  `KeepAlive` true, `ThrottleInterval` 30, logs in `~/.oasis/logs/claude-<workspace>.log`.
+  `oasis workspace new` and `add` ask per agent (or take `--claude`/`--no-claude`, `--agy`/`--no-agy`; defaults from
+  `hosts` in config): Claude yes → trust the folder and enable its LaunchAgent; Antigravity yes → trust the folder and make
+  sure the one agy daemon is running. `oasis hosts enable|disable claude --workspace <name>` changes it later.
+- `oasis setup` installs claude and agy, checks each is signed in (prints the login command if not; never signs in for the owner),
+  then asks whether to turn on each agent's remote-control host and saves the answer as the default in config.
+- Trust: before the first start, Oasis marks the workspace trusted in `~/.claude.json`
+  (`projects[<path>].hasTrustDialogAccepted = true`, written with jq-style read-modify-write and a backup).
+  This is undocumented: `oasis doctor` reports a host that exits with `Workspace not trusted`.
+- Antigravity: `oasis hosts enable agy` runs `agy remote-control start --name <hostname>`; status and disable wrap
+  `agy remote-control status|stop`. Oasis adds new workspaces to `trustedWorkspaces` in
+  `~/.gemini/antigravity-cli/settings.json` (backup first).
+- Both hosts start at login. After a reboot the Mac needs a login: `oasis doctor` warns when auto-login is off.
+  Auto-login and FileVault exclude each other; the owner chooses.
+
+## Power
+
+Two kinds of Mac: desktop (no battery, no lid: Mac mini, Studio) and laptop. Detected by `pmset -g batt` (InternalBattery) and `ioreg -r -k AppleClamshellState`.
+
+Policy in `~/.oasis/power.json`:
+
+```json
+{
+  "power":   { "lidOpen": "awake", "lidClosed": "awake", "displaySleepMin": 10 },
+  "battery": { "lidOpen": "awake", "lidClosed": "sleep", "displaySleepMin": 5, "floorPercent": 20 }
+}
+```
+
+- `awake`: the system does not sleep; the display still sleeps after `displaySleepMin`.
+- `sleep`: macOS default behaviour.
+- `floorPercent`: on battery below this, the Mac may sleep whatever the rule says.
+- A desktop Mac uses `power` only (`lidClosed` ignored).
+
+Profiles for `oasis power set`: `server` (all awake on power, battery lid-open awake, lid-closed sleep),
+`laptop` (macOS defaults everywhere), `always` (all awake, floor still applies).
+
+Mechanism:
+
+- Static settings applied once: `pmset -c displaysleep N`, `pmset -b displaysleep N`, `pmset -a disksleep 0` when any rule is awake;
+  desktop also `autorestart 1` and `womp 1`; `pmset -c sleep 0` / `-b sleep 0` per rule.
+- Lid-closed awake needs `pmset -a disablesleep 1`, which changes with the state. A root LaunchDaemon `dev.oasis.power`
+  (`/Library/LaunchDaemons`) runs `oasis power tick` every 30 s (`StartInterval`): read source, lid, battery %, compute the wanted
+  `disablesleep`, call `pmset` only when it differs.
+- `sudo oasis power install` writes the LaunchDaemon and applies static settings; `uninstall` removes it and restores
+  `disablesleep 0`. Without sudo, `power set` saves the policy and prints the one command to run.
+- `oasis power status`: Mac kind, source, lid, battery, current rule, `SleepDisabled`, assertions summary.
+- The decision is a pure function `decide(state, policy) -> { disablesleep }`, unit-tested over every case.
+
+## Delete (recoverable from git history; tag `pre-cli-only` on the last main before this change)
+
+- `ios/` (whole app).
+- Daemon: `server/`, `contract/`, `inbox/`, `agents/`, `mcp/`, `terminal/`, `tui/` (setup moves to plain prompts in `cli/`),
+  `github/handoff.ts` and other GitHub code not used by `workspace`, `store/` (SQLite), `daemon/` long-running process, usage/quota,
+  desktop-app opener, Codex and Kimi code, `pair`, `qr`, `terminal`, `mcp-mail`, `start|stop|restart|logs` for the daemon.
+- Docs: `protocol.md`, `connection-and-cache.md`, `spec-m1-*`, `spec-m2-*`, `spec-m3-*`, `spec-m4-*`, `spike-d0-*`.
+- Dependencies no longer used (`ink`, `react`, `ws`, `node-pty`, `@modelcontextprotocol/sdk`, `ink-testing-library`, and any other left unused).
+- `install.sh` stays: it installs the CLI. A machine with the old daemon: `oasis setup` unloads the old `dev.oasis.daemon` LaunchAgent if present.
+
+## Tests
+
+- Pure logic unit-tested with a fake runner: power `decide`, plist generation, workspace clone/fork choice, config read/write,
+  trust-file edits (backup written, other keys kept), skills command argument passing.
+- The skills linker keeps its bash form; a test runs `--check` against a temp HOME and temp repo.
+- `scripts/verify.sh`: typecheck + tests; the iOS step is removed.
+
+## Scope change (owner, 2026-12-06): the app stays
+
+The iPhone app stays as the remote control for setup. Steering sessions happens in the Claude app and antigravity.google.
+The daemon process, server, contract, store and pairing stay so the app can connect. This PR removes the inbox, agent
+runner, handover, terminal, TUI lanes, Codex/Kimi, quotas and the desktop-app opener on both sides.
+A second PR reshapes the app to two tabs:
+
+- Workspaces: list, new (clone/fork/create), add, remove; per workspace a Claude and an Antigravity toggle with host
+  status, and a button that opens the session in the Claude app or antigravity.google.
+- Mac: power profile and rules, doctor results, update now, host status, paired devices.
+- File browser (view and download files), commit graph and git actions: unlinked from navigation, code and daemon
+  commands kept. Owner decides in a later sprint, after real use, whether to bring them back or cut them.
+
+## Out of scope
+
+- Reshaping the app (second PR). Changing the skills repo (separate PR there: remove its installer, point docs to `oasis skills`).
+
+## Open, to test on the Mac mini
+
+- Does a pre-set `hasTrustDialogAccepted` let `claude remote-control` start headless?
+- Which folders the Antigravity dashboard offers, and whether `trustedWorkspaces` controls it.
+- Does `claude remote-control` under launchd keep its login (keychain) after a reboot with auto-login?

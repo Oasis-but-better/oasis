@@ -1,41 +1,46 @@
 # Oasis
 
-A workspace manager for macOS with a local terminal UI (`oasis`) and an iPhone app for remote control over Tailscale. Everything stays on your Mac — no cloud server or relay.
+A command line tool and a small daemon for one Mac, plus an iPhone app that connects to the daemon.
 
-## Use cases
+The CLI sets the Mac up once, keeps it in the right power state, keeps tools and skills current, and creates workspaces that Claude Code and Antigravity can see. The daemon serves workspaces, repositories and Mac readiness to the iPhone app over Tailscale.
 
-- **Workspace management:** Group repositories into workspaces (`~/Workspaces` by default) by cloning from GitHub, creating new repos, or registering existing Mac folders.
-- **Remote git & PR control:** Inspect branches, commit graphs, file trees, and GitHub PRs from your iPhone or terminal; fetch, pull, switch branches, run local test checks, and merge or close PRs on your Mac.
-- **Mac readiness & AI quotas:** Keep your Mac awake and managed via `launchd`, verify developer tools (`git`, `gh`, `xcodebuild`, `Tailscale`), and track sign-in status and usage quotas for `Claude Code`, `Antigravity`, and `Codex`.
+Oasis does not run agents. Claude (`claude remote-control`) and Antigravity (`agy remote-control`) host phone sessions themselves. Oasis installs, configures and supervises those hosts.
 
-## Tech stack
+## Commands
 
-- **Mac daemon & TUI (`daemon/`):** Node.js (`>= 25`), TypeScript, SQLite (`node:sqlite`), WebSockets (`ws`), Ink (`React` terminal UI), `launchd`, Bonjour (`dns-sd`), and Tailscale (`whois` + MagicDNS).
-- **iOS app (`ios/`):** SwiftUI (iOS 26+), `@Observable`, `Network` (`NWBrowser`, `NWPathMonitor`), `URLSessionWebSocketTask`, Keychain, local disk cache, and XcodeGen (`project.yml`).
-- **Contract (`docs/`):** Typed JSON WebSocket snapshot/state/command protocol.
+| Command | Does |
+|---|---|
+| `oasis setup` | Install and check tools (brew, node, git, gh, Tailscale, claude, agy), link skills, write `~/.oasis/config.json`, offer autostart, a power profile and the agent hosts. Safe to rerun. |
+| `oasis doctor` | Check tools, sign-ins, skills links, daemon, power, launchd jobs and disk. Exit 1 on a problem. |
+| `oasis update` | Upgrade tools, claude and agy, pull and re-link `~/skills`, update Oasis (restarts the daemon). `--schedule on\|off` runs it daily. |
+| `oasis skills [install\|--check\|--uninstall] [--repo <path>]` | Link skills into Claude Code, Antigravity and Codex. Default repo `~/skills`. |
+| `oasis workspace new <name> [--repo owner/name ...] [--create owner/name]` | Create `~/Workspaces/<name>`, clone repos (fork those you do not own). |
+| `oasis workspace add <path>` / `list` / `remove <name> [--delete]` | Register, list, unregister a folder. |
+| `oasis hosts [status\|enable\|disable] [claude\|agy] [--workspace <name>]` | Manage the agents' remote-control hosts as launchd jobs. |
+| `oasis power [status\|set <profile>\|rule ...\|install\|uninstall]` | Power policy: `server`, `laptop` or `always`. |
+| `oasis start [--foreground]`, `stop`, `restart`, `status`, `logs`, `autostart on\|off` | The daemon the iPhone app connects to. |
+| `oasis pair [--list] [--revoke <id>]` | Tailscale QR link for the iPhone app, paired devices. |
 
-## Layout
+`workspace new` and `add` ask per agent whether to run its host, or take `--claude`/`--no-claude` and `--agy`/`--no-agy`. The default answer comes from `hosts` in `~/.oasis/config.json`.
 
-| Folder | Holds | Entry |
-|---|---|---|
-| `ios/` | SwiftUI app for iPhone | [ios/README.md](ios/README.md) |
-| `daemon/` | Node.js daemon & Ink TUI (`oasis`) | [daemon/README.md](daemon/README.md) |
-| `docs/` | Daemon–app WebSocket protocol and cache contract | [docs/README.md](docs/README.md) |
-
-## Install & setup
+## Install
 
 ```sh
 brew install node gh && gh auth login   # the repo is private: gh signs git in
 gh repo clone Oasis-but-better/oasis ~/.oasis/source && ~/.oasis/source/install.sh
-oasis
-oasis pair                              # QR code for the iPhone app
+oasis setup
 ```
 
-1. **Startup requirements:** `Node >= 25` and `git`.
-2. **Core features:** `GitHub CLI (gh)` and `Tailscale` (installable and configurable directly inside the `oasis` setup wizard; `Xcode` is optional for iOS builds).
-3. **Optional tools:** `Claude Code`, `Antigravity`, `Codex`, and `skills` (`~/skills`, installed to `~/.agents/skills`) can be installed, signed in, or skipped during setup.
-4. **Pair iPhone:** Scan the QR code (`oasis://connect?host=<MagicDNS>`) printed at setup, pick your Mac nearby, or enter its Tailscale name in the iOS app.
+Needs Node 25 or newer and git. Claude and Antigravity sign-in is yours: `oasis setup` prints the login command and never signs in for you.
 
-## Author
+## Layout
 
-Built by Hiten Kataria ([Oasis-but-better](https://github.com/Oasis-but-better)).
+| Path | Holds |
+|---|---|
+| `daemon/` | The CLI and the daemon (Node, TypeScript). [daemon/README.md](daemon/README.md) |
+| `ios/` | The iPhone app (SwiftUI). [ios/README.md](ios/README.md) |
+| `docs/` | Daemon and app contract, specs. [docs/README.md](docs/README.md) |
+| `install.sh` | Builds the CLI and writes the `oasis` shim in `~/.local/bin`. |
+| `scripts/verify.sh` | The gate: typecheck, tests, iOS build and tests. |
+
+The inbox, agent runs, handover and phone terminal of earlier versions are in git history: tag `pre-cli-only`.
