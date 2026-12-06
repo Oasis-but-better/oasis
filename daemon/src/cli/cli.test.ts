@@ -13,6 +13,7 @@ import type { CliContext } from "./context.ts";
 import { startDaemon } from "../daemon/daemon.ts";
 import { runDoctor } from "./doctor.ts";
 import { plistContent } from "./launchd.ts";
+import { COMMAND_HELP } from "./help.ts";
 import { runCli } from "./main.ts";
 import { realRunner } from "./runner.ts";
 import { runSetup } from "./setup.ts";
@@ -487,5 +488,24 @@ describe("oasis main", () => {
     expect(await runCli(["--version"], ctx)).toBe(0);
     expect(await runCli(["start"], ctx)).toBe(1);
     expect(io.out.join("\n")).toContain("oasis doctor");
+  });
+});
+
+describe("per-command help", () => {
+  it.each(Object.keys(COMMAND_HELP))("`oasis %s --help` prints its own usage and an example", async (cmd) => {
+    const io = scriptedIo();
+    expect(await runCli([cmd, "--help"], makeCtx(root.dir(), fakeRunner(), io))).toBe(0);
+    const text = io.out.join("\n");
+    expect(text).toContain(`usage: oasis ${cmd}`);
+    expect(text).toContain("example: oasis ");
+    expect(text).not.toContain("one-time Mac setup");
+  });
+  it("`oasis help power`, no topic and an unknown topic", async () => {
+    const a = scriptedIo();
+    await runCli(["help", "power"], makeCtx(root.dir(), fakeRunner(), a));
+    expect(a.out.join("\n")).toBe(COMMAND_HELP.power);
+    const b = scriptedIo();
+    await runCli(["--help"], makeCtx(root.dir(), fakeRunner(), b));
+    expect(b.out.join("\n")).toContain("one-time Mac setup");
   });
 });

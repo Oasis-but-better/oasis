@@ -17,6 +17,7 @@ import { runDoctor } from "./doctor.ts";
 import { runHosts } from "./hosts.ts";
 import { resolvePaths } from "./paths.ts";
 import { runPower } from "./power.ts";
+import { COMMAND_HELP } from "./help.ts";
 import { realRunner } from "./runner.ts";
 import { runSetup } from "./setup.ts";
 import { runSkills } from "./skillsCmd.ts";
@@ -54,7 +55,8 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
     return 0;
   }
   if (cmd === undefined || args.flags.has("--help") || args.flags.has("-h") || cmd === "help") {
-    io.say(HELP);
+    const topic = cmd === "help" ? sub : cmd;
+    io.say((topic !== undefined && COMMAND_HELP[topic]) || HELP);
     return 0;
   }
 

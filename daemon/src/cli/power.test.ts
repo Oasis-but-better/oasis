@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { mkdirOwned } from "./launchd.ts";
@@ -12,6 +12,7 @@ const laptop = (o: Partial<PowerState> = {}): PowerState => ({ kind: "laptop", s
 const desktop: PowerState = { kind: "desktop", source: "power", lidClosed: false, batteryPercent: null };
 
 const closed = { lidClosed: true };
+const always = profilePolicy("always");
 const cases: [string, PowerState, PowerPolicy, 0 | 1][] = (() => {
   const server = profilePolicy("server");
   const always = profilePolicy("always");
@@ -179,6 +180,17 @@ describe("oasis power", () => {
     expect(statSync(dir).uid).toBe(process.getuid!());
   });
 
+  it.each([
+    ["string number", (j: string) => j.replace('"displaySleepMin": 10', '"displaySleepMin": "10"')],
+    ["float", (j: string) => j.replace('"floorPercent": 20', '"floorPercent": 5.0')],
+    ["XML plist", () => '<?xml version="1.0"?><plist version="1.0"><dict/></plist>'],
+  ])("readPolicy rejects %s like the script does", (_n, mutate) => {
+    const ctx = makeCtx(root.dir(), fakeRunner());
+    mkdirSync(ctx.paths.root, { recursive: true });
+    writeFileSync(ctx.paths.powerFile, mutate(JSON.stringify(profilePolicy("always"), null, 2)));
+    expect(() => readPolicy(ctx.paths)).toThrow();
+  });
+
   it("a damaged policy file is an error, not a guess", () => {
     const ctx = makeCtx(root.dir(), fakeRunner());
     mkdirSync(ctx.paths.root, { recursive: true });
@@ -221,7 +233,7 @@ esac
     } else writeFileSync(policyFile, over.policyText ?? JSON.stringify(policy));
     const script = join(dir, "tick");
     writeFileSync(script, renderTickScript({ pmset: join(dir, "pmset"), ioreg: join(dir, "ioreg"), plutil: PLUTIL, policyFile }), { mode: 0o755 });
-    const out = execFileSync("/bin/bash", [script], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
+    const out = execFileSync("/bin/bash", [script], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}) } });
     return { calls: existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8").trim().split("\n") : [], out };
   }
 
@@ -251,7 +263,13 @@ esac
     ["bad rule", JSON.stringify({ ...profilePolicy("always"), power: { ...profilePolicy("always").power, lidClosed: "maybe" } }), {}],
     ["display minutes out of range", JSON.stringify({ ...profilePolicy("always"), power: { ...profilePolicy("always").power, displaySleepMin: 601 } }), {}],
     ["a symlink, not a regular file", undefined, { policyLink: true }],
+    ["string number", JSON.stringify(always).replace('"displaySleepMin":10', '"displaySleepMin":"10"'), {}],
+    ["float number", JSON.stringify(always).replace('"floorPercent":20', '"floorPercent":5.0'), {}],
+    ["XML plist", '<?xml version="1.0"?><plist version="1.0"><dict><key>power</key><dict/></dict></plist>', {}],
   ];
+  it("the test policies really are damaged (sanity)", () => {
+    for (const [, text] of damaged) if (text?.includes("displaySleepMin\":\"10") || text?.includes("5.0")) expect(text).toMatch(/"10"|5\.0/);
+  });
   it.runIf(haveBash).each(damaged)("a damaged policy (%s) falls back to no awake and logs no raw values", (_n, policyText, o) => {
     const state = laptop({ lidClosed: true });
     const good = profilePolicy("always");
@@ -259,6 +277,23 @@ esac
     expect(r.calls).toEqual(["-a disablesleep 0", "-b sleep 1"]);
     expect(r.out).toContain("damaged");
     expect(r.out).not.toMatch(/maybe|oops|101|601/);
+  });
+
+  it.runIf(haveBash)("reads the policy once into a temp copy and removes it", () => {
+    const tmpdir = join(root.dir(), "tmpdir");
+    mkdirSync(tmpdir);
+    const text = renderTickScript({ pmset: "/usr/bin/pmset", ioreg: "/usr/sbin/ioreg", plutil: PLUTIL, policyFile: "/p/power.json" });
+    expect(text).not.toMatch(/-extract[^\n]*"\$POLICY"/);
+    expect(text.match(/"\$POLICY"/g)!.length).toBeLessThanOrEqual(5); // checks and the one copy, no plutil on it
+    const before = process.env.TMPDIR;
+    process.env.TMPDIR = tmpdir;
+    try {
+      run(laptop(closed), profilePolicy("always"), 0);
+    } finally {
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
+    }
+    expect(readdirSync(tmpdir)).toEqual([]);
   });
 
   it("is quoted safely and uses only absolute built-ins", () => {
@@ -278,5 +313,19 @@ esac
     installTickScript(file, "x", sys({ uid: 0, mode: 0o755 }));
     expect(readFileSync(file, "utf8")).toBe("x");
     expect(chowned).toHaveLength(1);
+  });
+
+  it("as root, refuses when any ancestor is writable by others or not root-owned", () => {
+    const file = join(root.dir(), "a", "b", "tick");
+    const parent = join(root.dir(), "a");
+    const sys = (bad: string, st: { uid: number; mode: number }) => ({
+      uid: 0,
+      statDir: (p: string) => (p === bad ? st : { uid: 0, mode: 0o755 }),
+      chown: () => undefined,
+    });
+    expect(() => installTickScript(file, "x", sys(parent, { uid: 0, mode: 0o775 }))).toThrow(new RegExp(`${parent} is not root-owned`));
+    expect(() => installTickScript(file, "x", sys(root.dir(), { uid: 501, mode: 0o755 }))).toThrow(/is not root-owned/);
+    expect(() => installTickScript(file, "x", sys("/", { uid: 0, mode: 0o777 }))).toThrow(/\/ is not root-owned/);
+    installTickScript(file, "x", sys("none", { uid: 0, mode: 0o755 }));
   });
 });

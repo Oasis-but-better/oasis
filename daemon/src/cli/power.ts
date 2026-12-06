@@ -133,7 +133,8 @@ export function readPolicy(paths: Paths): PowerPolicy | undefined {
   } catch {
     return undefined;
   }
-  const p = parsePolicy(JSON.parse(raw));
+  // JSON.parse turns 5.0 into 5: judge the text too, so TS and the root script agree that only plain integers count.
+  const p = /:\s*-?\d+(?:\.|[eE])/.test(raw) ? undefined : parsePolicy(JSON.parse(raw));
   if (!p) throw new Error(`${paths.powerFile} is not a valid power policy`);
   return p;
 }
@@ -162,7 +163,7 @@ const shq = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
 /**
  * The script the root LaunchDaemon runs: bash plus macOS built-ins only. It reads the owner's `power.json`, applies the
  * same rules as `decide` and `decideBatterySleep`, and calls `pmset` only on change. No Node and no user-writable code runs as root.
- * A policy that is missing, not a regular file, or invalid (as `parsePolicy` judges) means "no awake": disablesleep 0, battery sleep 1.
+ * A policy that is missing, not a regular file, not JSON (XML and binary plists), or invalid (as `parsePolicy` judges: integers are integers, rules are strings) means "no awake": disablesleep 0, battery sleep 1.
  */
 export function renderTickScript(t: TickScriptPaths): string {
   return `#!/bin/bash
@@ -174,10 +175,15 @@ PLUTIL=${shq(t.plutil)}
 POLICY=${shq(t.policyFile)}
 
 say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
-get() { "$PLUTIL" -extract "$1" raw -o - "$POLICY" 2>/dev/null; }
-# int KEY MAX: the key is an integer from 0 to MAX
-int() { local v; v="$(get "$1")"; case "$v" in ''|*[!0-9]*) return 1 ;; esac; [ "\${#v}" -le 4 ] && [ "$v" -le "$2" ]; }
-rule_ok() { local v; v="$(get "$1")"; [ "$v" = awake ] || [ "$v" = sleep ]; }
+# The policy is read once into a root-only copy; every check and extract uses the copy.
+COPY="$(mktemp "\${TMPDIR:-/tmp}/oasis-power.XXXXXX")" || exit 0
+trap 'rm -f "$COPY"' EXIT
+get() { "$PLUTIL" -extract "$1" raw -o - "$COPY" 2>/dev/null; }
+# plutil -type tells integer from float and string; raw output cannot.
+type_of() { "$PLUTIL" -type "$1" "$COPY" 2>/dev/null; }
+# int KEY MAX: the key is a JSON integer from 0 to MAX
+int() { local v; [ "$(type_of "$1")" = integer ] || return 1; v="$(get "$1")"; case "$v" in ''|*[!0-9]*) return 1 ;; esac; [ "\${#v}" -le 4 ] && [ "$v" -le "$2" ]; }
+rule_ok() { local v; [ "$(type_of "$1")" = string ] || return 1; v="$(get "$1")"; [ "$v" = awake ] || [ "$v" = sleep ]; }
 
 batt="$("$PMSET" -g batt 2>/dev/null)"
 kind=desktop
@@ -192,7 +198,8 @@ lid=open
 if [ "$kind" = laptop ] && "$IOREG" -r -k AppleClamshellState 2>/dev/null | grep -Eq '"AppleClamshellState"[[:space:]]*=[[:space:]]*Yes'; then lid=closed; fi
 
 valid=1
-if [ -f "$POLICY" ] && [ ! -L "$POLICY" ] && [ -r "$POLICY" ]; then
+if [ -f "$POLICY" ] && [ ! -L "$POLICY" ] && [ -r "$POLICY" ] && head -c 65536 "$POLICY" > "$COPY" 2>/dev/null \\
+   && [ "$(tr -d ' \\t\\r\\n' < "$COPY" | head -c 1)" = "{" ]; then
   for k in power.lidOpen power.lidClosed battery.lidOpen battery.lidClosed; do rule_ok "$k" || valid=0; done
   int power.displaySleepMin 600 || valid=0
   int battery.displaySleepMin 600 || valid=0
@@ -243,7 +250,7 @@ const realSys: TickSys = { uid: process.getuid?.(), statDir: (p) => statSync(p),
 
 /**
  * Write the tick script root-owned (root:wheel 0755), atomically. Refuses a symlink at the path or as its folder,
- * and (as root) a folder that is not root-owned or that others can write to.
+ * and (as root) a folder or ancestor that is not root-owned or that others can write to.
  */
 export function installTickScript(file: string, text: string, sys: TickSys = realSys): void {
   const dir = dirname(file);
@@ -251,8 +258,12 @@ export function installTickScript(file: string, text: string, sys: TickSys = rea
   if (lstatSync(dir).isSymbolicLink()) throw new Error(`${dir} is a symlink; refusing to install the power script there`);
   const isRoot = sys.uid === 0;
   if (isRoot) {
-    const st = sys.statDir(dir);
-    if (st.uid !== 0 || (st.mode & 0o022) !== 0) throw new Error(`${dir} is not root-owned and closed to others; refusing`);
+    // The folder and every ancestor up to /: root-owned, not group- or other-writable.
+    for (let d = dir; ; d = dirname(d)) {
+      const st = sys.statDir(d);
+      if (st.uid !== 0 || (st.mode & 0o022) !== 0) throw new Error(`${d} is not root-owned and closed to others; refusing`);
+      if (dirname(d) === d) break;
+    }
   }
   try {
     if (lstatSync(file).isSymbolicLink()) throw new Error(`${file} is a symlink; refusing to overwrite it`);
