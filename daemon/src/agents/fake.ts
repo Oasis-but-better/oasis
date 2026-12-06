@@ -95,6 +95,16 @@ async function main(argv: string[]): Promise<number> {
       return done(0, "replied", { permission_denials: [{ tool_name: "Bash" }, { tool_name: "Edit" }] });
     }
     default: {
+      if (process.env.OASIS_DEMO_ASSETS && !tag) {
+        // Demo mode (`scripts/dev-daemon.sh run --demo`): a scripted reply about 3 s after the ask.
+        await new Promise((r) => setTimeout(r, 3000));
+        const f = join(out, "quick-start.png");
+        writeFileSync(f, readFileSync(join(process.env.OASIS_DEMO_ASSETS, "quick-start.png")));
+        const task = prompt.trim().slice(0, 120);
+        const md = [`Done: ${task}`, "", `![Result](${f})`, "", "- [x] Change made", "- [x] Tests pass", "- [ ] Merge when you are ready", "", "```js", "const done = true;", "```"].join("\n");
+        await call("reply", { markdown: md, attachments: [f] });
+        return done(0, "replied");
+      }
       const two = tag === "reply-images";
       const a = join(out, "evidence-1.png");
       writeFileSync(a, Buffer.from(PNG_A, "base64"));
