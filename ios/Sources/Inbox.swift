@@ -393,7 +393,7 @@ struct InboxView: View {
                     }
                 }
             }
-            .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 24)
+            .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 140)
         }
         .background(T.canvas.ignoresSafeArea())
         .scrollDismissesKeyboard(.interactively)
@@ -430,15 +430,15 @@ private struct InboxRow: View {
             AgentAvatar(provider: thread.agent, size: 42)
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    Text(label).font(.sans(15, .semibold)).foregroundStyle(T.ink).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    Text(label).font(.sans(15, thread.unread ? .semibold : .regular)).foregroundStyle(T.ink).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
                     Text(thread.lastAt.inboxStamp).font(.sans(12, relativeTo: .caption)).foregroundStyle(T.ink3)
                 }
-                Text(thread.title).font(.sans(15)).foregroundStyle(T.ink).fixedSize(horizontal: false, vertical: true)
+                Text(thread.title).font(.sans(15, thread.unread ? .semibold : .regular)).foregroundStyle(T.ink).fixedSize(horizontal: false, vertical: true)
                 status.font(.sans(14, relativeTo: .subheadline)).fixedSize(horizontal: false, vertical: true)
             }
             if thread.unread {
-                Circle().fill(T.accent).frame(width: 9, height: 9).padding(.top, 6).accessibilityLabel("Unread")
+                Circle().fill(T.accent).frame(width: 10, height: 10).padding(.top, 6).accessibilityLabel("Unread")
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 13)

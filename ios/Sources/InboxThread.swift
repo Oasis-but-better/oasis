@@ -254,7 +254,7 @@ private struct MessageView: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     .clipped()
-                    .mask(LinearGradient(stops: [.init(color: .black, location: 0.82), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing))
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0.92), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing))
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(collapsedLine)
                     .padding(.top, -4)

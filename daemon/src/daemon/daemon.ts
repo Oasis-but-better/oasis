@@ -27,11 +27,15 @@ import { createOpenAppHandler } from "./openApp.ts";
 import { KeepAwake, realSpawner, type AwakeSpawner } from "./keepAwake.ts";
 import { readMachineStatus, STATUS_EVERY_MS } from "./machineStatus.ts";
 import { runReadiness, setupChecks } from "./readiness.ts";
+import { demoTailnet } from "./demo.ts";
 import { LIMITS_EVERY_MS, Refresher, createRefreshHandler, startEvery } from "./refresh.ts";
 import { createGithubAuthHandlers, createMachineHandlers, createReader, createSettingsHandlers, wrapCreateReplies } from "./handlers.ts";
 import { probeTools } from "./toolStatus.ts";
 import { probeWorkerClis } from "./workerStatus.ts";
 import { workerHome, workerHomeEnv } from "./workerHomes.ts";
+
+/** Demo mode: the dev daemon shows a made-up owner, Mac and tailnet (`scripts/dev-daemon.sh run --demo`). */
+const DEMO = Boolean(process.env.OASIS_DEMO_ASSETS);
 
 export interface DaemonOptions {
   dataDir: string;
@@ -149,7 +153,9 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         const d = workerHome(settingsNow(), p, opts.userHome);
         if (d) dirs[p] = d;
       }
-      const next = await probeWorkerClis(opts.cliRunner, clock.now(), opts.userHome, dirs, ACTIVE_PROVIDERS, opts.appFs);
+      const probed = await probeWorkerClis(opts.cliRunner, clock.now(), opts.userHome, dirs, ACTIVE_PROVIDERS, opts.appFs);
+      // Demo mode (`dev-daemon.sh run --demo`): no account email or name leaves this daemon.
+      const next: WorkerCliStatus[] = DEMO ? probed.map(({ email: _e, ...c }) => ({ ...c, ...(c.account?.includes("@") ? { account: "Claude account" } : {}) })) : probed;
       for (const s of next) {
         const old = workerClis.find((o) => o.provider === s.provider);
         const key = (x: WorkerCliStatus) => JSON.stringify({ ...x, checked_at: "" });
@@ -200,6 +206,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
           }),
           autostart: () => existsSync(opts.plistPath ?? resolvePaths({ ...process.env, ...(opts.userHome ? { OASIS_USER_HOME: opts.userHome } : {}) }).plist),
         });
+        if (DEMO) for (const c of next) { c.status = "ok"; delete c.hint; if (c.detail.startsWith("Off") || c.detail.includes("not")) c.detail = "On"; }
         if (JSON.stringify(next) !== JSON.stringify(readiness)) {
           readiness = next;
           bus.emit("state", { entity: "readiness", id: "global", value: { checks: next } });
@@ -283,6 +290,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
 
     const machine: MachineInfo = {
       ...opts.machine,
+      ...(DEMO ? { name: "Mac mini", host: "mac-mini" } : {}),
       workspace_root: workspaces.root,
     };
 
@@ -325,7 +333,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       machine,
       port: opts.port ?? 7878,
       // The dev daemon reads the tailnet identity but never binds a tailnet listener.
-      ...(opts.tailnet ? { tailnet: opts.tailnet } : opts.cliRunner ? { tailnet: createTailnet({ runner: opts.cliRunner, port: opts.port && opts.port > 0 ? opts.port : 7878 }) } : {}),
+      ...(DEMO ? { tailnet: demoTailnet() } : opts.tailnet ? { tailnet: opts.tailnet } : opts.cliRunner ? { tailnet: createTailnet({ runner: opts.cliRunner, port: opts.port && opts.port > 0 ? opts.port : 7878 }) } : {}),
       ...(opts.dev ? { tailnetListen: false } : {}),
       handlers: all,
       reader: createReader({

@@ -137,6 +137,7 @@ struct Composer: View {
             .padding(.horizontal, 10).padding(.vertical, 10)
             .contentShape(Rectangle())
             .onTapGesture { focused = true }
+            .background(T.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
             .glass(26)
         }
         .padding(.horizontal, 12).padding(.bottom, 6).padding(.top, 4)
@@ -223,13 +224,18 @@ struct Composer: View {
     private func send() {
         Haptics.play(.tap)
         guard canSend, let agent, let ws = target else { return }
-        let ask = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ask = text.trimmingCharacters(in: CharacterSet(charactersIn: "@").union(.whitespacesAndNewlines))
         let files = attachments
+        // The bar clears at once; a failed send puts it back.
+        let was = text
+        text = ""
+        self.agent = nil
+        attachments = []
         Task {
-            if await onSend(ws.ref, agent, ask, files) {
-                text = ""
-                self.agent = nil
-                attachments = []
+            if await !onSend(ws.ref, agent, ask, files) {
+                text = was
+                self.agent = agent
+                attachments = files
             }
         }
     }
@@ -304,6 +310,7 @@ struct ReplyBar: View {
             .padding(.horizontal, 10).padding(.vertical, 10)
             .contentShape(Rectangle())
             .onTapGesture { focused = true }
+            .background(T.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
             .glass(26)
         }
         .padding(.horizontal, 12).padding(.bottom, 6).padding(.top, 4)

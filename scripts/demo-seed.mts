@@ -172,5 +172,7 @@ reply(t.id, "claude-code", [
   "- [ ] Open a PR if you want the change",
 ].join("\n"), [], 2, 55_000);
 
+// The two newest threads stay unread; the rest are read.
+for (const r of store.db.prepare("SELECT id FROM threads ORDER BY created_at LIMIT 4").all() as { id: string }[]) inbox.markRead(r.id);
 store.close();
 console.log("seeded", ids.size, "workspaces and threads");

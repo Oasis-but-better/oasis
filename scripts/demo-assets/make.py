@@ -11,13 +11,13 @@ def settings(dark, path):
     d.text((70, 60), "Appearance", font=font("Bold", 56), fill=fg)
     rows = [("Theme", "Dark" if dark else "Light"), ("Accent", "Butter" if dark else "Marine"), ("Haptics", "On"), ("Text size", "Default")]
     y = 190
-    d.rounded_rectangle((70, y, W-70, y+4*130), 36, fill=card, outline=line, width=2)
+    d.rounded_rectangle((70, y, W-70, y+4*110), 36, fill=card, outline=line, width=2)
     for i, (a, b) in enumerate(rows):
-        yy = y + i*130
+        yy = y + i*110
         if i: d.line((120, yy, W-120, yy), fill=line, width=2)
-        d.text((120, yy+38), a, font=font("Medium", 40), fill=fg)
-        d.text((W-120, yy+38), b, font=font("Medium", 40), fill=mute, anchor="ra")
-    d.rounded_rectangle((70, 760-80, 70+260, 760-10), 35, fill=acc)
+        d.text((120, yy+30), a, font=font("Medium", 40), fill=fg)
+        d.text((W-120, yy+30), b, font=font("Medium", 40), fill=mute, anchor="ra")
+    d.rounded_rectangle((70, 690, 330, 760), 35, fill=acc)
     d.text((200, 725), "Save", font=font("SemiBold", 34), fill=(0x16,0x16,0x14) if dark else (255,255,255), anchor="mm")
     im.save(path)
 

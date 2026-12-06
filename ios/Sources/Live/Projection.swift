@@ -243,7 +243,7 @@ extension Mapper {
         return InboxThread(
             id: id, machine: machine, workspace: ws, agent: agent, title: j["title"]?.string ?? "",
             status: ThreadStatus(rawValue: j["status"]?.string ?? "") ?? .replied,
-            done: j["done"]?.bool ?? false, unread: j["unread"]?.bool ?? false,
+            done: j["done"]?.bool ?? false, unread: j["unread"]?.bool ?? ((j["unread"]?.int ?? 0) > 0),
             lastSender: InboxMessage.Sender(rawValue: last?["sender"]?.string ?? "") ?? .agent,
             lastKind: InboxMessage.Kind(rawValue: last?["kind"]?.string ?? "") ?? .reply,
             preview: last?["preview"]?.string ?? "",

@@ -25,7 +25,7 @@ struct ImageViewer: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(1 - min(0.7, Double(abs(dragY)) / 400)).ignoresSafeArea()
+            T.canvas.opacity(1 - min(0.7, Double(abs(dragY)) / 400)).ignoresSafeArea()
             TabView(selection: $index) {
                 ForEach(Array(item.images.enumerated()), id: \.offset) { i, a in
                     page(a).tag(i)
@@ -41,15 +41,14 @@ struct ImageViewer: View {
                 Spacer(minLength: 0)
                 if item.images.indices.contains(index) {
                     VStack(alignment: .trailing, spacing: 1) {
-                        Text(item.images[index].name).font(.sans(14, .semibold)).foregroundStyle(.white).lineLimit(1).truncationMode(.middle)
-                        if item.images.count > 1 { Text("\(index + 1) of \(item.images.count)").font(.mono(11)).foregroundStyle(.white.opacity(0.7)) }
+                        Text(item.images[index].name).font(.sans(14, .semibold)).foregroundStyle(T.ink).lineLimit(1).truncationMode(.middle)
+                        if item.images.count > 1 { Text("\(index + 1) of \(item.images.count)").font(.mono(11)).foregroundStyle(T.ink2) }
                     }
                 }
             }
             .padding(.horizontal, 16).padding(.top, 6)
             .opacity(1 - min(1, Double(abs(dragY)) / 120))
         }
-        .preferredColorScheme(.dark)
         .presentationBackground(.clear)
         .accessibilityAction(.escape) { dismiss() }
     }
@@ -70,7 +69,7 @@ struct ImageViewer: View {
                 })
                 .accessibilityLabel(a.name)
             } else {
-                ProgressView().tint(.white)
+                ProgressView().tint(T.ink2)
             }
         }
         .task(id: a.sha256) {
@@ -128,20 +127,19 @@ struct ZoomableImage: UIViewRepresentable {
             guard bounds.size != laidOut, bounds.width > 0, zoomScale == 1 else { return }
             laidOut = bounds.size
             guard let img = imageView.image, img.size.width > 0, img.size.height > 0 else { return }
-            let k = min(bounds.width / img.size.width, (bounds.height - Self.topClear) / img.size.height)
+            let k = min(bounds.width / img.size.width, (bounds.height - 2 * Self.topClear) / img.size.height)
             imageView.frame = CGRect(origin: .zero, size: CGSize(width: img.size.width * k, height: img.size.height * k))
             contentSize = imageView.frame.size
             center()
         }
 
         /// Room kept at the top for the close button while the image is not zoomed.
-        static let topClear: CGFloat = 96
+        static let topClear: CGFloat = 72
 
         func center() {
             let ox = max(0, (bounds.width - contentSize.width) / 2)
-            let spare = max(0, bounds.height - Self.topClear - contentSize.height) / 2
-            let top = contentSize.height + Self.topClear >= bounds.height ? max(0, (bounds.height - contentSize.height) / 2) : Self.topClear + spare
-            contentInset = UIEdgeInsets(top: top, left: ox, bottom: spare, right: ox)
+            let oy = max(0, (bounds.height - contentSize.height) / 2)
+            contentInset = UIEdgeInsets(top: oy, left: ox, bottom: oy, right: ox)
         }
     }
 
@@ -195,7 +193,7 @@ private struct PageSlide: View {
                     .padding(.horizontal, 8)
                     .accessibilityLabel(attachment.name)
             } else {
-                ProgressView().tint(.white)
+                ProgressView().tint(T.ink2)
             }
         }
         .task(id: attachment.sha256) {

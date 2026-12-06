@@ -59,7 +59,7 @@ struct MdBlockView: View {
                 Text(MdStyle.text(t)).font(.sans(16)).lineSpacing(4).foregroundStyle(T.ink)
             }
         case .code(_, let t):
-            ScrollView(.horizontal, showsIndicators: false) {
+            ScrollView(.horizontal, showsIndicators: true) {
                 Text(t.isEmpty ? " " : t).font(.mono(12.5)).foregroundStyle(T.ink).fixedSize(horizontal: true, vertical: true).padding(12)
             }
             .background(T.well, in: RoundedRectangle(cornerRadius: 12))

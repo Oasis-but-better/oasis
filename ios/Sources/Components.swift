@@ -39,13 +39,12 @@ struct FloatingHeader<Leading: View, Center: View, Trailing: View>: View {
         .frame(minHeight: 56)
         .background {
             // The soft scroll edge effect is too faint inside sheets, so sheets fade the canvas in behind the header.
-            if inSheet {
-                LinearGradient(stops: [.init(color: T.canvas, location: 0.7), .init(color: T.canvas.opacity(0), location: 1)],
-                               startPoint: .top, endPoint: .bottom)
-                    .padding(.bottom, -20)
-                    .ignoresSafeArea(edges: .top)
-                    .allowsHitTesting(false)
-            }
+            // Pushed screens fade it in too, so earlier content never reads through the title.
+            LinearGradient(stops: [.init(color: T.canvas, location: 0.8), .init(color: T.canvas.opacity(0), location: 1)],
+                           startPoint: .top, endPoint: .bottom)
+                .padding(.bottom, inSheet ? -20 : -14)
+                .ignoresSafeArea(edges: .top)
+                .allowsHitTesting(false)
         }
     }
 }
@@ -335,7 +334,7 @@ struct Page<Content: View>: View {
             VStack(alignment: .leading, spacing: spacing) { content }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .padding(.bottom, 32)
+                .padding(.bottom, 110)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(T.canvas.ignoresSafeArea())
