@@ -100,8 +100,9 @@ async function main(argv: string[]): Promise<number> {
         await new Promise((r) => setTimeout(r, 3000));
         const f = join(out, "quick-start.png");
         writeFileSync(f, readFileSync(join(process.env.OASIS_DEMO_ASSETS, "quick-start.png")));
-        const task = prompt.trim().slice(0, 120);
-        const md = [`Done: ${task}`, "", `![Result](${f})`, "", "- [x] Change made", "- [x] Tests pass", "- [ ] Merge when you are ready", "", "```js", "const done = true;", "```"].join("\n");
+        // A hand-over prompt carries the labelled transcript; the reply then reviews instead of echoing it.
+        const task = prompt.includes("Earlier in this thread") ? "" : prompt.trim().slice(0, 120);
+        const md = [task ? `Done: ${task}` : "Reviewed the change and added two tests. All green.", "", `![Result](${f})`, "", "- [x] Change made", "- [x] Tests pass", "- [ ] Merge when you are ready", "", "```js", "const done = true;", "```"].join("\n");
         await call("reply", { markdown: md, attachments: [f] });
         return done(0, "replied");
       }

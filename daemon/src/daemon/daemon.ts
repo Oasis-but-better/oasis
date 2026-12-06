@@ -27,14 +27,14 @@ import { createOpenAppHandler } from "./openApp.ts";
 import { KeepAwake, realSpawner, type AwakeSpawner } from "./keepAwake.ts";
 import { readMachineStatus, STATUS_EVERY_MS } from "./machineStatus.ts";
 import { runReadiness, setupChecks } from "./readiness.ts";
-import { demoTailnet } from "./demo.ts";
+import { hideTailnetEmails } from "./demo.ts";
 import { LIMITS_EVERY_MS, Refresher, createRefreshHandler, startEvery } from "./refresh.ts";
 import { createGithubAuthHandlers, createMachineHandlers, createReader, createSettingsHandlers, wrapCreateReplies } from "./handlers.ts";
 import { probeTools } from "./toolStatus.ts";
 import { probeWorkerClis } from "./workerStatus.ts";
 import { workerHome, workerHomeEnv } from "./workerHomes.ts";
 
-/** Demo mode: the dev daemon shows a made-up owner, Mac and tailnet (`scripts/dev-daemon.sh run --demo`). */
+/** Demo mode (`scripts/dev-daemon.sh run --demo`): email addresses are hidden, all checks read ok. */
 const DEMO = Boolean(process.env.OASIS_DEMO_ASSETS);
 
 export interface DaemonOptions {
@@ -290,7 +290,6 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
 
     const machine: MachineInfo = {
       ...opts.machine,
-      ...(DEMO ? { name: "Mac mini", host: "mac-mini" } : {}),
       workspace_root: workspaces.root,
     };
 
@@ -333,7 +332,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       machine,
       port: opts.port ?? 7878,
       // The dev daemon reads the tailnet identity but never binds a tailnet listener.
-      ...(DEMO ? { tailnet: demoTailnet() } : opts.tailnet ? { tailnet: opts.tailnet } : opts.cliRunner ? { tailnet: createTailnet({ runner: opts.cliRunner, port: opts.port && opts.port > 0 ? opts.port : 7878 }) } : {}),
+      ...(opts.tailnet ? { tailnet: DEMO ? hideTailnetEmails(opts.tailnet) : opts.tailnet } : opts.cliRunner ? { tailnet: ((t) => (DEMO ? hideTailnetEmails(t) : t))(createTailnet({ runner: opts.cliRunner, port: opts.port && opts.port > 0 ? opts.port : 7878 })) } : {}),
       ...(opts.dev ? { tailnetListen: false } : {}),
       handlers: all,
       reader: createReader({

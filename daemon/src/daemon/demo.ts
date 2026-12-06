@@ -1,20 +1,25 @@
-// A made-up tailnet for demo mode (`scripts/dev-daemon.sh run --demo`): no real name, login or device leaves the daemon.
+// Demo mode (`scripts/dev-daemon.sh run --demo`): no email address leaves the daemon. The Tailscale login is an email,
+// so the wrapped tailnet reports a neutral label in its place.
 
 import type { Tailnet } from "../server/tailnet.ts";
 
-export function demoTailnet(): Tailnet {
-  const self = { ipv4: null, ownerLogin: "alex", hostName: "Mac mini", dnsName: "mac-mini.demo.ts.net.", shortName: "mac-mini", running: true };
+const LABEL = "Tailscale account";
+const hide = (s: string): string => (s.includes("@") ? LABEL : s);
+
+export function hideTailnetEmails(t: Tailnet): Tailnet {
   return {
-    selfInfo: async () => self,
-    whois: async () => null,
-    peers: async () => [],
-    identity: async () => ({
-      owner: { login: "alex", name: "Alex Rivera" },
-      nodes: [
-        { id: "n1", name: "Mac mini", os: "macOS", online: true, self: true, dns: "mac-mini.demo.ts.net" },
-        { id: "n2", name: "Alex's iPhone", os: "iOS", online: true, self: false, dns: "alexs-iphone.demo.ts.net" },
-        { id: "n3", name: "MacBook Air", os: "macOS", online: false, last_seen: new Date(Date.now() - 2 * 86_400_000).toISOString(), self: false, dns: "macbook-air.demo.ts.net" },
-      ],
-    }),
+    selfInfo: async () => {
+      const s = await t.selfInfo();
+      return s ? { ...s, ownerLogin: hide(s.ownerLogin) } : s;
+    },
+    whois: async (ip) => {
+      const w = await t.whois(ip);
+      return w ? { ...w, login: hide(w.login) } : w;
+    },
+    peers: () => t.peers(),
+    identity: async () => {
+      const i = await t.identity();
+      return i ? { ...i, owner: { ...i.owner, login: hide(i.owner.login), name: hide(i.owner.name) } } : i;
+    },
   };
 }
