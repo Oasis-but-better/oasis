@@ -1,19 +1,14 @@
-// `~/.oasis/config.json`: the workspace registry and the owner's choices. Plain JSON, no database.
+// `~/.oasis/config.json`: the owner's machine defaults (host defaults, workspace root, skills repo). Plain JSON.
+// Workspaces live in the daemon's store (`wsStore.ts`).
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Paths } from "./paths.ts";
 
-export interface WorkspaceEntry {
-  name: string;
-  path: string;
-}
-
 export interface Config {
   version: 1;
   /** Parent folder of new workspaces. Default `~/Workspaces`. */
   workspacesRoot?: string;
-  workspaces: WorkspaceEntry[];
   hosts: { claude: boolean; agy: boolean };
   /** `--permission-mode` for the Claude host. Default `acceptEdits`. */
   claudePermissionMode?: string;
@@ -23,7 +18,7 @@ export interface Config {
 
 export const DEFAULT_PERMISSION_MODE = "acceptEdits";
 
-export const defaultConfig = (): Config => ({ version: 1, workspaces: [], hosts: { claude: false, agy: false } });
+export const defaultConfig = (): Config => ({ version: 1, hosts: { claude: false, agy: false } });
 
 /** A missing file gives the default; a file that is not valid JSON throws, so no edit overwrites it. */
 export function readConfig(paths: Paths): Config {
@@ -43,7 +38,6 @@ export function readConfig(paths: Paths): Config {
   return {
     ...j,
     version: 1,
-    workspaces: Array.isArray(j.workspaces) ? j.workspaces.filter((w) => typeof w?.name === "string" && typeof w?.path === "string") : base.workspaces,
     hosts: { claude: j.hosts?.claude === true, agy: j.hosts?.agy === true },
   };
 }

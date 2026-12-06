@@ -4,14 +4,24 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Args } from "./args.ts";
-import type { Config, WorkspaceEntry } from "./config.ts";
+import type { Workspace } from "../contract/index.ts";
+import type { Config } from "./config.ts";
 import { DEFAULT_PERMISSION_MODE, readConfig, writeConfig } from "./config.ts";
 import type { CliContext } from "./context.ts";
 import { installJob, jobEnv, jobLoaded, removeJob } from "./launchd.ts";
+import { listWorkspaces, workspaceCommand } from "./wsStore.ts";
 import type { PlistSpec } from "./launchd.ts";
 import { claudeLabel } from "./paths.ts";
 import { cliEntry } from "./slots.ts";
 import { trustAgyWorkspace, trustClaudeWorkspace } from "./trust.ts";
+
+/** What a host needs to know about a workspace: its id (the job name) and folder. */
+export interface WorkspaceEntry {
+  name: string;
+  path: string;
+}
+
+export const entryOf = (w: Workspace): WorkspaceEntry => ({ name: w.id, path: w.folder });
 
 const plistFile = (ctx: CliContext, workspace: string) => join(ctx.paths.launchAgents, `${claudeLabel(workspace)}.plist`);
 const logFile = (ctx: CliContext, workspace: string) => join(ctx.paths.logs, `claude-${workspace}.log`);
@@ -103,25 +113,33 @@ export function notTrusted(ctx: CliContext, workspace: string): boolean {
 
 const USAGE = "usage: oasis hosts [status|enable|disable] [claude|agy] [--workspace <name>]";
 
+/** Save the choice with the workspace, in the daemon's store. */
+async function saveHosts(ctx: CliContext, w: Workspace, hosts: { claude?: boolean; agy?: boolean }): Promise<void> {
+  await workspaceCommand(ctx, "workspace.update", { workspace: w.id, hosts });
+}
+
 export async function runHosts(ctx: CliContext, sub: string | undefined, which: string | undefined, workspace: string | undefined): Promise<number> {
   const { io } = ctx;
   const config = readConfig(ctx.paths);
   const action = sub ?? "status";
   if (!["status", "enable", "disable"].includes(action) || (which !== undefined && which !== "claude" && which !== "agy")) return (io.say(USAGE), 1);
-  const targets = workspace ? config.workspaces.filter((w) => w.name === workspace) : config.workspaces;
+  const all = listWorkspaces(ctx);
+  const targets = workspace ? all.filter((w) => w.id === workspace) : all;
   if (workspace && targets.length === 0) return (io.say(`unknown workspace: ${workspace}`), 1);
   let code = 0;
 
   if (action === "status") {
     if (!which || which === "claude") {
-      io.say(`claude host: ${config.hosts.claude ? "on" : "off"}`);
+      io.say(`claude host default: ${config.hosts.claude ? "on" : "off"}`);
       for (const w of targets) {
-        const loaded = await jobLoaded(ctx, claudeLabel(w.name));
-        io.say(`  ${w.name}: ${loaded ? "loaded" : "not loaded"}${notTrusted(ctx, w.name) ? " (exited: Workspace not trusted)" : ""}`);
+        const loaded = await jobLoaded(ctx, claudeLabel(w.id));
+        io.say(`  ${w.id}: ${w.hosts?.claude ? "on" : "off"}, ${loaded ? "loaded" : "not loaded"}${notTrusted(ctx, w.id) ? " (exited: Workspace not trusted)" : ""}`);
       }
     }
     if (!which || which === "agy") {
       const r = await ctx.runner.run("agy", ["remote-control", "status"], { timeoutMs: 20_000 });
+      io.say(`agy host default: ${config.hosts.agy ? "on" : "off"}`);
+      for (const w of targets) io.say(`  ${w.id}: ${w.hosts?.agy ? "on" : "off"}`);
       io.say(`agy host: ${r.notFound ? "agy not installed" : (r.stdout.trim() || r.stderr.trim() || `exit ${r.code}`)}`);
     }
     return 0;
@@ -131,29 +149,35 @@ export async function runHosts(ctx: CliContext, sub: string | undefined, which: 
   if (!which || which === "claude") {
     if (!workspace) config.hosts.claude = on;
     for (const w of targets) {
+      await saveHosts(ctx, w, { claude: on });
       if (on) {
-        const r = await enableClaudeHost(ctx, w, config);
+        const r = await enableClaudeHost(ctx, entryOf(w), config);
         io.say(r.message);
         if (!r.ok) code = 1;
       } else {
-        io.say(`${w.name}: ${(await disableClaudeHost(ctx, w.name)) ? "claude host removed" : "no claude host"}`);
+        io.say(`${w.id}: ${(await disableClaudeHost(ctx, w.id)) ? "claude host removed" : "no claude host"}`);
       }
     }
   }
   if (!which || which === "agy") {
-    config.hosts.agy = on;
-    if (on) {
-      for (const w of config.workspaces) {
-        const err = trustForAgy(ctx, w.path);
+    if (!workspace) config.hosts.agy = on;
+    for (const w of targets) {
+      await saveHosts(ctx, w, { agy: on });
+      if (on) {
+        const err = trustForAgy(ctx, w.folder);
         if (err) (io.say(err), (code = 1));
       }
     }
-    const args = on ? ["remote-control", "start", "--name", ctx.hostname] : ["remote-control", "stop"];
-    const r = await ctx.runner.run("agy", args, { timeoutMs: 60_000 });
-    if (r.notFound) (io.say("agy is not installed"), (code = 1));
-    else {
-      io.say(`agy host ${on ? "start" : "stop"}: ${r.code === 0 ? "ok" : (r.stderr.trim() || `exit ${r.code}`)}`);
-      if (r.code !== 0) code = 1;
+    // One agy daemon per machine: start it when any workspace wants it, stop it when none does.
+    const wanted = on || listWorkspaces(ctx).some((w) => w.hosts?.agy);
+    if (on || !wanted) {
+      const args = on ? ["remote-control", "start", "--name", ctx.hostname] : ["remote-control", "stop"];
+      const r = await ctx.runner.run("agy", args, { timeoutMs: 60_000 });
+      if (r.notFound) (io.say("agy is not installed"), (code = 1));
+      else {
+        io.say(`agy host ${on ? "start" : "stop"}: ${r.code === 0 ? "ok" : (r.stderr.trim() || `exit ${r.code}`)}`);
+        if (r.code !== 0) code = 1;
+      }
     }
   }
   writeConfig(ctx.paths, config);

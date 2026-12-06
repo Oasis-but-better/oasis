@@ -18,7 +18,7 @@ npx vitest run         # or: ../scripts/verify.sh --full
 | `cli/doctor.ts` | `oasis doctor` |
 | `cli/updateCmd.ts`, `update.ts`, `slots.ts` | `oasis update`; self-update into two slots (`~/.oasis/app`) |
 | `cli/skillsCmd.ts`, `../scripts/skills-link.sh` | `oasis skills`; the bash linker (repo from `OASIS_SKILLS_REPO`, default `~/skills`) |
-| `cli/workspaceCmd.ts`, `workspace/` | Workspaces; clone or fork through `gh`; local-work check before a delete |
+| `cli/workspaceCmd.ts`, `wsStore.ts`, `workspace/` | Workspaces in the daemon's store; clone or fork through `gh` (`GitHub.cloneRepo`); local-work check before a delete |
 | `cli/hosts.ts`, `trust.ts`, `launchd.ts` | Claude host LaunchAgents (`dev.oasis.claude.<workspace>`), agy host, trust files, plist generation |
 | `cli/daemonctl.ts`, `logs.ts`, `pair.ts`, `qr.ts`, `tailnetStep.ts` | `oasis start\|stop\|restart\|status\|logs\|pair\|autostart`: the daemon process, its LaunchAgent `com.oasis.daemon`, the pairing link and QR |
 | `src/daemon/`, `server/`, `contract/`, `store/` | The daemon: WebSocket server, Tailscale login, snapshot, SQLite store, readiness, keep-awake, machine status |
@@ -28,7 +28,8 @@ npx vitest run         # or: ../scripts/verify.sh --full
 
 ## State
 
-- `~/.oasis/config.json`: workspaces, `hosts` defaults, `claudePermissionMode` (default `acceptEdits`), `workspacesRoot`, `skillsRepo`.
+- `~/.oasis/config.json`: machine defaults only: `hosts` defaults, `claudePermissionMode` (default `acceptEdits`), `workspacesRoot`, `skillsRepo`.
+- Workspaces, and each one's host choice (`hosts`), live in the daemon's store. `oasis workspace` and `oasis hosts` write there through the daemon's connection (token in `~/.oasis/cli-token`) when it runs, else directly (`cli/wsStore.ts`).
 - `~/.oasis/power.json`: the power policy.
 - `~/.oasis/data/oasis.db`: the daemon's store. `~/.oasis/logs/`: daemon, host and job logs. `~/.oasis/app/`: update slots.
 - Overrides: `OASIS_HOME` (root), `OASIS_USER_HOME` (stands in for `~`). Tests set both to temp dirs.

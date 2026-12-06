@@ -54,6 +54,15 @@ describe("workspace and github commands", () => {
     expect(frame("pr.close", { workspace: "w", repo: "me/app", number: 42 }).ok).toBe(true);
   });
 
+  it("workspace hosts, the empty source and keep_files", () => {
+    expect(frame("workspace.create", { name: "w", source: { kind: "empty" }, hosts: { claude: true, agy: false } }).ok).toBe(true);
+    expect(frame("workspace.create", { name: "w", source: { kind: "empty" }, hosts: { claude: "yes" } }).ok).toBe(false);
+    expect(frame("workspace.update", { workspace: "w", hosts: { agy: true } }).ok).toBe(true);
+    expect(frame("workspace.update", { workspace: "w", hosts: 1 }).ok).toBe(false);
+    expect(frame("workspace.delete", { workspace: "w", keep_files: true }).ok).toBe(true);
+    expect(frame("workspace.delete", { workspace: "w", keep_files: "x" }).ok).toBe(false);
+  });
+
   it("the removed commands are unknown: inbox, handoff, blob, agent, open_app and terminal frames", () => {
     for (const cmd of ["inbox.threads", "inbox.send", "handoff.save", "handoff.receive", "blob.read", "blob.put", "agent.reply", "workspace.open_app"]) {
       expect(COMMAND_NAMES).not.toContain(cmd);

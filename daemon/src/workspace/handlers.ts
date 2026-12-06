@@ -41,6 +41,8 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager }): Co
         managed = false;
         folder = resolved;
         repos = await manager.inspectFolder(id, resolved);
+      } else if (src.kind === "empty") {
+        folder = manager.makeFolder(id);
       } else {
         folder = manager.makeFolder(id);
         try {
@@ -51,7 +53,7 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager }): Co
           throw e;
         }
       }
-      return { id, name: args.name, folder, repos, archived: false, managed };
+      return { id, name: args.name, folder, repos, archived: false, managed, ...(args.hosts ? { hosts: args.hosts } : {}) };
     },
     apply(tx, _args, ws, ctx) {
       if (tx.get("workspaces", ws.id)) throw new Error(`workspace already exists: ${ws.id}`);
@@ -70,6 +72,7 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager }): Co
         if (!name) throw new Error("workspace name cannot be empty");
         next.name = name;
       }
+      if (args.hosts) next.hosts = { ...ws.hosts, ...args.hosts };
       for (const [repoId, check] of Object.entries(args.checks ?? {})) {
         const repo = next.repos.find((r) => r.id === repoId);
         if (!repo) throw new Error(`unknown repo in ${ws.id}: ${repoId}`);
@@ -106,7 +109,7 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager }): Co
     async prepare(args: CommandArgs<"workspace.delete">, ctx) {
       const ws = getWs((i) => ctx.store.get("workspaces", i), args.workspace);
       // Only a managed folder is removed from disk, so only its local work can be lost.
-      if (ws.managed !== true) return { blocked: [] };
+      if (ws.managed !== true || args.keep_files) return { blocked: [] };
       const blocked = await manager.checkWork(ws.repos);
       return { blocked: args.force ? [] : blocked };
     },
@@ -116,7 +119,7 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager }): Co
       for (const r of ws.repos) tx.remove("repos", repoKey(ws.id, r.id));
       tx.remove("workspaces", ws.id);
       // Disk goes only after commit, and only for folders Oasis made. A folder source is never deleted.
-      if (ws.managed === true) tx.afterCommit(() => manager.removeDir(ws.folder));
+      if (ws.managed === true && !args.keep_files) tx.afterCommit(() => manager.removeDir(ws.folder));
       tx.afterCommit(() => ctx.bus.emit("state", { entity: "workspace", id: ws.id, value: null }));
       return { deleted: true };
     },

@@ -1,27 +1,31 @@
 // Commands from the app. Source: docs/protocol.md.
 
+import type { WorkspaceHosts } from "./entities.ts";
 import type { KeepAwakeMode, MergeMethod, WorkerProvider } from "./common.ts";
 
 export type WorkspaceSource =
   | { kind: "github"; repos: string[] }
   | { kind: "new"; repo: string; private?: boolean }
-  | { kind: "folder"; path: string };
+  | { kind: "folder"; path: string }
+  /** An empty managed folder; repos come after with `repo.add`. */
+  | { kind: "empty" };
 
 export interface WorkspaceUpdate {
   name?: string;
   /** Check command per repo id; null clears it. */
   checks?: Record<string, string | null>;
+  hosts?: WorkspaceHosts;
 }
 
 export const REFRESH_KINDS = ["worker_clis", "tools", "repos", "readiness", "machine"] as const;
 export type RefreshKind = (typeof REFRESH_KINDS)[number];
 
 export type Command =
-  | { cmd: "workspace.create"; args: { name: string; source: WorkspaceSource } }
+  | { cmd: "workspace.create"; args: { name: string; source: WorkspaceSource; hosts?: WorkspaceHosts } }
   | { cmd: "workspace.update"; args: { workspace: string } & WorkspaceUpdate }
   | { cmd: "workspace.archive"; args: { workspace: string } }
   | { cmd: "workspace.restore"; args: { workspace: string } }
-  | { cmd: "workspace.delete"; args: { workspace: string; force?: boolean } }
+  | { cmd: "workspace.delete"; args: { workspace: string; force?: boolean; keep_files?: boolean } }
   | { cmd: "workspace.inspect"; args: { workspace: string } }
   | { cmd: "repo.add"; args: { workspace: string; repo: string; create?: boolean; private?: boolean } }
   | { cmd: "repo.attach_github"; args: { workspace: string; path?: string; repo: string; private?: boolean; create?: boolean } }

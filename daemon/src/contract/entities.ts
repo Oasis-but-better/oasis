@@ -3,6 +3,11 @@
 import type { KeepAwakeMode, MergeMethod, WorkerProvider } from "./common.ts";
 import type { UnpushedWork } from "../github/git.ts";
 
+export interface WorkspaceHosts {
+  claude?: boolean;
+  agy?: boolean;
+}
+
 /** The owner's Tailscale identity. */
 export interface TailnetOwner {
   login: string;
@@ -68,6 +73,8 @@ export interface Workspace {
   archived: boolean;
   /** True when Oasis created the folder (clone or new repo): only then may delete remove it. */
   managed?: boolean;
+  /** Which agents' remote-control hosts run for this workspace (`oasis hosts`). Missing: off. */
+  hosts?: WorkspaceHosts;
 }
 
 export interface FileChange {

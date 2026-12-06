@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { runChecks } from "./checks.ts";
 import { readConfig } from "./config.ts";
+import { listWorkspaces } from "./wsStore.ts";
 import type { CliContext } from "./context.ts";
 import { notTrusted } from "./hosts.ts";
 import { jobLoaded } from "./launchd.ts";
@@ -60,15 +61,17 @@ export async function gatherFindings(ctx: CliContext): Promise<Finding[]> {
       : { status: "ok", label: "Power", detail: `${state.kind}, SleepDisabled ${disabled}${jobOn ? ", power job installed" : ""}` },
   );
 
-  const claudeOn = config.hosts.claude;
+  const workspaces = listWorkspaces(ctx);
+  const claudeOn = workspaces.some((w) => w.hosts?.claude);
+  const agyOn = config.hosts.agy || workspaces.some((w) => w.hosts?.agy);
   if (claudeOn) {
-    for (const w of config.workspaces) {
-      if (notTrusted(ctx, w.name)) out.push({ status: "fail", label: `host ${w.name}`, detail: "claude exited: Workspace not trusted", hint: `Run: oasis hosts enable claude --workspace ${w.name}` });
-      else if (!(await jobLoaded(ctx, claudeLabel(w.name)))) out.push({ status: "fail", label: `host ${w.name}`, detail: "claude host not loaded", hint: `Run: oasis hosts enable claude --workspace ${w.name}` });
-      else out.push({ status: "ok", label: `host ${w.name}`, detail: "claude host loaded" });
+    for (const w of workspaces.filter((x) => x.hosts?.claude)) {
+      if (notTrusted(ctx, w.id)) out.push({ status: "fail", label: `host ${w.id}`, detail: "claude exited: Workspace not trusted", hint: `Run: oasis hosts enable claude --workspace ${w.id}` });
+      else if (!(await jobLoaded(ctx, claudeLabel(w.id)))) out.push({ status: "fail", label: `host ${w.id}`, detail: "claude host not loaded", hint: `Run: oasis hosts enable claude --workspace ${w.id}` });
+      else out.push({ status: "ok", label: `host ${w.id}`, detail: "claude host loaded" });
     }
   }
-  if (config.hosts.agy) {
+  if (agyOn) {
     const r = await runner.run("agy", ["remote-control", "status"], { timeoutMs: 20_000 });
     out.push(r.code === 0 ? { status: "ok", label: "agy host", detail: r.stdout.trim().split("\n")[0] || "running" } : { status: "fail", label: "agy host", detail: r.notFound ? "agy not installed" : "not running", hint: "Run: oasis hosts enable agy" });
   }
@@ -81,7 +84,7 @@ export async function gatherFindings(ctx: CliContext): Promise<Finding[]> {
       : { status: "warn", label: "Daemon", detail: "not running (the iPhone app cannot connect)", hint: "Run: oasis start" },
   );
   if (!autostartEnabled(ctx)) out.push({ status: "warn", label: "Autostart", detail: "daemon does not start at login", hint: "Run: oasis autostart on" });
-  if (claudeOn || config.hosts.agy) {
+  if (claudeOn || agyOn) {
     const login = await runner.run("defaults", ["read", "/Library/Preferences/com.apple.loginwindow", "autoLoginUser"]);
     if (login.code !== 0) out.push({ status: "warn", label: "Auto-login", detail: "off: hosts stay down after a reboot until you log in", hint: "System Settings, Users & Groups, Automatic login (excludes FileVault)" });
   }

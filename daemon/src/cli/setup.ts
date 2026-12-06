@@ -6,7 +6,8 @@ import type { CheckResult } from "./checks.ts";
 import { blockingFailures, fixesFor, runChecks } from "./checks.ts";
 import { defaultConfig, readConfig, skillsRepoPath, workspacesRoot, writeConfig } from "./config.ts";
 import type { CliContext } from "./context.ts";
-import { disableClaudeHost, enableClaudeHost, ensureAgyRunning, trustForAgy } from "./hosts.ts";
+import { enableClaudeHost, ensureAgyRunning, entryOf, trustForAgy } from "./hosts.ts";
+import { listWorkspaces } from "./wsStore.ts";
 import { autostartOn } from "./launchd.ts";
 import { daemonRunning, startDaemon, stopDaemon } from "./daemonctl.ts";
 import { defaultProfile, PROFILES, profilePolicy, readState, writePolicy } from "./power.ts";
@@ -104,15 +105,15 @@ export async function runSetup(ctx: CliContext): Promise<boolean> {
     const st = status(id);
     if (st === "missing" || st === undefined) return void io.say(`     ${name} is not installed; skipped. Later: oasis setup`);
     if (st !== "ok") io.say(`     ${name} is not signed in. Sign in yourself: ${loginCmd}`);
-    next.hosts[id] = await io.confirm(`     Turn on the ${name} remote-control host by default?`, next.hosts[id] || st === "ok");
+    next.hosts[id] = await io.confirm(`     Turn on the ${name} remote-control host for new workspaces by default?`, next.hosts[id] || st === "ok");
     if (st !== "ok") return void (next.hosts[id] && io.say(`     Saved as default. After signing in, run: oasis hosts enable ${id}`));
+    // The choice per workspace lives in the store; setup only brings back the hosts that workspaces already want.
     if (id === "claude") {
-      for (const w of next.workspaces) {
-        io.say(`     ${next.hosts.claude ? (await enableClaudeHost(ctx, w, next)).message : `${w.name}: ${(await disableClaudeHost(ctx, w.name)) ? "claude host removed" : "no claude host"}`}`);
-      }
-    } else if (next.hosts.agy) {
-      for (const w of next.workspaces) trustForAgy(ctx, w.path);
-      io.say(`     ${(await ensureAgyRunning(ctx)).message}`);
+      for (const w of listWorkspaces(ctx).filter((x) => x.hosts?.claude)) io.say(`     ${(await enableClaudeHost(ctx, entryOf(w), next)).message}`);
+    } else {
+      const wanted = listWorkspaces(ctx).filter((x) => x.hosts?.agy);
+      for (const w of wanted) trustForAgy(ctx, w.folder);
+      if (wanted.length > 0) io.say(`     ${(await ensureAgyRunning(ctx)).message}`);
     }
   };
   await hostStep("claude", "Claude Code", "claude auth login");

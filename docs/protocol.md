@@ -28,11 +28,11 @@ Every command is `{"type":"command","id":"<uuid>","cmd":"…","args":{…}}`. Re
 
 | Command | Queues while away | Args & Behavior |
 |---|---|---|
-| `workspace.create` | No | `{ name, source }` where `source` is `{ kind: "github", repos: string[] }`, `{ kind: "new", repo: string, private?: boolean }`, or `{ kind: "folder", path: string }`. Clones/creates under `workspace_root` (`~/Workspaces` default, or preserves `~/Oasis`) or registers an existing folder in place |
-| `workspace.update` | Yes | `{ workspace, name?, checks? }` (`checks`: map of `<repo>` to command string or `null`) |
+| `workspace.create` | No | `{ name, source }` where `source` is `{ kind: "github", repos: string[] }`, `{ kind: "new", repo: string, private?: boolean }`, `{ kind: "folder", path: string }`, or `{ kind: "empty" }` (an empty managed folder; add repos with `repo.add`), with optional `hosts: { claude?, agy? }`. A repo the signed-in `gh` user does not own is forked (`gh repo fork --clone`, so `upstream` is set); an owned one is cloned. Clones/creates under `workspace_root` (`~/Workspaces` default, or preserves `~/Oasis`) or registers an existing folder in place |
+| `workspace.update` | Yes | `{ workspace, name?, checks?, hosts? }` (`checks`: map of `<repo>` to command string or `null`; `hosts`: `{ claude?, agy? }`, whether that agent's remote-control host runs for this workspace, set by `oasis hosts`) |
 | `workspace.archive` | Yes | `{ workspace }` |
 | `workspace.restore` | Yes | `{ workspace }` |
-| `workspace.delete` | No | `{ workspace, force? }`. Inspects managed workspace repos for unpushed commits/uncommitted changes/stashes; returns `{ deleted: false, blocked: UnpushedWork[] }` unless `force: true`. External `folder` workspaces remove only Oasis metadata and leave files on disk untouched |
+| `workspace.delete` | No | `{ workspace, force?, keep_files? }`. With `keep_files` it only unregisters and never touches the folder or checks for local work (used by `oasis workspace remove`). Otherwise it inspects managed workspace repos for unpushed commits/uncommitted changes/stashes; returns `{ deleted: false, blocked: UnpushedWork[] }` unless `force: true`. External `folder` workspaces remove only Oasis metadata and leave files on disk untouched |
 | `workspace.status` | No (read) | `{ workspace }` -> `state` entity `workspace_status`, id `<workspace>`: `{ workspace, repos: [{ repo, branch?, detached, upstream?, ahead, behind, changed, untracked, head? }], read_at }`, local git only (no fetch, no `gh`) |
 | `workspace.inspect` | No (read) | `{ workspace }` -> `state` entity `workspace_inspect`, id `<workspace>`: `{ workspace, folder, managed, unpushed: UnpushedWork[], read_at }` |
 | `repo.add` | No | `{ workspace, repo, create?: boolean, private?: boolean }`. Clones an existing repo or creates a new GitHub repo inside the workspace folder |

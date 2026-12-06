@@ -7,6 +7,10 @@ import { describe, expect, it } from "vitest";
 import { parseArgs } from "./args.ts";
 import { agyUsageOk, blockingFailures, checkNode, fixesFor, runChecks } from "./checks.ts";
 import { defaultConfig, readConfig, writeConfig } from "./config.ts";
+import { listWorkspaces } from "./wsStore.ts";
+import { Store } from "../store/index.ts";
+import type { CliContext } from "./context.ts";
+import { startDaemon } from "../daemon/daemon.ts";
 import { runDoctor } from "./doctor.ts";
 import { plistContent } from "./launchd.ts";
 import { runCli } from "./main.ts";
@@ -16,6 +20,15 @@ import { BACKUP_SUFFIX, trustAgyWorkspace, trustClaudeWorkspace } from "./trust.
 import { absent, bad, fakeRunner, healthyMac, makeCtx, ok, scriptedIo, tmpRoot } from "./testkit.ts";
 
 const root = tmpRoot();
+/** A workspace in the daemon's store, as the daemon would have written it. */
+function seed(ctx: CliContext, id: string, folder: string, hosts: { claude?: boolean; agy?: boolean } = {}): void {
+  const store = new Store({ dataDir: ctx.paths.data, clock: ctx.clock });
+  try {
+    store.upsert("workspaces", id, { id, name: id, folder, repos: [], archived: false, managed: false, hosts }, id);
+  } finally {
+    store.close();
+  }
+}
 const read = (f: string) => JSON.parse(readFileSync(f, "utf8")) as Record<string, unknown>;
 
 describe("args", () => {
@@ -57,8 +70,8 @@ describe("config", () => {
   it("round trips and keeps unknown keys; a damaged file throws", () => {
     const ctx = makeCtx(root.dir(), fakeRunner());
     expect(readConfig(ctx.paths)).toEqual(defaultConfig());
-    writeConfig(ctx.paths, { ...defaultConfig(), workspaces: [{ name: "a", path: "/x/a" }], claudePermissionMode: "plan" });
-    expect(readConfig(ctx.paths)).toMatchObject({ workspaces: [{ name: "a", path: "/x/a" }], claudePermissionMode: "plan" });
+    writeConfig(ctx.paths, { ...defaultConfig(), claudePermissionMode: "plan" });
+    expect(readConfig(ctx.paths)).toMatchObject({ claudePermissionMode: "plan" });
     writeFileSync(ctx.paths.configFile, "{nope");
     expect(() => readConfig(ctx.paths)).toThrow(/not valid JSON/);
   });
@@ -124,13 +137,9 @@ describe("oasis workspace", () => {
     expect(code).toBe(0);
     const folder = join(ctx.paths.workspaces, "my-demo");
     const gh = ghWorld.calls.filter((c) => c.cmd === "gh" && c.args[0] === "repo");
-    expect(gh.map((c) => c.args.join(" "))).toEqual([
-      `repo clone me/mine ${join(folder, "mine")}`,
-      `repo clone my-org/team ${join(folder, "team")}`,
-      "repo fork other/theirs --clone",
-    ]);
+    expect(gh.map((c) => c.args.join(" "))).toEqual(["repo clone me/mine mine", "repo clone my-org/team team", "repo fork other/theirs --clone"]);
     expect(gh[2]!.opts.cwd).toBe(folder);
-    expect(readConfig(ctx.paths).workspaces).toEqual([{ name: "my-demo", path: folder }]);
+    expect(listWorkspaces(ctx).map((w) => [w.id, w.folder, w.hosts])).toEqual([["my-demo", folder, { claude: true, agy: true }]]);
     expect(read(ctx.paths.claudeJson)).toEqual({ projects: { [folder]: { hasTrustDialogAccepted: true } } });
     expect(read(ctx.paths.agySettings)).toEqual({ trustedWorkspaces: [folder] });
     const plist = readFileSync(join(ctx.paths.launchAgents, "dev.oasis.claude.my-demo.plist"), "utf8");
@@ -144,7 +153,7 @@ describe("oasis workspace", () => {
     const ctx = makeCtx(root.dir(), r);
     expect(await runCli(["workspace", "new", "w", "--repo", "me/gone"], ctx)).toBe(1);
     expect(existsSync(join(ctx.paths.workspaces, "w"))).toBe(false);
-    expect(readConfig(ctx.paths).workspaces).toEqual([]);
+    expect(listWorkspaces(ctx)).toEqual([]);
     expect(await runCli(["workspace", "new", "w2", "--create", "me/fresh"], ctx)).toBe(0);
     expect(r.lines()).toContain("gh repo create me/fresh --private --clone");
   });
@@ -166,7 +175,7 @@ describe("oasis workspace", () => {
     expect(await runCli(["workspace", "list"], ctx)).toBe(0);
     expect(io.out.join("\n")).toContain(`proj  ${dir}`);
     expect(await runCli(["workspace", "remove", "proj"], ctx)).toBe(0);
-    expect(readConfig(ctx.paths).workspaces).toEqual([]);
+    expect(listWorkspaces(ctx)).toEqual([]);
     expect(existsSync(join(dir, "f.txt"))).toBe(true);
   });
 
@@ -187,7 +196,7 @@ describe("oasis workspace", () => {
     await runCli(["workspace", "add", dirty], ctx);
     expect(await runCli(["workspace", "remove", "dirty", "--delete"], ctx)).toBe(1);
     expect(existsSync(dirty)).toBe(true);
-    expect(readConfig(ctx.paths).workspaces.map((w) => w.name)).toEqual(["dirty"]);
+    expect(listWorkspaces(ctx).map((w) => w.id)).toEqual(["dirty"]);
   });
 });
 
@@ -203,6 +212,7 @@ describe("workspace host choice: flag, prompt, config default", () => {
     expect(await runCli(["workspace", "new", "a", "--no-claude", "--agy"], ctx)).toBe(0);
     expect(plist(ctx, "a")).toBe(false);
     expect(read(ctx.paths.agySettings)).toEqual({ trustedWorkspaces: [join(ctx.paths.workspaces, "a")] });
+    expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ claude: false, agy: true });
     expect(r.lines()).toContain("agy remote-control start --name mac-mini");
     expect(io.out.join("\n")).not.toContain("?");
   });
@@ -230,13 +240,43 @@ describe("workspace host choice: flag, prompt, config default", () => {
   });
 });
 
+describe("workspace commands with the daemon running", () => {
+  it("send the command over the daemon's connection, so the daemon emits it and the app can see it", async () => {
+    const base = makeCtx(root.dir(), fakeRunner(healthyMac));
+    mkdirSync(base.paths.root, { recursive: true });
+    const daemon = await startDaemon({
+      dataDir: base.paths.data, workspacesRoot: base.paths.workspaces, userHome: base.paths.userHome, port: 0,
+      machine: { id: "m", name: "m", host: "m", model: "Mac", version: "1" },
+    });
+    try {
+      const seen: string[] = [];
+      daemon.bus.on("state", (f) => void (f.entity === "workspace" && seen.push(f.id)));
+      writeFileSync(base.paths.pidFile, `${process.pid}\n`);
+      const ctx = { ...base, env: { ...base.env, OASIS_PORT: String(daemon.port) } };
+      ctx.paths = { ...base.paths };
+      const dir = join(root.dir(), "elsewhere");
+      mkdirSync(dir);
+      expect(await runCli(["workspace", "add", dir, "--no-claude", "--no-agy"], ctx)).toBe(0);
+      expect(seen).toEqual(["elsewhere"]);
+      expect(listWorkspaces(ctx).map((w) => w.id)).toEqual(["elsewhere"]);
+      expect(existsSync(join(ctx.paths.root, "cli-token"))).toBe(true);
+      expect(await runCli(["workspace", "remove", "elsewhere"], ctx)).toBe(0);
+      expect(seen).toEqual(["elsewhere", "elsewhere"]);
+      expect(existsSync(dir)).toBe(true);
+    } finally {
+      await daemon.close();
+    }
+  });
+});
+
 describe("oasis hosts", () => {
   it("enable claude uses worktree for a git folder and the configured permission mode; disable removes the job", async () => {
     const r = fakeRunner(healthyMac);
     const ctx = makeCtx(root.dir(), r);
     const dir = join(root.dir(), "repo");
     mkdirSync(join(dir, ".git"), { recursive: true });
-    writeConfig(ctx.paths, { ...defaultConfig(), workspaces: [{ name: "repo", path: dir }], claudePermissionMode: "plan" });
+    writeConfig(ctx.paths, { ...defaultConfig(), claudePermissionMode: "plan" });
+    seed(ctx, "repo", dir);
     expect(await runCli(["hosts", "enable", "claude", "--workspace", "repo"], ctx)).toBe(0);
     const file = join(ctx.paths.launchAgents, "dev.oasis.claude.repo.plist");
     const text = readFileSync(file, "utf8");
@@ -244,7 +284,9 @@ describe("oasis hosts", () => {
     expect(text).toContain("<string>plan</string>");
     expect(text).toContain("<key>ThrottleInterval</key>\n  <integer>30</integer>");
     expect(readConfig(ctx.paths).hosts.claude).toBe(false);
+    expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ claude: true });
     expect(await runCli(["hosts", "disable", "claude"], ctx)).toBe(0);
+    expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ claude: false });
     expect(existsSync(file)).toBe(false);
   });
 
@@ -340,12 +382,12 @@ describe("oasis setup", () => {
     mkdirSync(join(ctx.paths.userHome, "skills"), { recursive: true });
     const ws = join(root.dir(), "ws");
     mkdirSync(ws);
-    writeConfig(ctx.paths, { ...defaultConfig(), workspaces: [{ name: "ws", path: ws }] });
+    seed(ctx, "ws", ws, { claude: true, agy: true });
 
     expect(await runSetup(ctx)).toBe(true);
     expect(readFileSync(ctx.paths.plist, "utf8")).toContain("<string>--foreground</string>");
     expect(r.lines()).toContain(`launchctl bootstrap gui/501 ${ctx.paths.plist}`);
-    expect(readConfig(ctx.paths)).toMatchObject({ hosts: { claude: true, agy: true }, workspaces: [{ name: "ws", path: ws }] });
+    expect(readConfig(ctx.paths)).toMatchObject({ hosts: { claude: true, agy: true } });
     expect(existsSync(ctx.paths.powerFile)).toBe(true);
     expect(existsSync(join(ctx.paths.launchAgents, "dev.oasis.claude.ws.plist"))).toBe(true);
     expect(r.lines()).toContain("agy remote-control start --name mac-mini");
@@ -400,7 +442,8 @@ describe("oasis doctor", () => {
     const r = fakeRunner((cmd, args) => (cmd === "df" ? ok("h\n/dev/x 1 1 1048576 1% /\n") : cmd === "defaults" ? bad("no key") : cmd === "bash" ? ok() : healthyMac(cmd, args, {})));
     const io = scriptedIo();
     const ctx = makeCtx(root.dir(), r, io);
-    writeConfig(ctx.paths, { ...defaultConfig(), hosts: { claude: true, agy: false }, workspaces: [{ name: "w", path: "/w" }] });
+    writeConfig(ctx.paths, { ...defaultConfig(), hosts: { claude: true, agy: false } });
+    seed(ctx, "w", "/w", { claude: true });
     mkdirSync(ctx.paths.logs, { recursive: true });
     writeFileSync(join(ctx.paths.logs, "claude-w.log"), "Error: Workspace not trusted\n");
     expect(await runDoctor(ctx)).toBe(1);

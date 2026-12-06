@@ -121,8 +121,23 @@ const REVIEW_STATE = { APPROVED: "approved", CHANGES_REQUESTED: "changes_request
 export class GitHub {
   constructor(private readonly gh: Runner) {}
 
+  /** The logins the signed-in user owns: their own and their organizations. Empty when `gh` cannot say. */
+  async ownedLogins(): Promise<string[]> {
+    try {
+      const me = (await this.gh(["api", "user", "--jq", ".login"])).stdout.trim();
+      if (!me) return [];
+      const orgs = await this.gh(["api", "user/orgs", "--jq", ".[].login"]).then((r) => r.stdout.split("\n"), () => []);
+      return [me, ...orgs].map((s) => s.trim().toLowerCase()).filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
+  /** A repo the user owns is cloned. Any other is forked with `--clone`, so `upstream` is set. When ownership is unknown: clone. */
   async cloneRepo(repo: string, dest: string, cwd: string): Promise<void> {
-    await this.gh(["repo", "clone", repo, dest], { cwd });
+    const owned = await this.ownedLogins();
+    const mine = owned.length === 0 || owned.includes((repo.split("/")[0] ?? "").toLowerCase());
+    await (mine ? this.gh(["repo", "clone", repo, dest], { cwd }) : this.gh(["repo", "fork", repo, "--clone"], { cwd }));
   }
 
   /** Private unless told otherwise. Clones into `cwd/<name>`. */

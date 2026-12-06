@@ -1,4 +1,4 @@
-# M5: Oasis becomes a CLI for one-time Mac setup
+# M5: Oasis becomes a CLI for Mac setup (with the daemon and app kept)
 
 ## Why
 
@@ -8,7 +8,7 @@ and creates workspaces the agents can see.
 
 ## Shape
 
-One command, `oasis`, plus launchd jobs. No long-running server, no WebSocket protocol, no iOS app, no TUI lanes.
+One command, `oasis`, plus launchd jobs, and the daemon (`com.oasis.daemon`) the iPhone app connects to. No inbox, no agent runs, no TUI lanes (see "Scope change").
 
 | Command | Does |
 |---|---|
@@ -16,12 +16,17 @@ One command, `oasis`, plus launchd jobs. No long-running server, no WebSocket pr
 | `oasis doctor` | Check tools, sign-ins (`gh auth status`, claude, agy), skills links (`skills --check`), power state, launchd jobs, disk. Exit 1 on a problem. |
 | `oasis update` | `brew upgrade` of the listed tools, update claude and agy, `git pull` of `~/skills`, re-link skills, update Oasis itself (existing update path). `oasis update --schedule on|off` installs a daily LaunchAgent `dev.oasis.update`. |
 | `oasis skills [install\|--check\|--uninstall] [--repo <path>]` | The skills linker, moved here from `skills/agent-kit/scripts/install.sh`. Default repo `~/skills`. Behaviour unchanged. |
-| `oasis workspace new <name> [--repo owner/name ...]` | Create `~/Workspaces/<name>` (root from config). Clone each repo with `gh repo clone`; for a repo the owner does not own, `gh repo fork --clone` so `upstream` is set. `--create owner/name` creates a new GitHub repo. |
+| `oasis workspace new <name> [--repo owner/name ...]` | Create `~/Workspaces/<name>` (root from config) in the daemon's workspace store. Clone each repo with `gh repo clone`; for a repo the owner does not own, `gh repo fork --clone` so `upstream` is set. `--create owner/name` creates a new GitHub repo. |
 | `oasis workspace add <path>` / `list` / `remove <name>` | Register an existing folder; list; unregister (never deletes files; `--delete` moves to Trash after a local-work check). |
 | `oasis hosts [status\|enable\|disable] [claude\|agy] [--workspace <name>]` | Manage the agents' own remote-control hosts as launchd jobs (below). |
 | `oasis power [status\|set <profile>\|rule ...\|install\|uninstall]` | Power policy (below). |
+| `oasis start\|stop\|restart\|status\|logs\|autostart\|pair` | The daemon and its pairing link, as before. |
 
-Workspaces stay plain folders. The registry is `~/.oasis/config.json` (JSON, no SQLite).
+Workspaces stay plain folders. The registry is the daemon's workspace store (SQLite, `~/.oasis/data/oasis.db`), the one the app shows.
+`workspace new|add|remove` send the existing workspace commands over the daemon's local connection when it runs (a CLI token in `~/.oasis/cli-token`),
+and run the same handlers against the store directly when it does not. `list` reads the store. Each workspace carries its host choice
+(`hosts: { claude?, agy? }`, part of the workspace record, set by `workspace.create|update` and `oasis hosts`), so the app can show and toggle it.
+`~/.oasis/config.json` keeps only machine defaults: `hosts` defaults, `workspacesRoot`, `claudePermissionMode`, `skillsRepo`. Power policy is `power.json`.
 
 ## Agent hosts
 
@@ -91,20 +96,19 @@ Mechanism:
 
 ## Delete (recoverable from git history; tag `pre-cli-only` on the last main before this change)
 
-- `ios/` (whole app).
-- Daemon: `server/`, `contract/`, `inbox/`, `agents/`, `mcp/`, `terminal/`, `tui/` (setup moves to plain prompts in `cli/`),
-  `github/handoff.ts` and other GitHub code not used by `workspace`, `store/` (SQLite), `daemon/` long-running process, usage/quota,
-  desktop-app opener, Codex and Kimi code, `pair`, `qr`, `terminal`, `mcp-mail`, `start|stop|restart|logs` for the daemon.
-- Docs: `protocol.md`, `connection-and-cache.md`, `spec-m1-*`, `spec-m2-*`, `spec-m3-*`, `spec-m4-*`, `spike-d0-*`.
-- Dependencies no longer used (`ink`, `react`, `ws`, `node-pty`, `@modelcontextprotocol/sdk`, `ink-testing-library`, and any other left unused).
-- `install.sh` stays: it installs the CLI. A machine with the old daemon: `oasis setup` unloads the old `dev.oasis.daemon` LaunchAgent if present.
+- Daemon: `inbox/`, `agents/`, `mcp/`, `terminal/`, `tui/` (setup moves to plain prompts in `cli/`), `github/handoff.ts`,
+  usage/quota, desktop-app opener, Codex and Kimi code, `terminal`, `mcp-mail`. `server/`, `contract/`, `store/`, `daemon/` and pairing stay (see "Scope change").
+- iOS: the inbox, thread, composer, handover, terminal and quota screens.
+- Docs: `spec-m1-*`, `spec-m2-*`, `spec-m3-*`, `spec-m4-*`, `spike-d0-*`. `protocol.md` and `connection-and-cache.md` stay, trimmed.
+- Dependencies no longer used (`ink`, `react`, `node-pty`, `@modelcontextprotocol/sdk`, `ink-testing-library`, `zod`). `ws` and `yaml` stay.
+- `install.sh` stays: it installs the CLI. The daemon keeps its LaunchAgent `com.oasis.daemon`; `oasis setup` offers autostart and there is no unload step.
 
 ## Tests
 
 - Pure logic unit-tested with a fake runner: power `decide`, plist generation, workspace clone/fork choice, config read/write,
   trust-file edits (backup written, other keys kept), skills command argument passing.
 - The skills linker keeps its bash form; a test runs `--check` against a temp HOME and temp repo.
-- `scripts/verify.sh`: typecheck + tests; the iOS step is removed.
+- `scripts/verify.sh`: typecheck + tests + the iOS build and tests (the iOS step stays).
 
 ## Scope change (owner, 2026-12-06): the app stays
 
@@ -128,3 +132,4 @@ A second PR reshapes the app to two tabs:
 - Does a pre-set `hasTrustDialogAccepted` let `claude remote-control` start headless?
 - Which folders the Antigravity dashboard offers, and whether `trustedWorkspaces` controls it.
 - Does `claude remote-control` under launchd keep its login (keychain) after a reboot with auto-login?
+- Unconfirmed: `claude update` and `agy update` as the update commands. `oasis update` runs both and skips a tool that is not installed; check that `agy update` exists.

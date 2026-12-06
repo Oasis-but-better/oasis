@@ -32,6 +32,8 @@ const githubLogin: V = (x) => str(x) && GITHUB_LOGIN_RE.test(x);
 const gitSha: V = (x) => str(x) && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(x);
 /** A branch name is checked by git itself; here only the shape that could pass as an option. */
 const branchName: V = (x) => str(x) && x.length > 0 && x.length <= 255 && !x.startsWith("-");
+const hostsShape: V = shape({ claude: opt(bool), agy: opt(bool) });
+
 const commandArgs: Record<Command["cmd"], V> = {
   "workspace.create": shape({
     name: str,
@@ -39,16 +41,19 @@ const commandArgs: Record<Command["cmd"], V> = {
       isObj(x) &&
       ((x.kind === "github" && arr(str)(x.repos)) ||
         (x.kind === "new" && str(x.repo) && opt(bool)(x.private)) ||
-        (x.kind === "folder" && str(x.path))),
+        (x.kind === "folder" && str(x.path)) ||
+        x.kind === "empty"),
+    hosts: opt(hostsShape),
   }),
   "workspace.update": shape({
     workspace: str,
     name: opt(str),
     checks: opt(rec((v) => v === null || str(v))),
+    hosts: opt(hostsShape),
   }),
   "workspace.archive": shape({ workspace: str }),
   "workspace.restore": shape({ workspace: str }),
-  "workspace.delete": shape({ workspace: str, force: opt(bool) }),
+  "workspace.delete": shape({ workspace: str, force: opt(bool), keep_files: opt(bool) }),
   "workspace.inspect": shape({ workspace: str }),
   "repo.add": shape({ workspace: str, repo: str, create: opt(bool), private: opt(bool) }),
   "repo.attach_github": shape({ workspace: str, path: opt(str), repo: str, private: opt(bool), create: opt(bool) }),
