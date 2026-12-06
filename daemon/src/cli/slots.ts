@@ -56,8 +56,8 @@ export function pointCurrent(paths: Paths, slot: Slot | null): void {
   renameSync(tmp, paths.app.current);
 }
 
-/** The `main.js` the daemon runs from: the live slot when there is one, else this install's own. */
-export function daemonEntry(ctx: CliContext): string {
+/** The `main.js` that jobs run: the live slot when there is one, else this install's own. */
+export function cliEntry(ctx: CliContext): string {
   const live = join(ctx.paths.app.current, "daemon", "dist", "cli", "main.js");
   try {
     lstatSync(ctx.paths.app.current);

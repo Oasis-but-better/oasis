@@ -7,24 +7,37 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+export const LABEL_PREFIX = "dev.oasis";
+/** The daemon the iPhone app connects to. */
 export const LAUNCHD_LABEL = "com.oasis.daemon";
 export const DEFAULT_PORT = 7878;
+export const UPDATE_LABEL = `${LABEL_PREFIX}.update`;
+export const POWER_LABEL = `${LABEL_PREFIX}.power`;
+export const claudeLabel = (workspace: string): string => `${LABEL_PREFIX}.claude.${workspace}`;
 
 export interface Paths {
   userHome: string;
   root: string;
   data: string;
   logs: string;
-  /** Default `~/Workspaces` on fresh installs; keeps `~/Oasis` if already set up there. */
-  workspaces: string;
   pidFile: string;
-  setupFile: string;
+  /** The daemon's LaunchAgent. */
+  plist: string;
+  configFile: string;
+  powerFile: string;
+  /** Default parent of new workspaces. `config.workspacesRoot` overrides it. */
+  workspaces: string;
+  skillsRepo: string;
   app: { dir: string; lock: string; slots: string; current: string; state: string; logs: string };
   launchAgents: string;
-  plist: string;
+  launchDaemons: string;
   binDir: string;
+  claudeJson: string;
+  agySettings: string;
+  trash: string;
 }
 
+/** Default `~/Workspaces`; keeps `~/Oasis` where an older install already uses it. `OASIS_WORKSPACES` overrides. */
 export function resolveWorkspacesDir(userHome: string, root: string, env: NodeJS.ProcessEnv = process.env): string {
   if (env.OASIS_WORKSPACES) return env.OASIS_WORKSPACES;
   const modern = join(userHome, "Workspaces");
@@ -34,18 +47,22 @@ export function resolveWorkspacesDir(userHome: string, root: string, env: NodeJS
 }
 
 export function resolvePaths(env: NodeJS.ProcessEnv = process.env): Paths {
-  const userHome = env.OASIS_USER_HOME ?? (env.OASIS_HOME ? join(env.OASIS_HOME, "home") : homedir());
+  // Under sudo (`sudo oasis power install`) the home is the invoking user's, not root's.
+  const sudoHome = env.SUDO_USER && !env.OASIS_HOME ? join("/Users", env.SUDO_USER) : undefined;
+  const userHome = env.OASIS_USER_HOME ?? (env.OASIS_HOME ? join(env.OASIS_HOME, "home") : (sudoHome ?? homedir()));
   const root = env.OASIS_HOME ?? join(userHome, ".oasis");
   const appDir = join(root, "app");
-  const launchAgents = join(userHome, "Library", "LaunchAgents");
   return {
     userHome,
     root,
     data: join(root, "data"),
     logs: join(root, "logs"),
-    workspaces: resolveWorkspacesDir(userHome, root, env),
     pidFile: join(root, "daemon.pid"),
-    setupFile: join(root, "setup.json"),
+    plist: join(userHome, "Library", "LaunchAgents", `${LAUNCHD_LABEL}.plist`),
+    configFile: join(root, "config.json"),
+    powerFile: join(root, "power.json"),
+    workspaces: resolveWorkspacesDir(userHome, root, env),
+    skillsRepo: join(userHome, "skills"),
     app: {
       dir: appDir,
       lock: join(appDir, "update.lock"),
@@ -54,8 +71,11 @@ export function resolvePaths(env: NodeJS.ProcessEnv = process.env): Paths {
       state: join(appDir, "state.json"),
       logs: join(appDir, "logs"),
     },
-    launchAgents,
-    plist: join(launchAgents, `${LAUNCHD_LABEL}.plist`),
+    launchAgents: join(userHome, "Library", "LaunchAgents"),
+    launchDaemons: env.OASIS_HOME ? join(env.OASIS_HOME, "LaunchDaemons") : "/Library/LaunchDaemons",
     binDir: join(userHome, ".local", "bin"),
+    claudeJson: join(userHome, ".claude.json"),
+    agySettings: join(userHome, ".gemini", "antigravity-cli", "settings.json"),
+    trash: join(userHome, ".Trash"),
   };
 }

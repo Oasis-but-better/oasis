@@ -5,13 +5,13 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { startDaemon as startDaemonProcess } from "../daemon/index.ts";
 import { advertise, createTailnet } from "../server/index.ts";
-import { missingSkills, skillsReady, SKILLS_SETUP_HINT } from "../skills/skills.ts";
+import { skillsReady } from "../skills/skills.ts";
 import { Store } from "../store/index.ts";
 import type { CliContext } from "./context.ts";
 import { realRunner } from "./runner.ts";
 import { autostartEnabled } from "./launchd.ts";
 import { DEFAULT_PORT, LAUNCHD_LABEL } from "./paths.ts";
-import { daemonEntry, liveSlot, readState } from "./slots.ts";
+import { cliEntry, liveSlot, readState } from "./slots.ts";
 
 export const portOf = (ctx: CliContext) => Number(ctx.env.OASIS_PORT) || DEFAULT_PORT;
 
@@ -95,8 +95,6 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
   const host = await machineHost(ctx);
   const model = await detectMacModel(realRunner);
   const machineId = host.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
-  const missing = missingSkills();
-  ctx.io.say(`${ctx.clock.now().toISOString()} skills: ${missing.length ? `missing ${missing.join(", ")}. ${SKILLS_SETUP_HINT}` : "ready"}`);
   const daemon = await startDaemonProcess({
     dataDir: ctx.paths.data,
     workspacesRoot: ctx.paths.workspaces,
@@ -105,8 +103,6 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
     port: portOf(ctx),
     cliRunner: realRunner,
     skillsReady: () => skillsReady(),
-    fakeAgents: ctx.env.OASIS_FAKE_AGENTS === "1",
-    ...(ctx.env.OASIS_AGY_MODEL ? { agyModel: ctx.env.OASIS_AGY_MODEL } : {}),
     dev: ctx.env.OASIS_DEV === "1",
     log: (line) => ctx.io.say(line),
   }).catch((e: unknown) => {
@@ -148,7 +144,7 @@ export async function startDaemon(ctx: CliContext): Promise<{ ok: boolean; messa
       return { ok: false, message: `launchctl bootstrap failed: ${r.stderr.trim() || `exit ${r.code}`}` };
     }
   } else {
-    ctx.spawnDetached(ctx.nodePath, [daemonEntry(ctx), "start", "--foreground"], join(ctx.paths.logs, "daemon.log"), ctx.env);
+    ctx.spawnDetached(ctx.nodePath, [cliEntry(ctx), "start", "--foreground"], join(ctx.paths.logs, "daemon.log"), ctx.env);
   }
   const up = await waitFor(ctx, () => daemonRunning(ctx), 8000);
   return up
@@ -194,7 +190,7 @@ export function statusLines(ctx: CliContext): string[] {
     const store = new Store({ dataDir: ctx.paths.data });
     try {
       const active = store.listTokens().filter((t) => t.revoked_at === null).length;
-      lines.push(`devices    ${active} paired`, `terminal   ${store.terminalEnabled() ? "on" : "off"}`);
+      lines.push(`devices    ${active} paired`);
     } finally {
       store.close();
     }

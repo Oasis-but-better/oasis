@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The branch daemon, beside the installed one. It never writes ~/.oasis.
 #   scripts/dev-daemon.sh seed          copy the live DB read-only into ~/.oasis-dev, write machine.json, mint a dev token
-#   scripts/dev-daemon.sh init          as seed, but with an empty DB (a second "Mac": see docs/spec-m2-multi-mac.md 5.2)
-#   scripts/dev-daemon.sh run [--fake]  run on 127.0.0.1:7879 (loopback only, no Bonjour); --fake makes both agents fake
+#   scripts/dev-daemon.sh init          as seed, but with an empty DB (a second "Mac")
+#   scripts/dev-daemon.sh run           run on 127.0.0.1:7879 (loopback only, no Bonjour)
 # Env: OASIS_DEV_HOME (~/.oasis-dev), OASIS_DEV_PORT (7879), OASIS_DEV_SUFFIX (dev; the machine.json host is <LocalHostName>-<suffix>),
 #      OASIS_DEV_WORKSPACES (~/Workspaces; passed as OASIS_WORKSPACES).
 # Never run `oasis autostart`, `update` or `setup` with these variables: they touch the LaunchAgent and ~/.local/bin.
@@ -42,16 +42,12 @@ case "${1:-}" in
     write_identity initialised
     ;;
   run)
-    shift
-    fake=""
-    [ "${1:-}" = "--fake" ] && fake="1"
     cd "$root/daemon"
     export OASIS_HOME="$dev" OASIS_USER_HOME="$HOME" OASIS_WORKSPACES="$workspaces" OASIS_PORT="$port" OASIS_DEV=1
-    [ -n "$fake" ] && export OASIS_FAKE_AGENTS=1
     exec npx tsx src/cli/main.ts start --foreground
     ;;
   *)
-    echo "usage: scripts/dev-daemon.sh seed | init | run [--fake]" >&2
+    echo "usage: scripts/dev-daemon.sh seed | init | run" >&2
     exit 2
     ;;
 esac
