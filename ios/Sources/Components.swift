@@ -40,7 +40,7 @@ struct FloatingHeader<Leading: View, Center: View, Trailing: View>: View {
         .background {
             // The soft scroll edge effect is too faint inside sheets, so sheets fade the canvas in behind the header.
             // Pushed screens fade it in too, so earlier content never reads through the title.
-            LinearGradient(stops: [.init(color: T.canvas, location: 0.8), .init(color: T.canvas.opacity(0), location: 1)],
+            LinearGradient(stops: [.init(color: T.canvas, location: 0.9), .init(color: T.canvas.opacity(0), location: 1)],
                            startPoint: .top, endPoint: .bottom)
                 .padding(.bottom, inSheet ? -20 : -14)
                 .ignoresSafeArea(edges: .top)

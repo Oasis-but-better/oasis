@@ -281,7 +281,9 @@ private struct MessageView: View {
     /// The collapsed line: the body under the subject, or the whole body when the subject is all there is.
     private var collapsedLine: String {
         let under = InboxMath.snippet(InboxMath.bodyUnderSubject(message.body, subject: subject))
-        return under.isEmpty ? InboxMath.snippet(message.body) : under
+        let line = under.isEmpty ? InboxMath.snippet(message.body) : under
+        // Task-list boxes read as ticks, not raw Markdown.
+        return line.replacingOccurrences(of: "[x]", with: "\u{2713}").replacingOccurrences(of: "[ ]", with: "\u{25CB}")
     }
 
     private func attachment(for img: MdImage) -> (InboxAttachment, String)? {

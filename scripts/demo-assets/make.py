@@ -48,4 +48,30 @@ def diagram(path):
     d.text((70, 620), "Three steps from zero to a working CLI.", font=font("Medium", 36), fill=mute)
     im.save(path)
 
+def retry_ui(path):
+    bg, card, fg, mute, acc, line = (0xF9,0xF5,0xE8),(0xFF,0xFD,0xF7),(0x1F,0x1D,0x1A),(0x6B,0x66,0x5C),(0x15,0x65,0xC0),(0xE6,0xE0,0xD0)
+    im = Image.new("RGB", (W, H), bg); d = ImageDraw.Draw(im)
+    d.text((70, 55), "Job queue", font=font("Bold", 54), fill=fg)
+    d.rounded_rectangle((70, 170, W-70, 170+3*120), 36, fill=card, outline=line, width=2)
+    rows = [("Concurrency", "2"), ("Retries", "3"), ("Reject on clear", "Off")]
+    for i, (a, b) in enumerate(rows):
+        yy = 170 + i*120
+        if i: d.line((120, yy, W-120, yy), fill=line, width=2)
+        d.text((120, yy+34), a, font=font("Medium", 40), fill=fg)
+        if a == "Retries":
+            # the new control: a stepper
+            x = W-120
+            d.rounded_rectangle((x-300, yy+22, x, yy+98), 38, fill=(0xEF,0xE9,0xD8))
+            d.text((x-255, yy+36), "-", font=font("SemiBold", 44), fill=fg)
+            d.text((x-150, yy+60), b, font=font("Bold", 44), fill=acc, anchor="mm")
+            d.text((x-45, yy+36), "+", font=font("SemiBold", 44), fill=fg)
+        else:
+            d.text((W-120, yy+34), b, font=font("Medium", 40), fill=mute, anchor="ra")
+    d.rounded_rectangle((70, 560, W-70, 640), 30, fill=(0xE6,0xF0,0xE6))
+    d.text((110, 580), "A failing job now retries 3 times before it rejects.", font=font("Medium", 32), fill=(0x2E,0x7D,0x32))
+    d.rounded_rectangle((70, 690, 330, 760), 35, fill=acc)
+    d.text((200, 725), "Save", font=font("SemiBold", 34), fill=(255,255,255), anchor="mm")
+    im.save(path)
+
+retry_ui("retry-ui.png")
 settings(False, "settings-light.png"); settings(True, "settings-dark.png"); chart("login-failures.png"); diagram("quick-start.png")

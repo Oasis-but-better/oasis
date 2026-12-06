@@ -134,6 +134,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       const codexAuth = join(workerHome(settingsNow(), "codex", opts.userHome) ?? join(opts.userHome ?? homedir(), ".codex"), "auth.json");
       const codexSince = (() => { try { return statSync(codexAuth).mtimeMs; } catch { return Number.POSITIVE_INFINITY; } })();
       for (const raw of batches.flat()) {
+        // Demo mode: calm, made-up usage instead of the owner's real numbers.
+        if (DEMO) raw.windows = raw.windows.map((w) => ({ ...w, used: raw.provider === "claude-code" ? (w.window.startsWith("5") ? 0.36 : 0.17) : w.window.startsWith("5") ? 0.12 : 0.05 }));
         const labelled = raw.provider === "claude-code" || (raw.provider === "codex" && Date.parse(raw.read_at) >= codexSince);
         const email = labelled ? workerClis.find((c) => c.provider === raw.provider && c.signed_in)?.email : undefined;
         if (email) forgetOtherAccounts(raw.provider, email);

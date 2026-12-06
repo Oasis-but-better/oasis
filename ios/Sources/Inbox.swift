@@ -388,7 +388,9 @@ struct InboxView: View {
                     Card {
                         ForEach(Array(rows.enumerated()), id: \.element.ref) { i, t in
                             if i > 0 { Hairline(inset: 70) }
-                            Button { push(.thread(t.ref)) } label: { InboxRow(thread: t) }.buttonStyle(.plain)
+                            SwipeToDone(onTap: { push(.thread(t.ref)) }, onDone: { store.doneInbox(t.ref) }) {
+                                InboxRow(thread: t)
+                            }
                         }
                     }
                 }
@@ -413,6 +415,45 @@ struct InboxView: View {
                 }
             }
         }
+    }
+}
+
+/// Drag a row left to mark its thread done.
+private struct SwipeToDone<Content: View>: View {
+    var onTap: () -> Void
+    var onDone: () -> Void
+    @ViewBuilder var content: Content
+    @State private var dx: CGFloat = 0
+    @State private var dragging = false
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            HStack(spacing: 8) {
+                Icon("check", size: 20, color: T.onAccent)
+                Text("Done").font(.sans(16, .semibold)).foregroundStyle(T.onAccent)
+            }
+            .padding(.trailing, 28).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+            .background(T.success)
+            .opacity(min(1, -dx / 70))
+            content.background(T.card).offset(x: dx)
+                .onTapGesture { if !dragging { onTap() } }
+                .accessibilityAddTraits(.isButton)
+        }
+        .clipped()
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24)
+                .onChanged { v in if abs(v.translation.width) > abs(v.translation.height) { dragging = true; dx = min(0, v.translation.width) } }
+                .onEnded { v in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { dragging = false }
+                    if v.translation.width < -110 {
+                        withAnimation(.snappy(duration: 0.25)) { dx = -480 }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { onDone() }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { dx = 0 }
+                    } else {
+                        withAnimation(.snappy) { dx = 0 }
+                    }
+                }
+        )
     }
 }
 

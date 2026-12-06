@@ -8,6 +8,7 @@ struct OasisApp: App {
     init() {
         UIColor.useThemedSystemRed()
         Fonts.register()
+        TouchDots.installIfNeeded()
     }
 
     var body: some Scene {

@@ -97,13 +97,25 @@ async function main(argv: string[]): Promise<number> {
     default: {
       if (process.env.OASIS_DEMO_ASSETS && !tag) {
         // Demo mode (`scripts/dev-daemon.sh run --demo`): a scripted reply about 3 s after the ask.
+        // A hand-over prompt carries the labelled transcript; Claude then reviews and adds tests.
         await new Promise((r) => setTimeout(r, 3000));
-        const f = join(out, "quick-start.png");
-        writeFileSync(f, readFileSync(join(process.env.OASIS_DEMO_ASSETS, "quick-start.png")));
-        // A hand-over prompt carries the labelled transcript; the reply then reviews instead of echoing it.
-        const task = prompt.includes("Earlier in this thread") ? "" : prompt.trim().slice(0, 120);
-        const md = [task ? `Done: ${task}` : "Reviewed the change and added two tests. All green.", "", `![Result](${f})`, "", "- [x] Change made", "- [x] Tests pass", "- [ ] Merge when you are ready", "", "```js", "const done = true;", "```"].join("\n");
-        await call("reply", { markdown: md, attachments: [f] });
+        const review = prompt.includes("Earlier in this thread");
+        const files: string[] = [];
+        let md: string;
+        if (review) {
+          md = ["Reviewed the retry option and added tests for it.", "", "- [x] 6 tests added", "- [x] All 6 pass", "- [x] Existing behaviour unchanged", "- [ ] Merge when you are ready"].join("\n");
+        } else {
+          const f = join(out, "retry-ui.png");
+          writeFileSync(f, readFileSync(join(process.env.OASIS_DEMO_ASSETS, "retry-ui.png")));
+          files.push(f);
+          md = [
+            "Added a `retries` option to p-limit. A failing job now retries before it rejects.", "",
+            "- [x] `retries` option, default 0", "- [x] Rejects bad values", "- [x] Existing tests still pass", "",
+            "```diff", "- ({concurrency, rejectOnClear = false} = concurrency);", "+ ({concurrency, rejectOnClear = false, retries = 0} = concurrency);",
+            "+ for (let index = 0; index <= retries; index++) {", "```", "", `![Retries in the job queue](${f})`,
+          ].join("\n");
+        }
+        await call("reply", { markdown: md, attachments: files });
         return done(0, "replied");
       }
       const two = tag === "reply-images";
