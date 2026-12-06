@@ -1,8 +1,8 @@
 // launchd jobs: plist generation (pure), then write + load. Used for the update schedule,
 // the Claude hosts (LaunchAgents) and the power tick (LaunchDaemon).
 
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { chownSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
 import type { CliContext } from "./context.ts";
 import { LAUNCHD_LABEL } from "./paths.ts";
 import { cliEntry } from "./slots.ts";
@@ -65,6 +65,16 @@ export function jobEnv(ctx: CliContext): Record<string, string> {
   return env;
 }
 
+/** `mkdir -p`; under sudo, the folders it creates belong to the invoking user (SUDO_UID:SUDO_GID), as the files do. */
+export function mkdirOwned(dir: string, env: NodeJS.ProcessEnv): void {
+  const first = mkdirSync(dir, { recursive: true });
+  if (!first || !env.SUDO_UID || !env.SUDO_GID) return;
+  const rel = relative(first, dir);
+  let at = first;
+  chownSync(at, Number(env.SUDO_UID), Number(env.SUDO_GID));
+  for (const part of rel ? rel.split(sep) : []) chownSync((at = join(at, part)), Number(env.SUDO_UID), Number(env.SUDO_GID));
+}
+
 export type Domain = "user" | "system";
 const target = (ctx: CliContext, d: Domain) => (d === "system" ? "system" : `gui/${ctx.uid}`);
 
@@ -74,7 +84,7 @@ export const jobLoaded = async (ctx: CliContext, label: string, d: Domain = "use
 /** Write the plist, then load it (unloading an older copy first). */
 export async function installJob(ctx: CliContext, plistFile: string, spec: PlistSpec, d: Domain = "user"): Promise<{ ok: boolean; message: string }> {
   mkdirSync(dirname(plistFile), { recursive: true });
-  mkdirSync(dirname(spec.logFile), { recursive: true });
+  mkdirOwned(dirname(spec.logFile), ctx.env);
   writeFileSync(plistFile, plistContent(spec));
   await ctx.runner.run("launchctl", ["bootout", `${target(ctx, d)}/${spec.label}`]);
   const r = await ctx.runner.run("launchctl", ["bootstrap", target(ctx, d), plistFile]);

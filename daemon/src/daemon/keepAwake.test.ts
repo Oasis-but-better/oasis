@@ -128,3 +128,31 @@ describe("KeepAwake", () => {
     expect(k.changes).toHaveLength(1);
   });
 });
+
+describe("KeepAwake with a power policy", () => {
+  const withPolicy = (hold: boolean | undefined, mode: KeepAwakeMode) => {
+    const clock = fixedClock();
+    const spawned: unknown[] = [];
+    const ka = new KeepAwake({
+      clock, runner: { run: async () => ({ code: 0, stdout: AC, stderr: "" }) }, pid: 1,
+      spawner: () => (spawned.push(1), { kill() {}, onExit() {} }),
+      mode: () => mode, onBattery: () => true, until: () => undefined, policyHold: () => hold,
+    });
+    return { ka, spawned };
+  };
+  it("the policy wins over the setting, both ways", async () => {
+    const off = withPolicy(false, "always");
+    await off.ka.tick();
+    expect(off.spawned).toHaveLength(0);
+    expect(off.ka.state.reason).toBe("Power policy: may sleep");
+    const on = withPolicy(true, "off");
+    await on.ka.tick();
+    expect(on.spawned).toHaveLength(1);
+    expect(on.ka.state).toMatchObject({ held: true, reason: "Power policy" });
+  });
+  it("no policy: the setting decides", async () => {
+    const k = withPolicy(undefined, "always");
+    await k.ka.tick();
+    expect(k.spawned).toHaveLength(1);
+  });
+});

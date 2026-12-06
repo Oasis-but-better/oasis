@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { commitFile, sh, tmp } from "../github/testkit.ts";
 import { fixedClock } from "../core/clock.ts";
+import { profilePolicy } from "../cli/power.ts";
 import { createPairCode } from "../server/index.ts";
 import { startDaemon, type Daemon } from "./daemon.ts";
 
@@ -155,10 +156,11 @@ describe("workspace & host browsing e2e", () => {
     client.ws.terminate();
     await daemon.close();
     await boot({ awakeSpawner: (args) => { const r = { args, killed: false }; spawned.push(r); return { kill: () => void (r.killed = true), onExit: () => undefined }; } });
-    expect(client.of("snapshot")[0]!.keep_awake).toMatchObject({ held: true, reason: "Always on" });
-    expect((client.of("snapshot")[0]!.settings as Record<string, unknown>).keep_awake).toBe("always");
+    expect(client.of("snapshot")[0]!.keep_awake).toMatchObject({ held: false, reason: "Off" });
+    expect((client.of("snapshot")[0]!.settings as Record<string, unknown>).keep_awake).toBe("off");
+    expect(spawned).toHaveLength(0);
     expect(await client.cmd("settings.update", { keep_awake: "always", keep_awake_on_battery: true })).toMatchObject({ ok: true });
-    expect(spawned).toHaveLength(1);
+    await client.until(() => spawned.length === 1, "held");
     expect(await client.cmd("settings.update", { keep_awake: "timed" })).toMatchObject({ ok: false, error: expect.stringContaining("keep_awake_minutes") });
     expect(await client.cmd("settings.update", { keep_awake: "timed", keep_awake_minutes: 60 })).toMatchObject({ ok: true });
     await client.until(() => client.states("keep_awake").some((f) => (f.value as { until?: string }).until !== undefined), "timed");
@@ -170,6 +172,32 @@ describe("workspace & host browsing e2e", () => {
     client.ws.terminate();
     await daemon.close();
     expect(spawned[1]!.killed).toBe(true);
+    await boot();
+  });
+
+  it("keep awake follows power.json, not the setting, when the policy exists", async () => {
+    const spawned: { killed: boolean }[] = [];
+    const awakeSpawner = () => { const r = { killed: false }; spawned.push(r); return { kill: () => void (r.killed = true), onExit: () => undefined }; };
+    client.ws.terminate();
+    await daemon.close();
+    mkdirSync(join(base, ".oasis"), { recursive: true });
+    // laptop profile: lid-open "sleep" on power, so no hold even if the setting says always
+    writeFileSync(join(base, ".oasis", "power.json"), JSON.stringify(profilePolicy("laptop")));
+    await boot({ awakeSpawner });
+    expect(await client.cmd("settings.update", { keep_awake: "always" })).toMatchObject({ ok: true });
+    expect(client.of("snapshot")[0]!.keep_awake).toMatchObject({ held: false });
+    expect(spawned).toHaveLength(0);
+    client.ws.terminate();
+    await daemon.close();
+    // server profile: lid-open awake on power, so held although the setting is off
+    writeFileSync(join(base, ".oasis", "power.json"), JSON.stringify(profilePolicy("server")));
+    await boot({ awakeSpawner });
+    await client.until(() => spawned.length === 1, "held by policy");
+    expect(await client.cmd("settings.update", { keep_awake: "off" })).toMatchObject({ ok: true });
+    expect(spawned[0]!.killed).toBe(false);
+    client.ws.terminate();
+    await daemon.close();
+    rmSync(join(base, ".oasis"), { recursive: true, force: true });
     await boot();
   });
 });

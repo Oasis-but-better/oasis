@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import type { Repo } from "../contract/index.ts";
 import type { GitHub } from "../github/gh.ts";
-import { checkUnpushedWork, defaultBranch, git, hasRemote, hasUnpushedWork, isRepo, originSlug, type UnpushedWork } from "../github/git.ts";
+import { checkUnpushedWork, defaultBranch, git, hasRemote, hasUnpushedWork, isRepo, originSlug, remoteSlug, type UnpushedWork } from "../github/git.ts";
 
 /** A segment starts with a letter, digit or underscore: no `.`, `..`, leading `-` or `.`. */
 const SEG = "[A-Za-z0-9_][A-Za-z0-9_.-]*";
@@ -83,7 +83,8 @@ export class WorkspaceManager {
     const name = slug.split("/")[1] as string;
     const dest = join(folder, name);
     if (existsSync(dest)) {
-      if (isRepo(dest) && (await originSlug(dest)) === slug) return this.describe(workspace, dest, slug);
+      // After a fork, origin is the fork and `upstream` is the repo asked for.
+      if (isRepo(dest) && ((await originSlug(dest)) === slug || (await remoteSlug(dest, "upstream")) === slug)) return this.describe(workspace, dest, slug);
       throw new Error(`${dest} already exists`);
     }
     await this.gh.cloneRepo(slug, name, folder);

@@ -15,6 +15,7 @@ import { createServer, createTailnet, type MachineInfo, type OasisServer, type T
 import { Store } from "../store/index.ts";
 import { FileReader, WorkspaceManager, createWorkspaceHandlers, healMovedWorkspaces } from "../workspace/index.ts";
 import { resolvePaths } from "../cli/paths.ts";
+import { holdsAwake, readPolicy } from "../cli/power.ts";
 import type { Runner } from "../cli/runner.ts";
 import type { AppFs } from "./desktopApps.ts";
 import { createGithubAuth } from "./githubAuth.ts";
@@ -185,7 +186,17 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         runner: opts.cliRunner ?? { run: async () => ({ code: 1, stdout: "", stderr: "" }) },
         clock,
         pid: process.pid,
-        mode: () => settingsNow()?.keep_awake ?? "always",
+        mode: () => settingsNow()?.keep_awake ?? "off",
+        // With a power policy the policy decides: the setting must not override it.
+        policyHold: ({ onBattery, percent }) => {
+          let policy;
+          try {
+            policy = readPolicy(resolvePaths({ ...process.env, ...(opts.userHome ? { OASIS_USER_HOME: opts.userHome } : {}) }));
+          } catch {
+            return undefined; // a damaged file: fall back to the setting
+          }
+          return policy ? holdsAwake(onBattery, percent, policy) : undefined;
+        },
         onBattery: () => settingsNow()?.keep_awake_on_battery === true,
         until: () => settingsNow()?.keep_awake_until,
         onChange: (v: KeepAwakeState) => {

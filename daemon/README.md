@@ -22,7 +22,7 @@ npx vitest run         # or: ../scripts/verify.sh --full
 | `cli/hosts.ts`, `trust.ts`, `launchd.ts` | Claude host LaunchAgents (`dev.oasis.claude.<workspace>`), agy host, trust files, plist generation |
 | `cli/daemonctl.ts`, `logs.ts`, `pair.ts`, `qr.ts`, `tailnetStep.ts` | `oasis start\|stop\|restart\|status\|logs\|pair\|autostart`: the daemon process, its LaunchAgent `com.oasis.daemon`, the pairing link and QR |
 | `src/daemon/`, `server/`, `contract/`, `store/` | The daemon: WebSocket server, Tailscale login, snapshot, SQLite store, readiness, keep-awake, machine status |
-| `cli/power.ts` | Power policy: pure `decide`, `pmset` settings, root LaunchDaemon `dev.oasis.power` running `oasis power tick` every 30 s |
+| `cli/power.ts` | Power policy: pure `decide`, `pmset` settings, root LaunchDaemon `dev.oasis.power` running the root-owned script `/usr/local/libexec/oasis-power-tick` (bash and macOS built-ins, reads `power.json`) every 30 s; lid-open awake is static `sleep 0`, `disablesleep 1` only for lid-closed awake |
 | `cli/config.ts`, `paths.ts` | `~/.oasis/config.json`, all paths |
 | `cli/runner.ts` | The one way to run a program; tests inject a fake (`cli/testkit.ts`) |
 
@@ -33,4 +33,6 @@ npx vitest run         # or: ../scripts/verify.sh --full
 - `~/.oasis/power.json`: the power policy.
 - `~/.oasis/data/oasis.db`: the daemon's store. `~/.oasis/logs/`: daemon, host and job logs. `~/.oasis/app/`: update slots.
 - Overrides: `OASIS_HOME` (root), `OASIS_USER_HOME` (stands in for `~`). Tests set both to temp dirs.
-- Trust edits (`~/.claude.json`, `~/.gemini/antigravity-cli/settings.json`) keep a `.oasis-backup` copy and all other keys.
+- Trust edits (`~/.claude.json`, `~/.gemini/antigravity-cli/settings.json`) keep a `.oasis-backup` copy and all other keys, and the file's mode (0600 stays 0600).
+- The daemon's keep-awake follows `power.json` when it exists; else `keep_awake` (default `off`).
+- `oasis hosts enable|disable` without `--workspace` changes only the machine default in config.

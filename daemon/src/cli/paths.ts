@@ -25,6 +25,10 @@ export interface Paths {
   plist: string;
   configFile: string;
   powerFile: string;
+  /** The root-owned script the power LaunchDaemon runs. */
+  powerTick: string;
+  /** The root tick's log (root's, not the user's folder). */
+  powerLog: string;
   /** Default parent of new workspaces. `config.workspacesRoot` overrides it. */
   workspaces: string;
   skillsRepo: string;
@@ -61,6 +65,8 @@ export function resolvePaths(env: NodeJS.ProcessEnv = process.env): Paths {
     plist: join(userHome, "Library", "LaunchAgents", `${LAUNCHD_LABEL}.plist`),
     configFile: join(root, "config.json"),
     powerFile: join(root, "power.json"),
+    powerTick: env.OASIS_HOME ? join(env.OASIS_HOME, "libexec", "oasis-power-tick") : "/usr/local/libexec/oasis-power-tick",
+    powerLog: env.OASIS_HOME ? join(env.OASIS_HOME, "var-log", "oasis-power.log") : "/var/log/oasis-power.log",
     workspaces: resolveWorkspacesDir(userHome, root, env),
     skillsRepo: join(userHome, "skills"),
     app: {

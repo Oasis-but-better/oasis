@@ -18,7 +18,7 @@ export interface MachineInfo {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  keep_awake: "always",
+  keep_awake: "off",
   keep_awake_on_battery: false,
 };
 

@@ -39,6 +39,7 @@ export const HELP = `oasis: one-time Mac setup, power policy, updates, skills an
   oasis workspace new <name> [--repo owner/name ...] [--create owner/name] [--public]
   oasis workspace add <path> [--name <name>] | list | remove <name> [--delete]
   oasis hosts [status|enable|disable] [claude|agy] [--workspace <name>]
+                             without --workspace: changes only the machine default in config
   oasis power [status|set <profile>|rule ...|install|uninstall]
 `;
 

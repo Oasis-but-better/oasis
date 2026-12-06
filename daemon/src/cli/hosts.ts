@@ -111,7 +111,7 @@ export function notTrusted(ctx: CliContext, workspace: string): boolean {
   }
 }
 
-const USAGE = "usage: oasis hosts [status|enable|disable] [claude|agy] [--workspace <name>]";
+const USAGE = "usage: oasis hosts [status|enable|disable] [claude|agy] [--workspace <name>]\n  enable|disable without --workspace changes only the machine default in config";
 
 /** Save the choice with the workspace, in the daemon's store. */
 async function saveHosts(ctx: CliContext, w: Workspace, hosts: { claude?: boolean; agy?: boolean }): Promise<void> {
@@ -146,9 +146,11 @@ export async function runHosts(ctx: CliContext, sub: string | undefined, which: 
   }
 
   const on = action === "enable";
+  // Without --workspace only the machine default changes; with it, that workspace changes (and the default stays).
+  const scope = workspace ? targets : [];
   if (!which || which === "claude") {
     if (!workspace) config.hosts.claude = on;
-    for (const w of targets) {
+    for (const w of scope) {
       await saveHosts(ctx, w, { claude: on });
       if (on) {
         const r = await enableClaudeHost(ctx, entryOf(w), config);
@@ -161,7 +163,7 @@ export async function runHosts(ctx: CliContext, sub: string | undefined, which: 
   }
   if (!which || which === "agy") {
     if (!workspace) config.hosts.agy = on;
-    for (const w of targets) {
+    for (const w of scope) {
       await saveHosts(ctx, w, { agy: on });
       if (on) {
         const err = trustForAgy(ctx, w.folder);
@@ -170,7 +172,7 @@ export async function runHosts(ctx: CliContext, sub: string | undefined, which: 
     }
     // One agy daemon per machine: start it when any workspace wants it, stop it when none does.
     const wanted = on || listWorkspaces(ctx).some((w) => w.hosts?.agy);
-    if (on || !wanted) {
+    if (workspace && (on || !wanted)) {
       const args = on ? ["remote-control", "start", "--name", ctx.hostname] : ["remote-control", "stop"];
       const r = await ctx.runner.run("agy", args, { timeoutMs: 60_000 });
       if (r.notFound) (io.say("agy is not installed"), (code = 1));

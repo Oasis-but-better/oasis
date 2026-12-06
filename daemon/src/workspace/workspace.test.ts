@@ -205,6 +205,23 @@ describe("repo.add and repo.remove", () => {
   });
 });
 
+describe("cloneRepo after a fork", () => {
+  it("treats a checkout whose upstream is the slug as the same repo", async () => {
+    const mgr = new WorkspaceManager(new GitHub(gh.run), root, base);
+    const folder = join(root, "forky");
+    mkdirSync(folder, { recursive: true });
+    const first = await mgr.cloneRepo("forky", folder, "you/pebble-web");
+    // What `gh repo fork --clone` leaves: origin is the fork, upstream is the repo asked for.
+    sh(first.path, "remote", "set-url", "origin", "https://github.com/me/pebble-web.git");
+    sh(first.path, "remote", "add", "upstream", "https://github.com/you/pebble-web.git");
+    const again = await mgr.cloneRepo("forky", folder, "you/pebble-web");
+    expect(again.path).toBe(first.path);
+    // An unrelated checkout of that name is still refused.
+    sh(first.path, "remote", "set-url", "upstream", "https://github.com/other/pebble-web.git");
+    await expect(mgr.cloneRepo("forky", folder, "you/pebble-web")).rejects.toThrow(/already exists/);
+  });
+});
+
 describe("workspace.delete", () => {
   const folder = () => join(root, "pebble");
   const repoPath = () => join(folder(), "pebble-api");

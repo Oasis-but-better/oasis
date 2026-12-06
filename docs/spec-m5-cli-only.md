@@ -49,7 +49,7 @@ Design:
   `KeepAlive` true, `ThrottleInterval` 30, logs in `~/.oasis/logs/claude-<workspace>.log`.
   `oasis workspace new` and `add` ask per agent (or take `--claude`/`--no-claude`, `--agy`/`--no-agy`; defaults from
   `hosts` in config): Claude yes → trust the folder and enable its LaunchAgent; Antigravity yes → trust the folder and make
-  sure the one agy daemon is running. `oasis hosts enable|disable claude --workspace <name>` changes it later.
+  sure the one agy daemon is running. `oasis hosts enable|disable claude --workspace <name>` changes it later. Without `--workspace` it changes only the machine default in config.
 - `oasis setup` installs claude and agy, checks each is signed in (prints the login command if not; never signs in for the owner),
   then asks whether to turn on each agent's remote-control host and saves the answer as the default in config.
 - Trust: before the first start, Oasis marks the workspace trusted in `~/.claude.json`
@@ -86,11 +86,15 @@ Mechanism:
 
 - Static settings applied once: `pmset -c displaysleep N`, `pmset -b displaysleep N`, `pmset -a disksleep 0` when any rule is awake;
   desktop also `autorestart 1` and `womp 1`; `pmset -c sleep 0` / `-b sleep 0` per rule.
-- Lid-closed awake needs `pmset -a disablesleep 1`, which changes with the state. A root LaunchDaemon `dev.oasis.power`
-  (`/Library/LaunchDaemons`) runs `oasis power tick` every 30 s (`StartInterval`): read source, lid, battery %, compute the wanted
-  `disablesleep`, call `pmset` only when it differs.
-- `sudo oasis power install` writes the LaunchDaemon and applies static settings; `uninstall` removes it and restores
-  `disablesleep 0`. Without sudo, `power set` saves the policy and prints the one command to run.
+- Lid-open awake is the static `sleep 0`. Lid-closed awake needs `pmset -a disablesleep 1`, which changes with the state.
+  A root LaunchDaemon `dev.oasis.power` (`/Library/LaunchDaemons`) runs the root-owned script
+  `/usr/local/libexec/oasis-power-tick` (root:wheel 0755) every 30 s (`StartInterval`). The script uses bash and macOS built-ins only,
+  reads the owner's `power.json` (path baked in at install), reads source, lid and battery %, computes the wanted `disablesleep`
+  with the same rules as `decide`, and calls `pmset` only when it differs. The root job runs no user-writable code. Log: `/var/log/oasis-power.log`.
+- `sudo oasis power install` writes the script (atomically; refuses a symlink), the LaunchDaemon and the static settings; `uninstall`
+  removes script and plist and restores `disablesleep 0`. Without sudo, `power set` saves the policy and prints the one command to run.
+- The daemon's keep-awake (`caffeinate`) follows the policy when `power.json` exists (awake on the current source with lid open: hold;
+  else none); otherwise `keep_awake` decides, default `off`.
 - `oasis power status`: Mac kind, source, lid, battery, current rule, `SleepDisabled`, assertions summary.
 - The decision is a pure function `decide(state, policy) -> { disablesleep }`, unit-tested over every case.
 
@@ -132,4 +136,5 @@ A second PR reshapes the app to two tabs:
 - Does a pre-set `hasTrustDialogAccepted` let `claude remote-control` start headless?
 - Which folders the Antigravity dashboard offers, and whether `trustedWorkspaces` controls it.
 - Does `claude remote-control` under launchd keep its login (keychain) after a reboot with auto-login?
+- Whether macOS sleeps when `disablesleep` drops to 0 with the lid already closed (unplug while closed).
 - Unconfirmed: `claude update` and `agy update` as the update commands. `oasis update` runs both and skips a tool that is not installed; check that `agy update` exists.

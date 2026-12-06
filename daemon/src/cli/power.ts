@@ -1,11 +1,10 @@
 // Power policy: when this Mac may sleep. `decide` is pure; the rest reads and applies with pmset through the Runner.
 // Two kinds of Mac: desktop (no battery, no lid) and laptop. The policy lives in `~/.oasis/power.json`.
 
-import { chownSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CliContext } from "./context.ts";
-import { installJob, jobEnv, removeJob } from "./launchd.ts";
-import { cliEntry } from "./slots.ts";
+import { installJob, mkdirOwned, removeJob } from "./launchd.ts";
 import { POWER_LABEL } from "./paths.ts";
 import type { Paths } from "./paths.ts";
 import type { Runner } from "./runner.ts";
@@ -50,13 +49,23 @@ export function profilePolicy(p: Profile): PowerPolicy {
 /** The profile a Mac gets when the owner has not chosen one. */
 export const defaultProfile = (kind: MacKind): Profile => (kind === "desktop" ? "server" : "laptop");
 
-/** What to set `disablesleep` to. A desktop uses `power` only and has no lid. Below the battery floor the Mac may sleep. */
+/**
+ * What to set `disablesleep` to. It is 1 only for "awake with the lid closed": lid-open "awake" is the static `pmset sleep 0`.
+ * A desktop uses `power` only and has no lid. Below the battery floor the Mac may sleep.
+ */
 export function decide(state: PowerState, policy: PowerPolicy): { disablesleep: 0 | 1 } {
   const onBattery = state.kind === "laptop" && state.source === "battery";
   const rule = onBattery ? policy.battery : policy.power;
-  const lid = state.kind === "laptop" && state.lidClosed ? "lidClosed" : "lidOpen";
+  const lidClosed = state.kind === "laptop" && state.lidClosed;
   const belowFloor = onBattery && state.batteryPercent !== null && state.batteryPercent < policy.battery.floorPercent;
-  return { disablesleep: rule[lid] === "awake" && !belowFloor ? 1 : 0 };
+  return { disablesleep: lidClosed && rule.lidClosed === "awake" && !belowFloor ? 1 : 0 };
+}
+
+/** Whether the Mac should be held awake with the lid open (the daemon's `caffeinate`). Below the battery floor it may sleep. */
+export function holdsAwake(onBattery: boolean, batteryPercent: number | null, policy: PowerPolicy): boolean {
+  const rule = onBattery ? policy.battery : policy.power;
+  const belowFloor = onBattery && batteryPercent !== null && batteryPercent < policy.battery.floorPercent;
+  return rule.lidOpen === "awake" && !belowFloor;
 }
 
 /** The `pmset` argument lists applied once. The changing `disablesleep` is the tick's job. */
@@ -66,9 +75,9 @@ export function staticSettings(policy: PowerPolicy, kind: MacKind): string[][] {
   const anyAwake = policy.power.lidOpen === "awake" || policy.power.lidClosed === "awake" || (kind === "laptop" && (policy.battery.lidOpen === "awake" || policy.battery.lidClosed === "awake"));
   if (anyAwake) out.push(["-a", "disksleep", "0"]);
   if (kind === "desktop") out.push(["-a", "autorestart", "1"], ["-a", "womp", "1"]);
+  // Lid-open "awake" is static; the tick only handles lid-closed (`disablesleep`).
   out.push(["-c", "sleep", policy.power.lidOpen === "awake" ? "0" : "1"]);
-  // On battery the tick keeps the Mac awake, so the floor can let it sleep. Only a policy with no floor sets it for good.
-  if (kind === "laptop") out.push(["-b", "sleep", policy.battery.lidOpen === "awake" && policy.battery.floorPercent === 0 ? "0" : "1"]);
+  if (kind === "laptop") out.push(["-b", "sleep", policy.battery.lidOpen === "awake" ? "0" : "1"]);
   return out;
 }
 
@@ -120,10 +129,103 @@ export function readPolicy(paths: Paths): PowerPolicy | undefined {
 }
 
 export function writePolicy(paths: Paths, policy: PowerPolicy, env: NodeJS.ProcessEnv = process.env): void {
-  mkdirSync(dirname(paths.powerFile), { recursive: true });
+  mkdirOwned(dirname(paths.powerFile), env);
   writeFileSync(paths.powerFile, JSON.stringify(policy, null, 2) + "\n");
   // Under sudo the file must stay the owner's.
   if (env.SUDO_UID && env.SUDO_GID) chownSync(paths.powerFile, Number(env.SUDO_UID), Number(env.SUDO_GID));
+}
+
+// ---- the root tick script ----
+
+export interface TickScriptPaths {
+  pmset: string;
+  ioreg: string;
+  plutil: string;
+  /** The owner's `power.json`, baked in at install. */
+  policyFile: string;
+}
+
+export const REAL_TOOLS = { pmset: "/usr/bin/pmset", ioreg: "/usr/sbin/ioreg", plutil: "/usr/bin/plutil" } as const;
+
+const shq = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * The script the root LaunchDaemon runs: bash plus macOS built-ins only. It reads the owner's `power.json`, applies the
+ * same rules as `decide`, and calls `pmset -a disablesleep` only on change. No Node and no user-writable code runs as root.
+ * A missing or damaged policy file changes nothing.
+ */
+export function renderTickScript(t: TickScriptPaths): string {
+  return `#!/bin/bash
+# Generated by \`sudo oasis power install\`. Runs as root every 30 s. Do not edit: install again instead.
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+PMSET=${shq(t.pmset)}
+IOREG=${shq(t.ioreg)}
+PLUTIL=${shq(t.plutil)}
+POLICY=${shq(t.policyFile)}
+
+say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
+get() { "$PLUTIL" -extract "$1" raw -o - "$POLICY" 2>/dev/null; }
+
+[ -r "$POLICY" ] || { say "no readable policy at $POLICY; nothing changed"; exit 0; }
+
+batt="$("$PMSET" -g batt 2>/dev/null)"
+kind=desktop
+case "$batt" in *InternalBattery*) kind=laptop ;; esac
+src=power
+if [ "$kind" = laptop ]; then
+  case "$batt" in *"Now drawing from 'Battery Power'"*) src=battery ;; esac
+fi
+pct=""
+if [ "$kind" = laptop ]; then pct="$(printf '%s\n' "$batt" | grep -Eo '[0-9]+%' | head -1 | tr -d '%')"; fi
+lid=open
+if [ "$kind" = laptop ] && "$IOREG" -r -k AppleClamshellState 2>/dev/null | grep -Eq '"AppleClamshellState"[[:space:]]*=[[:space:]]*Yes'; then lid=closed; fi
+
+key=lidOpen
+[ "$lid" = closed ] && key=lidClosed
+rule="$(get "$src.$key")"
+floor="$(get battery.floorPercent)"
+case "$rule" in awake|sleep) ;; *) say "damaged policy ($src.$key=$rule); nothing changed"; exit 0 ;; esac
+case "$floor" in ''|*[!0-9]*) say "damaged policy (floorPercent=$floor); nothing changed"; exit 0 ;; esac
+
+want=0
+if [ "$lid" = closed ] && [ "$rule" = awake ]; then
+  want=1
+  if [ "$src" = battery ] && [ -n "$pct" ] && [ "$pct" -lt "$floor" ]; then want=0; fi
+fi
+
+now=0
+"$PMSET" -g 2>/dev/null | grep -Eq '^[[:space:]]*SleepDisabled[[:space:]]+1' && now=1
+if [ "$now" != "$want" ]; then
+  "$PMSET" -a disablesleep "$want" && say "disablesleep $want ($src, lid $lid)"
+fi
+exit 0
+`;
+}
+
+/**
+ * Write the tick script root-owned (root:wheel 0755), atomically. Refuses a symlink at the path or as its folder,
+ * and (as root) a folder that others can write to.
+ */
+export function installTickScript(file: string, text: string): void {
+  const dir = dirname(file);
+  mkdirSync(dir, { recursive: true, mode: 0o755 });
+  if (lstatSync(dir).isSymbolicLink()) throw new Error(`${dir} is a symlink; refusing to install the power script there`);
+  const isRoot = process.getuid?.() === 0;
+  if (isRoot) {
+    const st = statSync(dir);
+    if (st.uid !== 0 || (st.mode & 0o022) !== 0) throw new Error(`${dir} is not root-owned and closed to others; refusing`);
+  }
+  try {
+    if (lstatSync(file).isSymbolicLink()) throw new Error(`${file} is a symlink; refusing to overwrite it`);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+  const tmp = `${file}.tmp-${process.pid}`;
+  rmSync(tmp, { force: true });
+  writeFileSync(tmp, text, { mode: 0o755, flag: "wx" });
+  chmodSync(tmp, 0o755);
+  if (isRoot) chownSync(tmp, 0, 0);
+  renameSync(tmp, file);
 }
 
 // ---- commands ----
@@ -158,20 +260,27 @@ async function install(ctx: CliContext): Promise<number> {
     const r = await pmset(ctx, args);
     if (r.code !== 0) return (io.say(`pmset ${args.join(" ")} failed: ${r.stderr.trim() || `exit ${r.code}`}`), 1);
   }
+  // The script reads the policy file: make sure it exists (owned by the owner, not root).
+  if (readPolicy(ctx.paths) === undefined) writePolicy(ctx.paths, policy, ctx.env);
+  try {
+    installTickScript(ctx.paths.powerTick, renderTickScript({ ...REAL_TOOLS, policyFile: ctx.paths.powerFile }));
+  } catch (e) {
+    return (io.say((e as Error).message), 1);
+  }
   const r = await installJob(
     ctx,
     plistFile(ctx),
-    { label: POWER_LABEL, args: [ctx.nodePath, cliEntry(ctx), "power", "tick"], logFile: join(ctx.paths.logs, "power.log"), env: jobEnv(ctx), runAtLoad: true, startInterval: 30 },
+    { label: POWER_LABEL, args: [ctx.paths.powerTick], logFile: ctx.paths.powerLog, runAtLoad: true, startInterval: 30 },
     "system",
   );
   io.say(r.message);
-  if (r.ok) await tick(ctx);
   return r.ok ? 0 : 1;
 }
 
 async function uninstall(ctx: CliContext): Promise<number> {
   if (ctx.uid !== 0) return (ctx.io.say("Run: sudo oasis power uninstall"), 1);
   await removeJob(ctx, plistFile(ctx), POWER_LABEL, "system");
+  rmSync(ctx.paths.powerTick, { force: true });
   await pmset(ctx, ["-a", "disablesleep", "0"]);
   ctx.io.say("power job removed, disablesleep 0");
   return 0;

@@ -1,7 +1,7 @@
 // Mark workspace folders trusted for the agents' own remote-control hosts.
 // Both edits are read-modify-write: a backup first, other keys kept, an unreadable file left alone.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export const BACKUP_SUFFIX = ".oasis-backup";
@@ -22,9 +22,15 @@ function readJson(file: string): Json {
 
 function writeJson(file: string, j: Json, before: string | null): void {
   mkdirSync(dirname(file), { recursive: true });
-  if (before !== null) writeFileSync(`${file}${BACKUP_SUFFIX}`, before);
+  // Keep the original mode (`~/.claude.json` is 0600); a new file gets the default.
+  const mode = existsSync(file) ? statSync(file).mode & 0o777 : 0o644;
+  const put = (path: string, text: string) => {
+    writeFileSync(path, text, { mode });
+    chmodSync(path, mode); // writeFileSync's mode is masked by umask and ignored on an existing file
+  };
+  if (before !== null) put(`${file}${BACKUP_SUFFIX}`, before);
   const tmp = `${file}.oasis-tmp`;
-  writeFileSync(tmp, JSON.stringify(j, null, 2) + "\n");
+  put(tmp, JSON.stringify(j, null, 2) + "\n");
   renameSync(tmp, file);
 }
 

@@ -1,7 +1,7 @@
 // CLI tests. Every program runs through a fake Runner and every path sits under a temp dir:
 // no real launchctl, pmset, brew, gh or git clone, and nothing touches the real home.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseArgs } from "./args.ts";
@@ -104,6 +104,14 @@ describe("trust files", () => {
     writeFileSync(f, JSON.stringify({ projects: { "/w": { allowedTools: ["a"], hasTrustDialogAccepted: false } } }));
     trustClaudeWorkspace(f, "/w");
     expect(read(f)).toEqual({ projects: { "/w": { allowedTools: ["a"], hasTrustDialogAccepted: true } } });
+  });
+  it("keeps a 0600 file 0600, and the backup too", () => {
+    const f = join(root.dir(), "private.json");
+    writeFileSync(f, JSON.stringify({ a: 1 }), { mode: 0o600 });
+    chmodSync(f, 0o600);
+    expect(trustClaudeWorkspace(f, "/w")).toBe(true);
+    expect(statSync(f).mode & 0o777).toBe(0o600);
+    expect(statSync(f + BACKUP_SUFFIX).mode & 0o777).toBe(0o600);
   });
   it("a file that is not JSON is left alone", () => {
     const f = join(root.dir(), "bad.json");
@@ -285,19 +293,36 @@ describe("oasis hosts", () => {
     expect(text).toContain("<key>ThrottleInterval</key>\n  <integer>30</integer>");
     expect(readConfig(ctx.paths).hosts.claude).toBe(false);
     expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ claude: true });
-    expect(await runCli(["hosts", "disable", "claude"], ctx)).toBe(0);
+    expect(await runCli(["hosts", "disable", "claude", "--workspace", "repo"], ctx)).toBe(0);
     expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ claude: false });
     expect(existsSync(file)).toBe(false);
   });
 
-  it("agy enable and disable wrap `agy remote-control`", async () => {
+  it("without --workspace only the machine default changes", async () => {
+    const r = fakeRunner(healthyMac);
+    const ctx = makeCtx(root.dir(), r);
+    const dir = join(root.dir(), "repo");
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    seed(ctx, "repo", dir, { claude: true, agy: true });
+    expect(await runCli(["hosts", "disable", "claude"], ctx)).toBe(0);
+    expect(await runCli(["hosts", "disable", "agy"], ctx)).toBe(0);
+    expect(readConfig(ctx.paths).hosts).toEqual({ claude: false, agy: false });
+    expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ claude: true, agy: true });
+    expect(await runCli(["hosts", "enable", "claude"], ctx)).toBe(0);
+    expect(readConfig(ctx.paths).hosts.claude).toBe(true);
+    expect(existsSync(join(ctx.paths.launchAgents, "dev.oasis.claude.repo.plist"))).toBe(false);
+    expect(r.lines().filter((l) => l.startsWith("agy remote-control start") || l.startsWith("agy remote-control stop") || l.startsWith("launchctl bootstrap"))).toEqual([]);
+  });
+
+  it("agy enable and disable for a workspace wrap `agy remote-control`", async () => {
     const r = fakeRunner();
     const ctx = makeCtx(root.dir(), r);
-    await runCli(["hosts", "enable", "agy"], ctx);
+    seed(ctx, "repo", join(root.dir(), "repo"));
+    await runCli(["hosts", "enable", "agy", "--workspace", "repo"], ctx);
     await runCli(["hosts", "status", "agy"], ctx);
-    await runCli(["hosts", "disable", "agy"], ctx);
+    await runCli(["hosts", "disable", "agy", "--workspace", "repo"], ctx);
     expect(r.lines()).toEqual(["agy remote-control start --name mac-mini", "agy remote-control status", "agy remote-control stop"]);
-    expect(readConfig(ctx.paths).hosts.agy).toBe(false);
+    expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ agy: false });
   });
 });
 
