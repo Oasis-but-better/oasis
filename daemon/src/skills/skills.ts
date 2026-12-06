@@ -8,7 +8,7 @@ import { parse } from "yaml";
 
 export const SKILLS_PATH = "~/.agents/skills";
 export const REQUIRED_SKILLS = ["design-system"] as const;
-export const SKILLS_SETUP_HINT = "Run: git clone https://github.com/Oasis-but-better/skills.git ~/skills && ~/skills/install.sh";
+export const SKILLS_SETUP_HINT = "Run: oasis skills (after cloning https://github.com/Oasis-but-better/skills.git to ~/skills)";
 
 export const skillsHome = (): string =>
   process.env.OASIS_SKILLS_DIR || join(process.env.OASIS_USER_HOME ?? homedir(), ".agents", "skills");

@@ -30,12 +30,6 @@ const VENDOR_SETUP: Partial<Record<WorkerProvider, { title: string; app: string;
     appOnly: "Install the agy CLI. Oasis needs it for sign-in and usage",
     signIn: "Run agy on the Mac and sign in",
   },
-  codex: {
-    title: "Codex", app: "ChatGPT app",
-    install: "Install the ChatGPT app (it includes Codex), or the CLI: npm i -g @openai/codex",
-    appOnly: "Install the codex CLI: npm i -g @openai/codex",
-    signIn: "Run: codex login",
-  },
 };
 
 export function setupChecks(i: {

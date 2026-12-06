@@ -1,6 +1,6 @@
 // The seams between daemon subsystems.
 
-import type { Command, CommandArgs, CommandName, PlanLimit, StateFrame, WorkerProvider } from "../contract/index.ts";
+import type { Command, CommandArgs, CommandName, StateFrame } from "../contract/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 
 /** Injectable time. Everything that reads the time takes one. */
@@ -19,19 +19,13 @@ export interface BusTopics extends Record<string, unknown> {
   state: Pick<StateFrame, "entity" | "id" | "value">;
 }
 
-/** Reads one provider account's plan windows. */
-export interface LimitReader {
-  readonly provider: WorkerProvider;
-  read(): Promise<PlanLimit[]>;
-}
-
 export interface CommandContext {
   /** Present only inside `apply`: writes through it are atomic with the command id. */
   tx: Tx;
   store: Store;
   clock: Clock;
   bus: Bus;
-  /** Which client sent the command: "tui" for the terminal, "ios" otherwise. */
+  /** Which client sent the command. */
   source?: string;
   /** Hash of the pairing token the command came in on. */
   device?: string;

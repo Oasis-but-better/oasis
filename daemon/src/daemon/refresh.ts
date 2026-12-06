@@ -1,5 +1,5 @@
-// The `refresh` command and the limits timer. A client asks for fresh reads of data that must stay current
-// (plan limits, worker CLI status, PR checks, balance); the results go out as normal `state` frames.
+// The `refresh` command. A client asks for fresh reads of data that must stay current
+// (worker CLI status, tools, repos, readiness, machine status); the results go out as normal `state` frames.
 // A repeat of the same kind within DEBOUNCE_MS is skipped (the command still acks ok).
 
 import type { CommandArgs, CommandName } from "../contract/index.ts";
@@ -7,7 +7,6 @@ import { REFRESH_KINDS, type RefreshKind } from "../contract/index.ts";
 import type { Clock, CommandHandler } from "../core/index.ts";
 
 export const DEBOUNCE_MS = 20_000;
-export const LIMITS_EVERY_MS = 10 * 60_000;
 
 export type RefreshReaders = Partial<Record<RefreshKind, () => Promise<unknown>>>;
 

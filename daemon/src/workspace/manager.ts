@@ -10,7 +10,7 @@ import { checkUnpushedWork, defaultBranch, git, hasRemote, hasUnpushedWork, isRe
 /** A segment starts with a letter, digit or underscore: no `.`, `..`, leading `-` or `.`. */
 const SEG = "[A-Za-z0-9_][A-Za-z0-9_.-]*";
 export const SLUG_RE = new RegExp(`^${SEG}/${SEG}$`);
-const NAME_RE = new RegExp(`^${SEG}$`);
+export const NAME_RE = new RegExp(`^${SEG}$`);
 
 export function defaultRoot(userHome: string = homedir(), dataRoot: string = join(userHome, ".oasis")): string {
   const modern = join(userHome, "Workspaces");

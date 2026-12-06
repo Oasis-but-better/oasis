@@ -75,8 +75,6 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager }): Co
         if (!repo) throw new Error(`unknown repo in ${ws.id}: ${repoId}`);
         repo.check = check;
       }
-      if (args.agents) next.agents = { ...ws.agents, ...args.agents };
-      if (args.preapproved) next.preapproved = { ...args.preapproved };
       saveWs(tx, ctx, next);
       return next;
     },

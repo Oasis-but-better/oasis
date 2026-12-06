@@ -5,19 +5,18 @@ import type { Runner } from "../cli/runner.ts";
 import type { Clock, CommandContext, CommandHandler } from "../core/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { GitHub } from "../github/gh.ts";
-import { readWorkspaceStatus } from "../github/handoff.ts";
+import { readWorkspaceStatus } from "../github/status.ts";
 import type { RepoReader } from "../github/overview.ts";
 import { SETTINGS_ID } from "../github/handlers.ts";
 import type { ReadCommandName, ReadCommandReader } from "../server/index.ts";
 import type { Store } from "../store/index.ts";
 import type { GithubAuth } from "./githubAuth.ts";
-import type { createInboxReader } from "../inbox/handlers.ts";
 import type { FileReader } from "../workspace/files.ts";
 import type { WorkspaceManager } from "../workspace/manager.ts";
 
 type Ctx = Omit<CommandContext, "tx">;
 type AnyHandler = CommandHandler<CommandName, never>;
-const CONFIG_DIR_PROVIDERS: readonly WorkerProvider[] = ["claude-code", "codex"];
+const CONFIG_DIR_PROVIDERS: readonly WorkerProvider[] = ["claude-code"];
 
 /** Wrap `workspace.create` so it answers `{ workspace: "<id>" }`. */
 export function wrapCreateReplies(handlers: AnyHandler[]): AnyHandler[] {
@@ -104,11 +103,6 @@ export function createGithubAuthHandlers(auth: GithubAuth): AnyHandler[] {
   return [switchTo] as unknown as AnyHandler[];
 }
 
-function need<T>(x: T | undefined): T {
-  if (!x) throw new Error("the inbox is not available");
-  return x;
-}
-
 export function createReader(deps: {
   store: Store;
   gh: GitHub;
@@ -117,7 +111,6 @@ export function createReader(deps: {
   workspaces?: WorkspaceManager;
   files?: FileReader;
   githubLogin?: () => string | undefined;
-  inbox?: ReturnType<typeof createInboxReader>;
 }): ReadCommandReader {
   const { store, gh, repos } = deps;
   return {
@@ -138,11 +131,6 @@ export function createReader(deps: {
           if (!deps.files) throw new Error("file reads are not available");
           return cmd === "fs.list" ? deps.files.list(args as CommandArgs<"fs.list">) : deps.files.read(args as CommandArgs<"fs.read">);
         }
-        case "inbox.threads": return need(deps.inbox).threads(args as CommandArgs<"inbox.threads">);
-        case "inbox.thread": return need(deps.inbox).thread(args as CommandArgs<"inbox.thread">);
-        case "inbox.session": return need(deps.inbox).session(args as CommandArgs<"inbox.session">);
-        case "inbox.search": return need(deps.inbox).search(args as CommandArgs<"inbox.search">);
-        case "blob.read": return need(deps.inbox).blob(args as CommandArgs<"blob.read">);
         case "workspace.status": {
           const { workspace } = args as CommandArgs<"workspace.status">;
           const ws = store.get<Workspace>("workspaces", workspace);

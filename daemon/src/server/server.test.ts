@@ -104,17 +104,6 @@ describe("pairing", () => {
     expect((c2.ofType("snapshot")[0] as { machine: { workspace_root: string } }).machine.workspace_root).toBe("/Users/h/Workspaces");
   });
 
-  it("refuses to pair a device named like a run token (`agent:`)", async () => {
-    await start();
-    const { code } = createPairCode(store, { clock });
-    const c = await connect();
-    c.send({ type: "pair", code, device: "agent:run-1" });
-    await c.waitType("error");
-    expect(c.ofType("error")[0]).toMatchObject({ code: "forbidden" });
-    expect(c.ofType("paired")).toEqual([]);
-    expect(listDevices(store)).toEqual([]);
-  });
-
   it("refuses a WebSocket upgrade that carries an Origin header", async () => {
     await start();
     const err = await new Promise<Error>((res) => {
@@ -245,17 +234,6 @@ describe("commands & reads", () => {
     const ids = c.ofType("state").map((x) => `${x.entity}:${x.id}`);
     expect(ids).toEqual(expect.arrayContaining(["repo_overview:w|a/b", "github_repos:global", "host_dir:~/Projects", "workspace_inspect:w"]));
   });
-
-  it("inbox.threads without a workspace reads under an empty workspace in the id", async () => {
-    await start({ reader: { read: async (cmd) => ({ cmd }) } });
-    const c = await hello(issueToken(store, "d"));
-    await c.waitType("snapshot");
-    c.send({ type: "command", id: "t1", cmd: "inbox.threads", args: { filter: "all" } });
-    c.send({ type: "command", id: "t2", cmd: "inbox.threads", args: { workspace: "w", filter: "done", cursor: "x|y" } });
-    await c.waitType("state", 2);
-    const ids = c.ofType("state").map((x) => `${x.entity}:${x.id}`);
-    expect(ids).toEqual(expect.arrayContaining(["inbox_threads:|all|0", "inbox_threads:w|done|x|y"]));
-  });
 });
 
 describe("tailnet login", () => {
@@ -349,7 +327,6 @@ describe("tailnet login", () => {
 
   it("snapshot carries owner, devices and paired; connected follows the live connection", async () => {
     issueToken(store, "iPhone");
-    issueToken(store, "agent:run1");
     const gone = issueToken(store, "Old iPad");
     revokeDevice(store, hashToken(gone));
     who = { ...ME, nodeId: "nPhone1" };
@@ -370,10 +347,9 @@ describe("tailnet login", () => {
     expect(JSON.stringify(snap)).not.toContain(hashToken(gone));
   });
 
-  it("an agent connection never counts as connected; a disconnect pushes a fresh snapshot", async () => {
+  it("a disconnect pushes a fresh snapshot", async () => {
     who = { ...ME, nodeId: "nPhone1" };
     const tp = await startTail();
-    const agent = await hello(issueToken(store, "agent:run1"));
     const c = await tailHello(tp);
     await c.waitType("snapshot");
     const o = await tailHello(tp);
@@ -382,7 +358,6 @@ describe("tailnet login", () => {
     await c.waitType("snapshot", 2);
     const connected = (f: unknown) => (f as { devices: { id: string; connected: boolean }[] }).devices.find((d) => d.id === "nPhone1")!.connected;
     expect(connected(c.ofType("snapshot").at(-1))).toBe(true);
-    expect(agent.ofType("snapshot")).toHaveLength(0);
     o.ws.close();
     c.ws.close();
     const w = await tailHello(tp);

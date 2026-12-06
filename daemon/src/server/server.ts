@@ -7,14 +7,13 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
 import type { RawData } from "ws";
 import type {
-  AckFrame, ClientFrame, CommandName, GithubAccount, HelloFrame, KeepAwakeState, MachineStatus, ReadinessCheck, ServerFrame, StateFrame, Thread, ToolStatus, TypedCommandFrame, WorkerCliStatus,
+  AckFrame, ClientFrame, CommandName, GithubAccount, HelloFrame, KeepAwakeState, MachineStatus, ReadinessCheck, ServerFrame, StateFrame, ToolStatus, TypedCommandFrame, WorkerCliStatus,
 } from "../contract/index.ts";
 import { parseClientFrame } from "../contract/index.ts";
 import { systemClock } from "../core/clock.ts";
 import { CommandRefused } from "../core/refusal.ts";
 import type { Bus, Clock, CommandContext, CommandHandler } from "../core/interfaces.ts";
 import type { Store } from "../store/index.ts";
-import type { TerminalClient, TerminalManager } from "../terminal/manager.ts";
 import { consumePairCode, hashToken, issueToken, revokeDevice } from "./pairing.ts";
 import { buildSnapshot } from "./snapshot.ts";
 import type { MachineInfo } from "./snapshot.ts";
@@ -22,7 +21,6 @@ import type { Tailnet, TailnetIdentity, TailnetPeer, TailnetSelf, TailnetWho } f
 
 export const READ_COMMANDS = [
   "repo.overview", "repo.prs", "pr.view", "github.repos", "fs.browse", "fs.list", "fs.read", "repo.graph", "repo.commit", "workspace.inspect", "workspace.status",
-  "inbox.threads", "inbox.thread", "inbox.session", "inbox.search", "blob.read",
 ] as const;
 export type ReadCommandName = (typeof READ_COMMANDS)[number];
 
@@ -43,15 +41,10 @@ const READ_ENTITY = {
   "repo.commit": "repo_commit",
   "workspace.inspect": "workspace_inspect",
   "workspace.status": "workspace_status",
-  "inbox.threads": "inbox_threads",
-  "inbox.thread": "inbox_thread",
-  "inbox.session": "inbox_session",
-  "inbox.search": "inbox_search",
-  "blob.read": "blob",
 } as const;
 
 function readId(cmd: ReadCommandName, args: unknown): string {
-  const a = args as { workspace?: string; repo?: string; state?: string; cursor?: string; number?: number; path?: string; offset?: number; sha?: string; thread?: string; filter?: string; sha256?: string; query?: string; limit?: number };
+  const a = args as { workspace?: string; repo?: string; state?: string; cursor?: string; number?: number; path?: string; offset?: number; sha?: string};
   switch (cmd) {
     case "github.repos": return "global";
     case "fs.browse": return a.path ?? "";
@@ -64,11 +57,6 @@ function readId(cmd: ReadCommandName, args: unknown): string {
     case "fs.read": return `${a.workspace}|${a.path}|${a.offset ?? 0}`;
     case "repo.graph": return `${a.workspace}|${a.repo}|${a.cursor ?? "0"}`;
     case "repo.commit": return `${a.workspace}|${a.repo}|${a.sha}`;
-    case "inbox.threads": return `${a.workspace ?? ""}|${a.filter}|${a.cursor ?? "0"}`;
-    case "inbox.thread":
-    case "inbox.session": return a.thread ?? "";
-    case "inbox.search": return `${a.workspace ?? ""}|${a.query ?? ""}|${a.limit ?? 0}`;
-    case "blob.read": return `${a.sha256}|${a.offset ?? 0}`;
   }
 }
 
@@ -85,13 +73,8 @@ export interface ServerOptions {
   readiness?: () => ReadinessCheck[];
   keepAwake?: () => KeepAwakeState | undefined;
   machineStatus?: () => MachineStatus | undefined;
-  /** Threads for the snapshot (not done, plus done in the last 7 days). */
-  threads?: () => Thread[];
   githubLogin?: () => string | undefined;
   githubAccounts?: () => GithubAccount[] | undefined;
-  terminal?: TerminalManager;
-  /** How often a connection with an open terminal must answer a ping. */
-  terminalPingMs?: number;
   tailnet?: Tailnet;
   /** False reads the tailnet identity without binding a tailnet listener (the dev daemon). Default true. */
   tailnetListen?: boolean;
@@ -114,13 +97,8 @@ interface Conn {
   ws: WebSocket;
   tokenHash: string | null;
   authed: boolean;
-  /** Logged in with a run token (`agent:<run>`): gets no snapshot and no state frames, and may send only `agent.*`. */
-  agent: boolean;
   tailnet: TailnetWho | null;
   badCodes: number;
-  /** Answered the last ping. */
-  alive: boolean;
-  term: TerminalClient;
 }
 
 export function createServer(opts: ServerOptions): OasisServer {
@@ -142,7 +120,6 @@ export function createServer(opts: ServerOptions): OasisServer {
   let identity: TailnetIdentity | null = null;
   let loopPort = 0;
   let unsubs: (() => void)[] = [];
-  let pingTimer: ReturnType<typeof setInterval> | null = null;
 
   const send = (c: Conn, f: ServerFrame) => {
     if (c.ws.readyState === WebSocket.OPEN) c.ws.send(JSON.stringify(f));
@@ -154,15 +131,14 @@ export function createServer(opts: ServerOptions): OasisServer {
   const ctx = (source?: string, device?: string): Omit<CommandContext, "tx"> => ({
     store, clock, bus, ...(source ? { source } : {}), ...(device ? { device } : {}),
   });
-  const sourceOf = (c: Conn): string => (c.agent ? "agent" : c.tokenHash && store.tokenDevice(c.tokenHash) === "terminal" ? "tui" : "ios");
-  const snapshot = (c: Conn) => {
+  const snapshot = () => {
     const base = { ...opts.machine, started_at: startedAt };
     const tailnetDomain = self?.running ? self.dnsName.replace(/\.$/, "").split(".").slice(1).join(".") : "";
     const machine = self?.shortName
       ? { ...base, host: self.shortName, ...(self.hostName ? { name: self.hostName } : {}), ...(tailnetDomain ? { tailnet: tailnetDomain } : {}) }
       : base;
     const here = new Set<string>();
-    for (const o of conns) if (o.authed && !o.agent && o.tailnet?.nodeId) here.add(o.tailnet.nodeId);
+    for (const o of conns) if (o.authed && o.tailnet?.nodeId) here.add(o.tailnet.nodeId);
     const oasis = new Set(peers.map((p) => p.dns));
     const accounts = opts.githubAccounts?.();
     const extras = {
@@ -174,14 +150,14 @@ export function createServer(opts: ServerOptions): OasisServer {
         }
       : {}),
     };
-    const snap = buildSnapshot(store, machine, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.readiness, opts.keepAwake, opts.machineStatus, opts.threads, extras);
-    return opts.terminal ? { ...snap, terminal: opts.terminal.status(c.term.peer) } : snap;
+    const snap = buildSnapshot(store, machine, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.readiness, opts.keepAwake, opts.machineStatus, extras);
+    return snap;
   };
 
   /** A fresh snapshot to every signed-in client, after the owner, devices or paired list changed. */
   function pushSnapshot() {
     if (closed) return;
-    for (const c of conns) if (c.authed && !c.agent) send(c, snapshot(c));
+    for (const c of conns) if (c.authed) send(c, snapshot());
   }
 
   function onHello(c: Conn, f: HelloFrame) {
@@ -191,19 +167,14 @@ export function createServer(opts: ServerOptions): OasisServer {
       const hash = hashToken(f.token);
       if (!store.isTokenValid(hash)) return fail(c, "unpaired", undefined, true);
       c.tokenHash = hash;
-      c.agent = (store.tokenDevice(hash) ?? "").startsWith("agent:");
     }
     c.authed = true;
-    if (!c.agent) {
-      send(c, snapshot(c));
-      // The other clients see this node as connected now.
-      if (c.tailnet?.nodeId) pushSnapshot();
-    }
+    send(c, snapshot());
+    // The other clients see this node as connected now.
+    if (c.tailnet?.nodeId) pushSnapshot();
   }
 
   function onPair(c: Conn, code: string, device: string) {
-    // `agent:` names run tokens, which may send only `agent.*`: a paired device never gets one.
-    if (device.startsWith("agent:")) return fail(c, "forbidden", "a device name may not start with agent:", true);
     if (!consumePairCode(store, code, clock)) {
       c.badCodes++;
       return fail(c, "bad_code", undefined, c.badCodes >= maxBadPer);
@@ -274,35 +245,21 @@ export function createServer(opts: ServerOptions): OasisServer {
     if (f.type === "pair") return onPair(c, f.code, f.device);
     if (f.type === "hello") return onHello(c, f);
     if (!c.authed || (c.tokenHash && !store.isTokenValid(c.tokenHash))) return fail(c, "unpaired", undefined, true);
-    if (c.agent && (f.type !== "command" || !f.cmd.startsWith("agent."))) return fail(c, "forbidden", "an agent token may send only agent.* commands", true);
-    if (!c.agent && f.type === "command" && f.cmd.startsWith("agent.")) return send(c, { type: "ack", id: f.id, ok: false, error: "agent commands need an agent token" });
-    if (f.type !== "command") return opts.terminal?.handle(c.term, f);
     if ((READ_COMMANDS as readonly string[]).includes(f.cmd)) return void onRead(c, f);
     if (f.cmd === "device.revoke") return onRevoke(c, f);
-    void dispatch(f, sourceOf(c), c.tokenHash ?? c.tailnet?.node).then((ack) => send(c, ack));
+    void dispatch(f, "ios", c.tokenHash ?? c.tailnet?.node).then((ack) => send(c, ack));
   }
 
   function onConnection(ws: WebSocket, tailnet: TailnetWho | null = null) {
-    const c: Conn = { ws, tokenHash: null, authed: false, agent: false, tailnet, badCodes: 0, alive: true, term: undefined as never };
-    c.term = {
-      // Only the Tailscale identity counts. A connection that logged in with a token has none, even on the tailnet.
-      get peer() {
-        return c.tailnet?.nodeId && !c.tokenHash ? { id: c.tailnet.nodeId, name: c.tailnet.node } : null;
-      },
-      send: (f) => send(c, f),
-      buffered: () => ws.bufferedAmount,
-      isOpen: () => ws.readyState === WebSocket.OPEN,
-    };
+    const c: Conn = { ws, tokenHash: null, authed: false, tailnet, badCodes: 0 };
     conns.add(c);
-    ws.on("pong", () => (c.alive = true));
     ws.on("message", (data: RawData) => {
       const buf = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as Buffer);
       onText(c, buf.toString("utf8"));
     });
     ws.on("close", () => {
       conns.delete(c);
-      opts.terminal?.gone(c.term);
-      if (c.authed && !c.agent && c.tailnet?.nodeId) pushSnapshot();
+      if (c.authed && c.tailnet?.nodeId) pushSnapshot();
     });
     ws.on("error", () => ws.terminate());
   }
@@ -391,31 +348,9 @@ export function createServer(opts: ServerOptions): OasisServer {
           loopPort = (s.address() as AddressInfo).port;
           unsubs = [
             bus.on("state", (st) => {
-              for (const c of conns) if (c.authed && !c.agent) send(c, { type: "state", ...st });
+              for (const c of conns) if (c.authed) send(c, { type: "state", ...st });
             }),
           ];
-          if (opts.terminal) {
-            const t = opts.terminal;
-            t.onStatus = () => {
-              for (const c of conns) if (c.authed && !c.agent) send(c, { type: "state", entity: "terminal", id: "global", value: t.status(c.term.peer) });
-            };
-            // A phone that left without a close frame must not keep its terminal attached.
-            pingTimer = setInterval(() => {
-              for (const c of [...conns]) {
-                if (!t.holds(c.term)) {
-                  c.alive = true;
-                  continue;
-                }
-                if (!c.alive) {
-                  c.ws.terminate();
-                  continue;
-                }
-                c.alive = false;
-                c.ws.ping();
-              }
-            }, opts.terminalPingMs ?? 30_000);
-            pingTimer.unref();
-          }
           const done = () => resolve({ host: "127.0.0.1", port: loopPort });
           if (!tailnet) return done();
           tailTimer = setInterval(() => void syncTailnet(), opts.tailnetRetryMs ?? 30_000);
@@ -428,8 +363,6 @@ export function createServer(opts: ServerOptions): OasisServer {
       closed = true;
       if (tailTimer) clearInterval(tailTimer);
       tailTimer = null;
-      if (pingTimer) clearInterval(pingTimer);
-      pingTimer = null;
       const tw = tailWss;
       tailWss = null;
       for (const u of unsubs) u();
@@ -448,7 +381,7 @@ export function createServer(opts: ServerOptions): OasisServer {
       return conns.size;
     },
     get appConnected() {
-      for (const c of conns) if (c.authed && c.ws.readyState === WebSocket.OPEN && sourceOf(c) === "ios") return true;
+      for (const c of conns) if (c.authed && c.ws.readyState === WebSocket.OPEN && true) return true;
       return false;
     },
   };
