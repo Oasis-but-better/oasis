@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, 
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { mkdirOwned } from "./launchd.ts";
-import { decide, parseState, profilePolicy, readPolicy, renderTickScript, runPower, staticSettings, tick, writePolicy } from "./power.ts";
+import { decide, decideBatterySleep, installTickScript, parseState, profilePolicy, readPolicy, renderTickScript, runPower, staticSettings, tick, writePolicy } from "./power.ts";
 import type { PowerPolicy, PowerState } from "./power.ts";
 import { bad, fakeRunner, makeCtx, ok, scriptedIo, tmpRoot } from "./testkit.ts";
 
@@ -38,6 +38,18 @@ const cases: [string, PowerState, PowerPolicy, 0 | 1][] = (() => {
 
 describe("decide", () => {
   it.each(cases)("%s", (_n, state, policy, want) => expect(decide(state, policy)).toEqual({ disablesleep: want }));
+});
+
+describe("decideBatterySleep (the floor applies to lid-open too)", () => {
+  const server = profilePolicy("server"); // battery lid-open awake, floor 20
+  it.each([
+    ["on battery above the floor", laptop({ source: "battery", batteryPercent: 50 }), server, 0],
+    ["at the floor", laptop({ source: "battery", batteryPercent: 20 }), server, 0],
+    ["below the floor", laptop({ source: "battery", batteryPercent: 19 }), server, 1],
+    ["unknown charge", laptop({ source: "battery", batteryPercent: null }), server, 0],
+    ["rule is sleep", laptop({ source: "battery", batteryPercent: 90 }), profilePolicy("laptop"), 1],
+    ["desktop", desktop, server, null],
+  ] as [string, PowerState, PowerPolicy, 0 | 1 | null][])("%s", (_n, state, policy, want) => expect(decideBatterySleep(state, policy)).toBe(want));
 });
 
 describe("pmset parsing and static settings", () => {
@@ -181,25 +193,32 @@ describe("the root tick script", () => {
   const PLUTIL = "/usr/bin/plutil";
   const haveBash = existsSync("/bin/bash") && existsSync(PLUTIL);
 
-  function run(state: PowerState, policy: PowerPolicy, disabled: 0 | 1, policyText?: string): { calls: string[]; out: string } {
+  function run(state: PowerState, policy: PowerPolicy, disabled: 0 | 1, over: { policyText?: string; bsleep?: number | "match"; policyLink?: boolean } = {}): { calls: string[]; out: string } {
     const dir = join(root.dir(), `tick-${Math.random().toString(36).slice(2)}`);
     mkdirSync(dir, { recursive: true });
     const batt = state.kind === "desktop"
       ? "Now drawing from 'AC Power'\n"
       : `Now drawing from '${state.source === "battery" ? "Battery Power" : "AC Power"}'\n -InternalBattery-0 (id=1)\t${state.batteryPercent ?? 50}%; discharging; 3:10 remaining present: true\n`;
     writeFileSync(join(dir, "batt.txt"), batt);
+    // `match`: the battery sleep already has the wanted value, so only disablesleep can be called.
+    const bsleep = over.bsleep === "match" || over.bsleep === undefined ? (decideBatterySleep(state, policy) ?? 1) : over.bsleep;
+    writeFileSync(join(dir, "custom.txt"), `Battery Power:\n sleep\t${bsleep}\n displaysleep\t5\n disksleep\t10\nAC Power:\n sleep\t0\n displaysleep\t10\n`);
     writeFileSync(join(dir, "pmset"), `#!/bin/bash
 case "$*" in
   "-g batt") cat "${dir}/batt.txt" ;;
+  "-g custom") cat "${dir}/custom.txt" ;;
   "-g") printf ' SleepDisabled\t${disabled}\n' ;;
   *) echo "$*" >> "${dir}/calls" ;;
 esac
 `);
-    writeFileSync(join(dir, "ioreg"), `#!/bin/bash\n${state.lidClosed ? `echo '    | "AppleClamshellState" = Yes'` : `echo '    | "AppleClamshellState" = No'`}\n`.replace(/\\n/g, "\n"));
+    writeFileSync(join(dir, "ioreg"), `#!/bin/bash\necho '    | "AppleClamshellState" = ${state.lidClosed ? "Yes" : "No"}'\n`);
     chmodSync(join(dir, "pmset"), 0o755);
     chmodSync(join(dir, "ioreg"), 0o755);
     const policyFile = join(dir, "power.json");
-    writeFileSync(policyFile, policyText ?? JSON.stringify(policy));
+    if (over.policyLink) {
+      writeFileSync(join(dir, "real.json"), JSON.stringify(policy));
+      symlinkSync(join(dir, "real.json"), policyFile);
+    } else writeFileSync(policyFile, over.policyText ?? JSON.stringify(policy));
     const script = join(dir, "tick");
     writeFileSync(script, renderTickScript({ pmset: join(dir, "pmset"), ioreg: join(dir, "ioreg"), plutil: PLUTIL, policyFile }), { mode: 0o755 });
     const out = execFileSync("/bin/bash", [script], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
@@ -213,14 +232,51 @@ esac
     expect(run(state, policy, want).calls).toEqual([]);
   });
 
-  it.runIf(haveBash)("a missing or damaged policy changes nothing", () => {
-    expect(run(laptop(closed), profilePolicy("always"), 0, "{oops").calls).toEqual([]);
-    expect(run(laptop(closed), profilePolicy("always"), 0, JSON.stringify({ power: { lidOpen: "awake" } })).calls).toEqual([]);
+  it.runIf(haveBash)("battery sleep: 0 at and above the floor, 1 below it, a call only on change", () => {
+    const server = profilePolicy("server");
+    const batt = (batteryPercent: number) => laptop({ source: "battery", batteryPercent });
+    expect(run(batt(20), server, 0, { bsleep: 1 }).calls).toEqual(["-b sleep 0"]);
+    expect(run(batt(80), server, 0, { bsleep: 1 }).calls).toEqual(["-b sleep 0"]);
+    expect(run(batt(19), server, 0, { bsleep: 0 }).calls).toEqual(["-b sleep 1"]);
+    expect(run(batt(80), server, 0, { bsleep: 0 }).calls).toEqual([]);
+    expect(run(batt(19), server, 0, { bsleep: 1 }).calls).toEqual([]);
+    expect(run(batt(80), profilePolicy("laptop"), 0, { bsleep: 0 }).calls).toEqual(["-b sleep 1"]);
+    expect(run(desktop, server, 0).calls).toEqual([]);
+  });
+
+  const damaged: [string, string | undefined, { policyLink?: boolean }][] = [
+    ["not JSON", "{oops", {}],
+    ["missing keys", JSON.stringify({ power: { lidOpen: "awake" } }), {}],
+    ["floor over 100", JSON.stringify({ ...profilePolicy("always"), battery: { ...profilePolicy("always").battery, floorPercent: 101 } }), {}],
+    ["bad rule", JSON.stringify({ ...profilePolicy("always"), power: { ...profilePolicy("always").power, lidClosed: "maybe" } }), {}],
+    ["display minutes out of range", JSON.stringify({ ...profilePolicy("always"), power: { ...profilePolicy("always").power, displaySleepMin: 601 } }), {}],
+    ["a symlink, not a regular file", undefined, { policyLink: true }],
+  ];
+  it.runIf(haveBash).each(damaged)("a damaged policy (%s) falls back to no awake and logs no raw values", (_n, policyText, o) => {
+    const state = laptop({ lidClosed: true });
+    const good = profilePolicy("always");
+    const r = run(state, good, 1, { ...o, ...(policyText !== undefined ? { policyText } : {}), bsleep: 0 });
+    expect(r.calls).toEqual(["-a disablesleep 0", "-b sleep 1"]);
+    expect(r.out).toContain("damaged");
+    expect(r.out).not.toMatch(/maybe|oops|101|601/);
   });
 
   it("is quoted safely and uses only absolute built-ins", () => {
     const text = renderTickScript({ pmset: "/usr/bin/pmset", ioreg: "/usr/sbin/ioreg", plutil: "/usr/bin/plutil", policyFile: "/Users/o'brien/.oasis/power.json" });
     expect(text).toContain(`POLICY='/Users/o'\\''brien/.oasis/power.json'`);
     expect(text).not.toMatch(/\bnode\b/);
+  });
+
+  it("as root, refuses a folder that is not root-owned or that others can write to; accepts a closed root folder", () => {
+    const file = join(root.dir(), "libexec", "tick");
+    const chowned: string[] = [];
+    const sys = (st: { uid: number; mode: number }) => ({ uid: 0, statDir: () => st, chown: (p: string) => void chowned.push(p) });
+    expect(() => installTickScript(file, "x", sys({ uid: 501, mode: 0o755 }))).toThrow(/not root-owned/);
+    expect(() => installTickScript(file, "x", sys({ uid: 0, mode: 0o777 }))).toThrow(/not root-owned/);
+    expect(() => installTickScript(file, "x", sys({ uid: 0, mode: 0o775 }))).toThrow(/not root-owned/);
+    expect(existsSync(file)).toBe(false);
+    installTickScript(file, "x", sys({ uid: 0, mode: 0o755 }));
+    expect(readFileSync(file, "utf8")).toBe("x");
+    expect(chowned).toHaveLength(1);
   });
 });

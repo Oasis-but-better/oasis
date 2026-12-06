@@ -90,7 +90,8 @@ Mechanism:
   A root LaunchDaemon `dev.oasis.power` (`/Library/LaunchDaemons`) runs the root-owned script
   `/usr/local/libexec/oasis-power-tick` (root:wheel 0755) every 30 s (`StartInterval`). The script uses bash and macOS built-ins only,
   reads the owner's `power.json` (path baked in at install), reads source, lid and battery %, computes the wanted `disablesleep`
-  with the same rules as `decide`, and calls `pmset` only when it differs. The root job runs no user-writable code. Log: `/var/log/oasis-power.log`.
+  with the same rules as `decide`, and calls `pmset` only when it differs. It also sets `pmset -b sleep` to 0 when the battery lid-open rule is awake
+  and the charge is at or above the floor, else 1; the floor applies to lid-open too. A missing or invalid policy means no awake. The root job runs no user-writable code. Log: `/var/log/oasis-power.log`.
 - `sudo oasis power install` writes the script (atomically; refuses a symlink), the LaunchDaemon and the static settings; `uninstall`
   removes script and plist and restores `disablesleep 0`. Without sudo, `power set` saves the policy and prints the one command to run.
 - The daemon's keep-awake (`caffeinate`) follows the policy when `power.json` exists (awake on the current source with lid open: hold;

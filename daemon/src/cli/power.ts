@@ -61,6 +61,16 @@ export function decide(state: PowerState, policy: PowerPolicy): { disablesleep: 
   return { disablesleep: lidClosed && rule.lidClosed === "awake" && !belowFloor ? 1 : 0 };
 }
 
+/**
+ * What `pmset -b sleep` should be (laptop only; null on a desktop): 0 when the battery lid-open rule is awake and the charge is
+ * at or above the floor, else 1 (the macOS default). Unknown charge does not trip the floor.
+ */
+export function decideBatterySleep(state: PowerState, policy: PowerPolicy): 0 | 1 | null {
+  if (state.kind !== "laptop") return null;
+  const below = state.batteryPercent !== null && state.batteryPercent < policy.battery.floorPercent;
+  return policy.battery.lidOpen === "awake" && !below ? 0 : 1;
+}
+
 /** Whether the Mac should be held awake with the lid open (the daemon's `caffeinate`). Below the battery floor it may sleep. */
 export function holdsAwake(onBattery: boolean, batteryPercent: number | null, policy: PowerPolicy): boolean {
   const rule = onBattery ? policy.battery : policy.power;
@@ -151,8 +161,8 @@ const shq = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
 
 /**
  * The script the root LaunchDaemon runs: bash plus macOS built-ins only. It reads the owner's `power.json`, applies the
- * same rules as `decide`, and calls `pmset -a disablesleep` only on change. No Node and no user-writable code runs as root.
- * A missing or damaged policy file changes nothing.
+ * same rules as `decide` and `decideBatterySleep`, and calls `pmset` only on change. No Node and no user-writable code runs as root.
+ * A policy that is missing, not a regular file, or invalid (as `parsePolicy` judges) means "no awake": disablesleep 0, battery sleep 1.
  */
 export function renderTickScript(t: TickScriptPaths): string {
   return `#!/bin/bash
@@ -165,8 +175,9 @@ POLICY=${shq(t.policyFile)}
 
 say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
 get() { "$PLUTIL" -extract "$1" raw -o - "$POLICY" 2>/dev/null; }
-
-[ -r "$POLICY" ] || { say "no readable policy at $POLICY; nothing changed"; exit 0; }
+# int KEY MAX: the key is an integer from 0 to MAX
+int() { local v; v="$(get "$1")"; case "$v" in ''|*[!0-9]*) return 1 ;; esac; [ "\${#v}" -le 4 ] && [ "$v" -le "$2" ]; }
+rule_ok() { local v; v="$(get "$1")"; [ "$v" = awake ] || [ "$v" = sleep ]; }
 
 batt="$("$PMSET" -g batt 2>/dev/null)"
 kind=desktop
@@ -180,17 +191,31 @@ if [ "$kind" = laptop ]; then pct="$(printf '%s\n' "$batt" | grep -Eo '[0-9]+%' 
 lid=open
 if [ "$kind" = laptop ] && "$IOREG" -r -k AppleClamshellState 2>/dev/null | grep -Eq '"AppleClamshellState"[[:space:]]*=[[:space:]]*Yes'; then lid=closed; fi
 
-key=lidOpen
-[ "$lid" = closed ] && key=lidClosed
-rule="$(get "$src.$key")"
-floor="$(get battery.floorPercent)"
-case "$rule" in awake|sleep) ;; *) say "damaged policy ($src.$key=$rule); nothing changed"; exit 0 ;; esac
-case "$floor" in ''|*[!0-9]*) say "damaged policy (floorPercent=$floor); nothing changed"; exit 0 ;; esac
+valid=1
+if [ -f "$POLICY" ] && [ ! -L "$POLICY" ] && [ -r "$POLICY" ]; then
+  for k in power.lidOpen power.lidClosed battery.lidOpen battery.lidClosed; do rule_ok "$k" || valid=0; done
+  int power.displaySleepMin 600 || valid=0
+  int battery.displaySleepMin 600 || valid=0
+  int battery.floorPercent 100 || valid=0
+else
+  valid=0
+fi
 
 want=0
-if [ "$lid" = closed ] && [ "$rule" = awake ]; then
-  want=1
-  if [ "$src" = battery ] && [ -n "$pct" ] && [ "$pct" -lt "$floor" ]; then want=0; fi
+bsleep=1
+if [ "$valid" = 1 ]; then
+  key=lidOpen
+  [ "$lid" = closed ] && key=lidClosed
+  rule="$(get "$src.$key")"
+  floor="$(get battery.floorPercent)"
+  below=0
+  [ -n "$pct" ] && [ "$pct" -lt "$floor" ] && below=1
+  # lid closed awake: disablesleep. On battery below the floor the Mac may sleep.
+  if [ "$lid" = closed ] && [ "$rule" = awake ] && { [ "$src" = power ] || [ "$below" = 0 ]; }; then want=1; fi
+  # lid open awake on battery: static sleep 0, but not below the floor.
+  [ "$(get battery.lidOpen)" = awake ] && [ "$below" = 0 ] && bsleep=0
+else
+  say "policy missing or damaged; falling back to no awake"
 fi
 
 now=0
@@ -198,21 +223,35 @@ now=0
 if [ "$now" != "$want" ]; then
   "$PMSET" -a disablesleep "$want" && say "disablesleep $want ($src, lid $lid)"
 fi
+if [ "$kind" = laptop ]; then
+  bnow="$("$PMSET" -g custom 2>/dev/null | awk '/^Battery Power:/{b=1;next} /^[A-Za-z].*:[[:space:]]*$/{b=0} b && $1=="sleep"{print $2;exit}')"
+  if [ "$bnow" != "$bsleep" ]; then
+    "$PMSET" -b sleep "$bsleep" && say "battery sleep $bsleep"
+  fi
+fi
 exit 0
 `;
 }
 
+/** What the root check needs from the system; injected so tests can pose as root. */
+export interface TickSys {
+  uid: number | undefined;
+  statDir: (p: string) => { uid: number; mode: number };
+  chown: (p: string, uid: number, gid: number) => void;
+}
+const realSys: TickSys = { uid: process.getuid?.(), statDir: (p) => statSync(p), chown: chownSync };
+
 /**
  * Write the tick script root-owned (root:wheel 0755), atomically. Refuses a symlink at the path or as its folder,
- * and (as root) a folder that others can write to.
+ * and (as root) a folder that is not root-owned or that others can write to.
  */
-export function installTickScript(file: string, text: string): void {
+export function installTickScript(file: string, text: string, sys: TickSys = realSys): void {
   const dir = dirname(file);
   mkdirSync(dir, { recursive: true, mode: 0o755 });
   if (lstatSync(dir).isSymbolicLink()) throw new Error(`${dir} is a symlink; refusing to install the power script there`);
-  const isRoot = process.getuid?.() === 0;
+  const isRoot = sys.uid === 0;
   if (isRoot) {
-    const st = statSync(dir);
+    const st = sys.statDir(dir);
     if (st.uid !== 0 || (st.mode & 0o022) !== 0) throw new Error(`${dir} is not root-owned and closed to others; refusing`);
   }
   try {
@@ -224,7 +263,7 @@ export function installTickScript(file: string, text: string): void {
   rmSync(tmp, { force: true });
   writeFileSync(tmp, text, { mode: 0o755, flag: "wx" });
   chmodSync(tmp, 0o755);
-  if (isRoot) chownSync(tmp, 0, 0);
+  if (isRoot) sys.chown(tmp, 0, 0);
   renameSync(tmp, file);
 }
 
