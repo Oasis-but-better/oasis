@@ -54,12 +54,8 @@
 		<string>_oasis._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Oasis scans the QR code your Mac shows, and takes photos you add to a message.</string>
-	<key>NSFaceIDUsageDescription</key>
-	<string>Oasis asks for Face ID before it opens a terminal on your Mac.</string>
+	<string>Oasis scans the QR code your Mac shows.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Oasis looks for Macs running Oasis on this network.</string>
-	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Oasis shows your recent photos so you can add them to a message.</string>
 </dict>
 </plist>

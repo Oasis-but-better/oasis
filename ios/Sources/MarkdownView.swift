@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Markdown blocks as views. Shared by the file preview and by inbox replies.
+// Markdown blocks as views, for the file preview.
 
 enum MdStyle {
     /// Inline Markdown in the app fonts: bold and italic from the sans faces, code in mono on a chip.

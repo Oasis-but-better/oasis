@@ -469,15 +469,6 @@ private struct RepoDetail: View {
             Button { push(.files(workspace: ws.ref, path: ws.dir(of: repo))) } label: { Row(icon: "folder", title: "Browse files") { Chevron() } }.buttonStyle(.plain)
             Hairline()
             Button { push(.commitGraph(workspace: ws.ref, repo: repo)) } label: { Row(icon: "git-merge", title: "Commit graph", detail: "Branches & commit history") { Chevron() } }.buttonStyle(.plain)
-            if !ws.isMultiRepo {
-                Hairline()
-                Button { push(.terminal(workspace: ws.ref)) } label: {
-                    Row(icon: "terminal", title: "Open terminal", detail: "A shell on \(store.machineLabel(ws.machine))", detailLines: nil) { Chevron() }
-                }
-                .buttonStyle(.plain)
-                .needsMac("Terminal")
-                .environment(\.machine, ws.machine)
-            }
         }
     }
 

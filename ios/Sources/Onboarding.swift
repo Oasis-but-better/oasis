@@ -119,15 +119,13 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 26) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Oasis").font(.serif(46)).foregroundStyle(T.ink)
-                Text("Give your coding agents work from your iPhone. They run on your Mac, and nothing goes through a server.")
+                Text("Manage the workspaces, repositories and pull requests on your Mac from your iPhone. Nothing goes through a server.")
                     .font(.sans(16)).foregroundStyle(T.ink2).lineSpacing(3)
             }
             Card {
-                howRow("mail", "Ask an agent", "Tag Claude or Antigravity in the Inbox. You get one reply when the work is done.")
-                Hairline()
                 howRow("folder", "Workspaces and repos", "Clone GitHub repos or add local folders. Browse branches, pull requests and files.")
                 Hairline()
-                howRow("stats-up-square", "Your Mac at a glance", "See whether git, gh, Tailscale and the agent CLIs are ready, and how much quota is left.")
+                howRow("stats-up-square", "Your Mac at a glance", "See whether git, gh, Tailscale and the agent CLIs are ready.")
             }
             HStack(spacing: 10) {
                 Icon("shield-check", size: 18)
@@ -245,7 +243,7 @@ struct OnboardingView: View {
             Icon("check-circle", size: 56, color: T.success)
                 .padding(.bottom, 4)
             Text("You’re set.").font(.serif(40)).foregroundStyle(T.ink)
-            Text("\(store.onboardingMachine?.label ?? "Your Mac") is connected. Ask an agent from the Inbox, or create a workspace.")
+            Text("\(store.onboardingMachine?.label ?? "Your Mac") is connected. Open a workspace, or create one.")
                 .font(.sans(16)).foregroundStyle(T.ink2).lineSpacing(3)
                 .multilineTextAlignment(.center)
         }

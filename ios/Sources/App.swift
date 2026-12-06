@@ -39,30 +39,23 @@ enum Screen: Equatable { case home, workspace(WorkspaceRef) }
 /// Turns a bare id from an older build or a launch arg into a ref once the workspaces are known.
 struct NavResolver {
     var workspace: (String) -> WorkspaceRef?
-    var thread: (String) -> ThreadRef?
-    static let none = NavResolver(workspace: { _ in nil }, thread: { _ in nil })
+    static let none = NavResolver(workspace: { _ in nil })
 }
 
 @MainActor
 @Observable
 final class Nav {
     static let workspaceKey = "oasis.workspace"
-    static let composeKey = "oasis.inbox.composeWorkspace"
 
-    var lane: Lane = .inbox {
+    var lane: Lane = .workspace {
         didSet { if oldValue != lane { Haptics.play(.selection) } }
     }
     /// The workspace the Workspace tab shows. Remembered between launches as `<mac>/<id>`.
     var currentWorkspace: WorkspaceRef? {
         didSet { defaults.set(currentWorkspace?.key, forKey: Self.workspaceKey) }
     }
-    /// The last workspace a job was sent to: the Inbox compose chip's default.
-    var composeWorkspace: WorkspaceRef? {
-        didSet { defaults.set(composeWorkspace?.key, forKey: Self.composeKey) }
-    }
     var initialRepos: [WorkspaceRef: String] = [:]
     var initialPRState: PRState = .open
-    private var pendingQuotasLaunch = false
     /// A bare workspace id stored by an older build, and a launch arg with a bare id, wait here until the workspaces load.
     private var pendingBare: String?
     private var pendingStart: String?
@@ -75,7 +68,6 @@ final class Nav {
         if let stored = defaults.string(forKey: Self.workspaceKey) {
             if let r = WorkspaceRef(key: stored) { currentWorkspace = r } else { pendingBare = stored }
         }
-        composeWorkspace = defaults.string(forKey: Self.composeKey).flatMap(WorkspaceRef.init(key:))
         guard let arg = start ?? defaults.string(forKey: "start") else { return }
         pendingStart = arg
         if apply(start: arg, resolve: .none) { pendingStart = nil }
@@ -101,20 +93,12 @@ final class Nav {
             return r
         }
         switch arg {
-        case "home": lane = .inbox
+        case "home": lane = .workspace
         case "settings", "profile": lane = .settings
-        case "quotas": lane = .settings; pendingQuotasLaunch = true
         case let s where s.hasPrefix("lane:"):
-            lane = Lane(rawValue: String(s.dropFirst(5))) ?? .inbox
+            lane = Lane(rawValue: String(s.dropFirst(5))) ?? .workspace
         case let s where s.hasPrefix("tab:"):
             lane = .workspace
-        case let s where s.hasPrefix("inbox:"):
-            lane = .inbox
-            if let r = ws(String(s.dropFirst(6))) { composeWorkspace = r }
-        case let s where s.hasPrefix("thread:"):
-            lane = .inbox
-            let token = String(s.dropFirst(7))
-            if let t = ThreadRef(key: token) ?? resolve.thread(token) { paths[.inbox] = [.thread(t)] } else { complete = false }
         case let s where s.hasPrefix("workspace:"):
             lane = .workspace
             if let r = ws(String(s.dropFirst(10))) { currentWorkspace = r }
@@ -161,24 +145,7 @@ final class Nav {
         return complete
     }
 
-    /// The workspace the Inbox compose chip starts on: the last one sent to, else the Workspace tab's, else the first active.
-    static func composeTarget(stored: WorkspaceRef?, current: WorkspaceRef?, active: [Workspace]) -> Workspace? {
-        for r in [stored, current] {
-            if let r, let w = active.first(where: { $0.ref == r }) { return w }
-        }
-        return active.first
-    }
-
-    func composeTarget(in store: AppStore) -> Workspace? {
-        Self.composeTarget(stored: composeWorkspace, current: currentWorkspace, active: store.activeWorkspaces)
-    }
-
     func path(_ lane: Lane) -> Binding<[Route]> { Binding(get: { self.paths[lane] ?? [] }, set: { self.paths[lane] = $0 }) }
-
-    func consumeQuotasLaunch() -> Bool {
-        defer { pendingQuotasLaunch = false }
-        return pendingQuotasLaunch
-    }
 
     func show(_ new: Screen) {
         withAnimation(.snappy(duration: 0.30, extraBounce: 0)) {
@@ -190,15 +157,7 @@ final class Nav {
         }
     }
 
-    /// Opens a thread in the Inbox lane, on the Mac that holds it.
-    func openThread(_ ref: ThreadRef) {
-        withAnimation(.snappy(duration: 0.30, extraBounce: 0)) {
-            lane = .inbox
-            paths[.inbox] = [.thread(ref)]
-        }
-    }
-
-    /// Opens a workspace or thread link. Toasts when the Mac is not paired or the target is not on it.
+    /// Opens a workspace link. Toasts when the Mac is not paired or the target is not on it.
     func open(_ link: DeepLink, store: AppStore) {
         switch link {
         case .connect: break
@@ -208,21 +167,6 @@ final class Nav {
             guard store.workspace(ref) != nil else { store.flash("Not found on \(store.machineLabel(mac))", error: true); return }
             if let repo { initialRepos[ref] = repo }
             show(.workspace(ref))
-        case .thread(let mac, let id):
-            guard store.machine(for: mac) != nil else { store.flash("That Mac is not paired", error: true); return }
-            let ref = ThreadRef(machine: mac, id: id)
-            if store.inbox.threads[ref] != nil { openThread(ref); return }
-            guard store.link(of: mac) == .live else { store.flash("\(store.machineLabel(mac)) is not connected", error: true); return }
-            let failed = Flag()
-            store.live?.read("inbox.thread", .obj(["thread": .string(id)]), machine: mac) { _ in failed.value = true }
-            Task { @MainActor in
-                for _ in 0..<50 {
-                    if store.inbox.threads[ref] != nil { openThread(ref); return }
-                    if failed.value { break }
-                    try? await Task.sleep(for: .milliseconds(100))
-                }
-                store.flash("Not found on \(store.machineLabel(mac))", error: true)
-            }
         }
     }
 
@@ -230,9 +174,6 @@ final class Nav {
         paths[lane, default: []].append(route)
     }
 }
-
-/// A flag a read's failure handler can set from a closure.
-@MainActor private final class Flag { var value = false }
 
 struct RootView: View {
     @Environment(AppStore.self) private var store
@@ -286,7 +227,6 @@ struct Shell: View {
             }
             .onAppear { nav.resolvePending(store.navResolver) }
             .onChange(of: store.workspaces) { nav.resolvePending(store.navResolver) }
-            .onChange(of: store.inbox.threads.count) { nav.resolvePending(store.navResolver) }
     }
 }
 
@@ -313,9 +253,9 @@ struct ScreenStack: View {
     var body: some View {
         @Bindable var nav = nav
         let ws = nav.currentWorkspace.flatMap { store.workspace($0) } ?? store.activeWorkspaces.first
-        // The Workspace tab's Mac. Settings and the Inbox name their own Mac where they need one.
+        // The Workspace tab's Mac. Settings names its own Mac where it needs one.
         let machine = nav.lane == .workspace ? (ws?.machine ?? "your Mac") : "your Mac"
-        // Inbox, Workspace and Settings are a native tab bar. Each lane keeps its own navigation stack.
+        // Workspace and Settings are a native tab bar. Each lane keeps its own navigation stack.
         TabView(selection: $nav.lane) {
             ForEach(Lane.allCases, id: \.self) { lane in
                 Tab(lane.title, image: lane.icon, value: lane) {
@@ -332,17 +272,15 @@ struct ScreenStack: View {
                                 case .repoPRs(let ws, let repo): RepoPRsView(workspace: ws, repo: repo, initialState: nav.initialPRState)
                                 case .ghPR(let ws, let repo, let number): GhPRDetailView(workspace: ws, repo: repo, number: number)
                                 case .files(let ws, let path): FileBrowserView(workspace: ws, path: path)
-                                case .terminal(let ws): TerminalScreen(workspace: ws)
                                 case .file(let ws, let path): FilePreviewView(workspace: ws, path: path)
                                 case .commitGraph(let ws, let repo): CommitGraphView(workspace: ws, repo: repo)
                                 case .commit(let ws, let repo, let sha): CommitDetailView(workspace: ws, repo: repo, sha: sha)
                                 case .settings(let page): SettingsPageView(page: page)
-                                case .thread(let ref): InboxThreadView(id: ref)
                                 }
                             }
                     }
                 }
-                .badge(lane == .inbox ? store.inbox.totalUnread : lane == .settings ? store.macsNeedingAttention : 0)
+                .badge(lane == .settings ? store.macsNeedingAttention : 0)
             }
         }
         .tint(T.accent)

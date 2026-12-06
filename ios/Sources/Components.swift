@@ -3,7 +3,7 @@ import UIKit
 
 // MARK: - Glass
 
-/// The one glass surface: header circles, capsules, the composer and bottom bars.
+/// The one glass surface: header circles, capsules, and bottom bars.
 struct GlassPill: ViewModifier {
     var cornerRadius: CGFloat = 24
     func body(content: Content) -> some View {

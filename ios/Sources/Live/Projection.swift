@@ -4,7 +4,6 @@ extension Provider {
     init?(wire: String?) {
         switch wire {
         case "claude-code", "claude": self = .claude
-        case "codex": self = .codex
         case "antigravity": self = .antigravity
         default: return nil
         }
@@ -49,10 +48,7 @@ enum Mapper {
             repos: repos.isEmpty ? [primary] : repos,
             archived: j["archived"]?.bool ?? false,
             checks: checks,
-            repoPaths: repoPaths,
-            agentFlags: agentFlags(j["agents"]),
-            preapprovedChecks: j["preapproved"]?["checks"]?.bool ?? true,
-            preapprovedPushPR: j["preapproved"]?["push_pr"]?.bool ?? true
+            repoPaths: repoPaths
         )
     }
 
@@ -117,49 +113,6 @@ enum Mapper {
         return KeepAwakeState(held: held, reason: j["reason"]?.string ?? "", onBattery: j["on_battery"]?.bool ?? false, until: j["until"]?.string.flatMap(Wire.date))
     }
 
-    /// One Mac's plan limits fold per provider. A provider with several groups (Antigravity) keeps each window's group.
-    /// The account is the newest reading's `account` (the daemon labels Claude and Codex only when it knows it).
-    static func planLimits(_ all: [JSON], machine: String) -> [PlanLimits] {
-        var out: [PlanLimits] = []
-        for p in Provider.allCases {
-            let rows = all
-                .filter { Provider(wire: $0["provider"]?.string) == p }
-                .sorted { ($0["read_at"]?.string.flatMap(Wire.date) ?? .distantPast) > ($1["read_at"]?.string.flatMap(Wire.date) ?? .distantPast) }
-            guard !rows.isEmpty else { continue }
-            var windows: [LimitWindow] = []
-            var seen: Set<String> = []
-            var updated = Date.distantPast
-            let plan = rows.compactMap { $0["plan"]?.string }.first { !$0.isEmpty }
-            let account = rows.first?["account"]?.string.flatMap { $0.isEmpty ? nil : $0 }
-            for r in rows {
-                let group = r["group"]?.string
-                if let read = r["read_at"]?.string.flatMap(Wire.date), read > updated { updated = read }
-                for w in r["windows"]?.array ?? [] {
-                    let label = windowLabel(w["window"]?.string ?? "")
-                    let key = "\(group ?? "")|\(label)"
-                    guard seen.insert(key).inserted else { continue }
-                    windows.append(LimitWindow(
-                        label: label,
-                        group: group,
-                        used: min(1, max(0, w["used"]?.double ?? 0)),
-                        resets: w["resets_at"]?.string.flatMap(Wire.date) ?? .now
-                    ))
-                }
-            }
-            out.append(PlanLimits(provider: p, plan: plan, account: account, machines: [machine], windows: windows, updated: updated == .distantPast ? .now : updated))
-        }
-        return out
-    }
-
-    static func windowLabel(_ w: String) -> String {
-        switch w {
-        case "5h": "5-hour"
-        case "weekly": "Weekly"
-        case "30d": "30-day"
-        default: w
-        }
-    }
-
     static func githubRepo(_ j: JSON) -> GitHubRepoInfo? {
         guard let id = j["id"]?.string, !id.isEmpty else { return nil }
         return GitHubRepoInfo(
@@ -211,77 +164,5 @@ enum Mapper {
             unpushed: (j["unpushed"]?.array ?? []).compactMap(unpushedWork),
             readAt: j["read_at"]?.string.flatMap(Wire.date)
         )
-    }
-}
-
-// Inbox entities (docs/protocol.md "Inbox") to models.
-
-extension Mapper {
-    static func attachment(_ j: JSON) -> InboxAttachment? {
-        guard let id = j["id"]?.string, let sha = j["sha256"]?.string else { return nil }
-        return InboxAttachment(id: id, sha256: sha, name: j["name"]?.string ?? "file", mime: j["mime"]?.string ?? "application/octet-stream",
-                               bytes: j["bytes"]?.int ?? 0, width: j["width"]?.int, height: j["height"]?.int)
-    }
-
-    static func message(_ j: JSON) -> InboxMessage? {
-        guard let id = j["id"]?.string, let thread = j["thread"]?.string else { return nil }
-        return InboxMessage(
-            id: id, thread: thread, seq: j["seq"]?.int ?? 0,
-            sender: InboxMessage.Sender(rawValue: j["sender"]?.string ?? "") ?? .agent,
-            kind: InboxMessage.Kind(rawValue: j["kind"]?.string ?? "") ?? .reply,
-            body: j["body"]?.string ?? "", prURL: j["pr_url"]?.string, workedMs: j["worked_ms"]?.int,
-            synthesized: j["synthesized"]?.bool ?? ((j["synthesized"]?.int ?? 0) != 0),
-            attachments: (j["attachments"]?.array ?? []).compactMap(attachment),
-            createdAt: j["created_at"]?.string.flatMap(Wire.date) ?? .now,
-            readAt: j["read_at"]?.string.flatMap(Wire.date),
-            agent: Provider(wire: j["agent"]?.string))
-    }
-
-    static func thread(_ j: JSON, machine: String) -> InboxThread? {
-        guard let id = j["id"]?.string, let ws = j["workspace"]?.string, let agent = Provider(wire: j["agent"]?.string) else { return nil }
-        let last = j["last"]
-        return InboxThread(
-            id: id, machine: machine, workspace: ws, agent: agent, title: j["title"]?.string ?? "",
-            status: ThreadStatus(rawValue: j["status"]?.string ?? "") ?? .replied,
-            done: j["done"]?.bool ?? false, unread: j["unread"]?.bool ?? false,
-            lastSender: InboxMessage.Sender(rawValue: last?["sender"]?.string ?? "") ?? .agent,
-            lastKind: InboxMessage.Kind(rawValue: last?["kind"]?.string ?? "") ?? .reply,
-            preview: last?["preview"]?.string ?? "",
-            lastAt: last?["at"]?.string.flatMap(Wire.date) ?? j["updated_at"]?.string.flatMap(Wire.date) ?? .now,
-            workedMs: j["worked_ms"]?.int, prURL: j["pr_url"]?.string, forwardedFrom: j["forwarded_from"]?.string,
-            createdAt: j["created_at"]?.string.flatMap(Wire.date) ?? .now,
-            updatedAt: j["updated_at"]?.string.flatMap(Wire.date) ?? .now,
-            handoffFrom: handoffLink(j["handoff_from"]), handoffTo: handoffLink(j["handoff_to"]),
-            activity: j["activity"]?["text"]?.string.flatMap { $0.isEmpty ? nil : $0 })
-    }
-
-    static func inboxSearch(_ j: JSON, machine: String) -> InboxSearchResult? {
-        guard let query = j["query"]?.string else { return nil }
-        let hits = (j["hits"]?.array ?? []).compactMap { h -> InboxSearchHit? in
-            guard let thread = h["thread"]?.string, let message = h["message"]?.string else { return nil }
-            return InboxSearchHit(machine: machine, thread: thread, workspace: h["workspace"]?.string ?? "", title: h["title"]?.string ?? "", message: message,
-                                  sender: InboxMessage.Sender(rawValue: h["sender"]?.string ?? "") ?? .agent,
-                                  snippet: h["snippet"]?.string ?? "", at: h["at"]?.string.flatMap(Wire.date) ?? .now)
-        }
-        return InboxSearchResult(query: query, hits: hits)
-    }
-
-    static func session(_ j: JSON, machine: String) -> InboxSession? {
-        guard let t = j["thread"], let tid = t["id"]?.string ?? t.string else { return nil }
-        let runs = (j["runs"]?.array ?? []).compactMap { r -> InboxSession.Run? in
-            guard let id = r["id"]?.string else { return nil }
-            return InboxSession.Run(id: id, state: r["state"]?.string ?? "", outcome: r["outcome"]?.string, exitCode: r["exit_code"]?.int,
-                                    denials: (r["denials"]?.array ?? []).compactMap(\.string),
-                                    startedAt: r["started_at"]?.string.flatMap(Wire.date), endedAt: r["ended_at"]?.string.flatMap(Wire.date))
-        }
-        return InboxSession(thread: tid, machine: machine, agent: Provider(wire: j["agent"]?.string) ?? .claude, vendorSession: j["vendor_session"]?.string,
-                            folder: j["folder"]?.string ?? "", resumeCommand: j["resume_command"]?.string, runs: runs)
-    }
-
-    /// Wire shape of `agents` on a workspace: `{ "claude-code": { "enabled": true }, ... }`.
-    static func agentFlags(_ j: JSON?) -> [String: Bool] {
-        (j?.object ?? [:]).reduce(into: [:]) { out, pair in
-            if let e = pair.value["enabled"]?.bool { out[pair.key] = e }
-        }
     }
 }

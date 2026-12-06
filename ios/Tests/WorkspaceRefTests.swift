@@ -12,8 +12,6 @@ final class WorkspaceRefTests: XCTestCase {
         let r = WorkspaceRef(machine: "mac-mini-dev", id: "demo")
         XCTAssertEqual(r.key, "mac-mini-dev/demo")
         XCTAssertEqual(WorkspaceRef(key: r.key), r)
-        let t = ThreadRef(machine: "m", id: "3f2a-uuid")
-        XCTAssertEqual(ThreadRef(key: t.key), t)
         let data = try JSONEncoder().encode(r)
         XCTAssertEqual(try JSONDecoder().decode(WorkspaceRef.self, from: data), r)
     }
@@ -38,16 +36,6 @@ final class WorkspaceRefTests: XCTestCase {
         XCTAssertEqual(store.workspace(WorkspaceRef(machine: "mini", id: "demo"))?.folder, "/x/mini")
         XCTAssertEqual(store.workspace(WorkspaceRef(machine: "book", id: "demo"))?.folder, "/x/book")
         XCTAssertNil(store.workspace(WorkspaceRef(machine: "gone", id: "demo")))
-    }
-
-    func testUnreadCountsKeepTwoMacsApart() {
-        func t(_ m: String, _ id: String, unread: Bool) -> InboxThread {
-            Mapper.thread(JSON.parse(#"{"id":"\#(id)","workspace":"demo","agent":"claude-code","status":"replied","unread":\#(unread)}"#)!, machine: m)!
-        }
-        let counts = InboxMath.unreadCounts([t("mini", "a", unread: true), t("mini", "b", unread: true), t("book", "c", unread: true), t("book", "d", unread: false)])
-        XCTAssertEqual(counts[WorkspaceRef(machine: "mini", id: "demo")], 2)
-        XCTAssertEqual(counts[WorkspaceRef(machine: "book", id: "demo")], 1)
-        XCTAssertEqual(counts.count, 2)
     }
 
     func testSplitList() {

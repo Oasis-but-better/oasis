@@ -1,12 +1,11 @@
 import SwiftUI
 
-/// The Settings tab, in order of use: who you are, your Macs, agent quotas, GitHub,
+/// The Settings tab, in order of use: who you are, your Macs, GitHub,
 /// signed-in devices, the app, then About and sign-out.
 struct SettingsTab: View {
     @Environment(AppStore.self) private var store
     @Environment(Nav.self) private var nav
     @Environment(\.push) private var push
-    @State private var openQuotas = false
     @State private var pairing = false
     @State private var confirmSignOut = false
 
@@ -42,10 +41,6 @@ struct SettingsTab: View {
                 .buttonStyle(.plain)
             }
 
-            SectionLabel(text: "Agent quotas")
-            LimitNotice()
-            PlanLimitsSummary(externalOpen: $openQuotas)
-
             SectionLabel(text: "GitHub")
             GitHubSection()
 
@@ -62,10 +57,6 @@ struct SettingsTab: View {
                     Toggle("", isOn: $store.haptics).labelsHidden().tint(T.toggle)
                 }
                 Hairline()
-                Row(icon: "bell", title: "Push notifications", detail: "Coming with the Inbox") {
-                    Toggle("", isOn: .constant(false)).labelsHidden().disabled(true).tint(T.toggle)
-                }
-                Hairline()
                 Button { push(.settings(.about)) } label: {
                     Row(icon: "help-circle", title: "About") { ValueChevron(value: store.appVersion) }
                 }
@@ -80,7 +71,6 @@ struct SettingsTab: View {
                       message: "This iPhone forgets every Mac and its cached workspaces. Nothing changes on the Macs.",
                       confirm: "Sign out") { store.signOut() }
         .onAppear {
-            if nav.consumeQuotasLaunch() { openQuotas = true }
         }
     }
 }
@@ -228,7 +218,7 @@ struct MacSettings: View {
                 agentRow(p, on: mid)
             }
         }
-        Text("Oasis finds the agent apps on this Mac, then verifies their CLIs and reads their plan limits.")
+        Text("Oasis finds the agent apps on this Mac, then verifies their CLIs.")
             .font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4).padding(.top, -14)
 
         let accounts = store.githubAccounts(for: mid)

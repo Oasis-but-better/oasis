@@ -58,7 +58,6 @@ final class LiveSync {
     func start() {
         guard !started else { return }
         started = true
-        store.terminalHub.send = { [weak self] frame, machine in self?.conns[machine]?.sendNow(frame) ?? false }
         for m in machines { loadCache(m.id) }
         publish()
         cache.enforceCap()
@@ -72,11 +71,9 @@ final class LiveSync {
         c.networkChanged(up: networkUp)
         c.onLink = { [weak self] l in Task { @MainActor in self?.linkChanged(l, m.id) } }
         c.onFrame = { [weak self] f in Task { @MainActor in self?.receive(f, machine: m.id) } }
-        c.onTerminal = { [weak self] f in self?.store.terminalHub.receive(f, machine: m.id) }
         c.onUnpaired = { [weak self] in Task { @MainActor in self?.unpair(m.id) } }
         conns[m.id] = c
         links[m.id] = .reconnecting
-        store.terminalHub.linkDown(m.id)
         c.start()
     }
 
@@ -88,8 +85,6 @@ final class LiveSync {
     private func linkChanged(_ l: LinkState, _ id: String) {
         links[id] = l
         if l != .live {
-            store.terminalHub.linkDown(id)
-            store.blobs.linkDown(id)
             let label = machines.first(where: { $0.id == id })?.name ?? id
             let dropped = readHandlers.filter { $0.value.machine == id }
             for (cmdId, entry) in dropped {
@@ -199,7 +194,6 @@ final class LiveSync {
         cacheLoaded.remove(id)
         states[id] = nil
         links[id] = nil
-        store.terminalHub.linkDown(id)
         outbox.removeAll { $0.machine == id }
         cache.saveOutbox(outbox)
         pendingSends = pendingSends.filter { $0.value != id }
@@ -232,8 +226,6 @@ final class LiveSync {
     private func applyOpened(_ key: String, _ value: JSON, machine: String) {
         if key.hasPrefix("repoov-") { store.repoHub.apply(overview: value, machine: machine) }
         if key.hasPrefix("repogh-") { applyGithubRepos(value, machine: machine) }
-        if key.hasPrefix("inbox_thread-") { store.inbox.apply(detail: value, machine: machine) }
-        if key.hasPrefix("workspace_status-") { store.apply(workspaceStatus: value, machine: machine) }
     }
 
     // MARK: Incoming frames
@@ -242,14 +234,9 @@ final class LiveSync {
         switch frame {
         case .snapshot(let snap):
             receiveSnapshot(snap, machine: m)
-            if links[m] == .live { store.terminalHub.apply(snap["terminal"], machine: m) }
             publish()
             flushOutbox(m)
             joinPeers(snap["peers"], from: m)
-
-        case .state("terminal", _, let value):
-            // In memory only: `states` goes to disk.
-            if links[m] == .live { store.terminalHub.apply(value, machine: m) }
 
         case .state(let entity, let id, let value):
             receiveState(entity: entity, id: id, value: value, machine: m)
@@ -287,12 +274,6 @@ final class LiveSync {
         if let login = snap["github_login"]?.string { s.githubLogin = login }
         else if snap["github_login"] == .null { s.githubLogin = nil }
 
-        s.planLimits = [:]
-        for l in snap["plan_limits"]?.array ?? [] {
-            guard let p = l["provider"]?.string else { continue }
-            let g = l["group"]?.string.map { ":\($0)" } ?? ""
-            s.planLimits[p + g] = l
-        }
         if let clis = snap["worker_clis"]?.array {
             s.workerClis = [:]
             for c in clis { if let p = c["provider"]?.string { s.workerClis[p] = c } }
@@ -305,9 +286,6 @@ final class LiveSync {
         s.owner = snap["owner"] ?? s.owner
         s.githubAccounts = snap["github_accounts"] ?? s.githubAccounts
         s.devices = snap["devices"] ?? s.devices
-        if let list = snap["threads"]?.array {
-            s.threads = list.reduce(into: [:]) { out, t in if let id = t["id"]?.string { out[id] = t } }
-        }
         states[m] = s
         cache.saveState(s, machine: m)
     }
@@ -323,8 +301,6 @@ final class LiveSync {
         case "workspace":
             s.workspaces.removeAll { $0["id"]?.string == id }
             if let value, value != .null { s.workspaces.append(value) }
-        case "plan_limit":
-            if let value, value != .null { s.planLimits[id] = value } else { s.planLimits.removeValue(forKey: id) }
         case "worker_cli":
             if let value, value != .null { s.workerClis[id] = value } else { s.workerClis.removeValue(forKey: id) }
         case "tool":
@@ -345,21 +321,6 @@ final class LiveSync {
             s.githubAccounts = value
         case "devices":
             s.devices = value
-        case "thread":
-            if let value, value != .null { s.threads = (s.threads ?? [:]).merging([id: value]) { _, new in new } }
-            else { s.threads?.removeValue(forKey: id) }
-        case "inbox_threads":
-            for t in value?["threads"]?.array ?? [] {
-                if let tid = t["id"]?.string { s.threads = (s.threads ?? [:]).merging([tid: t]) { _, new in new } }
-            }
-            // The Done filter follows the cursor across every workspace, up to 20 pages (1,000 threads) per Mac.
-            if value?["filter"]?.string == "done", value?["workspace"]?.string == nil {
-                if id.hasSuffix("|0") { donePages[m] = 0 }
-                if let next = value?["next_cursor"]?.string, (donePages[m] ?? 0) < 19 {
-                    donePages[m, default: 0] += 1
-                    read("inbox.threads", .obj(["filter": .string("done"), "cursor": .string(next)]), machine: m)
-                }
-            }
         default:
             return
         }
@@ -404,24 +365,6 @@ final class LiveSync {
                 store.hostDirs["\(m)|\(id)"] = dir
                 store.hostDirErrors["\(m)|\(id)"] = nil
             }
-            return false
-        case "inbox_thread":
-            store.inbox.apply(detail: value, machine: m)
-            return true
-        case "workspace_status":
-            store.apply(workspaceStatus: value, machine: m)
-            return true
-        case "message":
-            store.inbox.apply(message: value, machine: m)
-            return false
-        case "inbox_session":
-            store.inbox.apply(session: value, machine: m)
-            return false
-        case "inbox_search":
-            if let r = Mapper.inboxSearch(value, machine: m) { store.inboxSearch[m] = r }
-            return false
-        case "blob":
-            store.blobs.apply(chunk: value, id: id)
             return false
         case "workspace_inspect":
             if let insp = Mapper.workspaceInspect(value) {
@@ -600,7 +543,6 @@ final class LiveSync {
 
     private func publish() {
         var workspaces: [Workspace] = []
-        var limits: [String: [PlanLimits]] = [:]
         var logins: [String: String] = [:]
         var roots: [String: String] = [:]
         var clis: [String: [Provider: WorkerCli]] = [:]
@@ -612,7 +554,6 @@ final class LiveSync {
         var startedAt: [String: Date] = [:]
         var tailnets: [String: String] = [:]
         var versions: [String: String] = [:]
-        var threads: [InboxThread] = []
         var owner: TailnetOwner?
         var ghAccounts: [String: [GithubAccount]] = [:]
         var devices: [String: TailnetDevice] = [:]
@@ -622,7 +563,6 @@ final class LiveSync {
             for j in s.workspaces {
                 if let ws = Mapper.workspace(j, machine: pm.id) { workspaces.append(ws) }
             }
-            limits[pm.id] = Mapper.planLimits(Array(s.planLimits.values), machine: pm.id)
             if let login = s.githubLogin, !login.isEmpty { logins[pm.id] = login }
             if let root = s.workspaceRoot, !root.isEmpty { roots[pm.id] = root }
             var map: [Provider: WorkerCli] = [:]
@@ -638,7 +578,6 @@ final class LiveSync {
             if let d = s.machineStartedAt { startedAt[pm.id] = d }
             if let t = s.machineTailnet { tailnets[pm.id] = t }
             versions[pm.id] = s.machineVersion ?? pm.version
-            threads += (s.threads ?? [:]).values.compactMap { Mapper.thread($0, machine: pm.id) }
             if owner == nil, let o = s.owner.flatMap(Mapper.owner) { owner = o }
             if let a = s.githubAccounts?.array { ghAccounts[pm.id] = a.compactMap(Mapper.githubAccount) }
             for d in (s.devices?.array ?? []).compactMap(Mapper.device) {
@@ -667,10 +606,8 @@ final class LiveSync {
             )
         }
         store.workspaces = workspaces
-        store.inbox.setThreads(threads)
         store.liveLinks = links
         store.liveSynced = states.compactMapValues(\.syncedAt)
-        store.livePlanLimits = limits
         store.machineGithubLogins = logins
         store.machineWorkspaceRoots = roots
         store.machineWorkerClis = clis
