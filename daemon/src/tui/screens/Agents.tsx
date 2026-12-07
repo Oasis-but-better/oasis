@@ -4,20 +4,27 @@
 import { Box, Text } from "ink";
 import { agentInfo, useLoad } from "../data.ts";
 import { runCommand, useServices } from "../services.ts";
-import { Dim, Legend, Mark, Switch, Title, useKeys } from "../ui.tsx";
+import { ActionList, Dim, Legend, Mark, Switch, Title, useKeys, type Action } from "../ui.tsx";
 import { hostWord } from "./Workspaces.tsx";
 
 export function Agents() {
   const svc = useServices();
   const load = useLoad(() => agentInfo(svc.ctx));
   const a = load.data;
+  const toggle = (which: "claude" | "agy") => {
+    if (!a) return;
+    const on = !a.config.hosts[which];
+    void runCommand(svc, `Default ${which === "claude" ? "Claude" : "Antigravity"} host ${on ? "on" : "off"}`, ["hosts", on ? "enable" : "disable", which]);
+  };
+  const actions: Action[] = [
+    { label: `Claude default host ${a?.config.hosts.claude ? "off" : "on"}`, run: () => toggle("claude") },
+    { label: `Antigravity default host ${a?.config.hosts.agy ? "off" : "on"}`, run: () => toggle("agy") },
+    { label: "Refresh", run: load.reload },
+  ];
   useKeys((input) => {
     if (input === "u") load.reload();
-    if (a && (input === "c" || input === "g")) {
-      const which = input === "c" ? "claude" : "agy";
-      const on = !a.config.hosts[which];
-      void runCommand(svc, `Default ${which === "claude" ? "Claude" : "Antigravity"} host ${on ? "on" : "off"}`, ["hosts", on ? "enable" : "disable", which]);
-    }
+    if (input === "c") toggle("claude");
+    if (input === "g") toggle("agy");
   });
   if (!a) return (
     <Box flexDirection="column">
@@ -38,6 +45,9 @@ export function Agents() {
           {c.hint ? <Dim>{`     ${c.hint}`}</Dim> : null}
         </Box>
       ))}
+      <Box marginTop={1} flexDirection="column">
+        <ActionList actions={actions} />
+      </Box>
       <Box marginTop={1} flexDirection="column">
         <Text bold>Antigravity host (one per Mac)</Text>
         <Text>{a.agyHost}</Text>

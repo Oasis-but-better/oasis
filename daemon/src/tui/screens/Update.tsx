@@ -5,7 +5,7 @@ import { parseArgs } from "../../cli/args.ts";
 import { updateSteps } from "../../cli/updateCmd.ts";
 import { updateInfo, useLoad } from "../data.ts";
 import { runCommand, runJob, useServices, useSticky } from "../services.ts";
-import { Dim, Legend, Mark, Title, useKeys, type Status } from "../ui.tsx";
+import { ActionList, Dim, Legend, Mark, Title, useKeys, type Action, type Status } from "../ui.tsx";
 
 const STEP_NAMES = ["brew", "claude", "agy", "skills", "oasis"] as const;
 
@@ -15,24 +15,29 @@ export function Update() {
   const [steps, setSteps] = useSticky<Record<string, { s: Status; message?: string }>>("update.steps", () => ({}));
   const info = load.data;
 
+  const runUpdate = () =>
+    void runJob(svc, "Update", async (ctx) => {
+      // Reset only once this job runs: a refused second `u` keeps the marks of the first.
+      setSteps({});
+      let ok = true;
+      for (const [name, run] of updateSteps(ctx, parseArgs(["update"]))) {
+        setSteps((x) => ({ ...x, [name]: { s: "run" } }));
+        ctx.io.say(`${name}: running`);
+        const r = await run().catch((e: unknown) => ({ ok: false, message: `${name}: ${(e as Error).message}` }));
+        ctx.io.say(r.message);
+        setSteps((x) => ({ ...x, [name]: { s: r.ok ? "ok" : "fail", message: r.message } }));
+        ok &&= r.ok;
+      }
+      return ok;
+    });
+  const schedule = () => info && void runCommand(svc, info.scheduled ? "Daily update off" : "Daily update on", ["update", "--schedule", info.scheduled ? "off" : "on"]);
+  const actions: Action[] = [
+    { label: "Run update", run: runUpdate },
+    { label: info?.scheduled ? "Daily update off" : "Daily update on", run: schedule },
+  ];
   useKeys((input) => {
-    if (input === "u") {
-      void runJob(svc, "Update", async (ctx) => {
-        // Reset only once this job runs: a refused second `u` keeps the marks of the first.
-        setSteps({});
-        let ok = true;
-        for (const [name, run] of updateSteps(ctx, parseArgs(["update"]))) {
-          setSteps((x) => ({ ...x, [name]: { s: "run" } }));
-          ctx.io.say(`${name}: running`);
-          const r = await run().catch((e: unknown) => ({ ok: false, message: `${name}: ${(e as Error).message}` }));
-          ctx.io.say(r.message);
-          setSteps((x) => ({ ...x, [name]: { s: r.ok ? "ok" : "fail", message: r.message } }));
-          ok &&= r.ok;
-        }
-        return ok;
-      });
-    }
-    if (input === "s" && info) void runCommand(svc, info.scheduled ? "Daily update off" : "Daily update on", ["update", "--schedule", info.scheduled ? "off" : "on"]);
+    if (input === "u") runUpdate();
+    if (input === "s") schedule();
   });
 
   return (
@@ -57,6 +62,9 @@ export function Update() {
       ) : (
         <Dim>Reading</Dim>
       )}
+      <Box marginTop={1} flexDirection="column">
+        <ActionList actions={actions} />
+      </Box>
       <Box marginTop={1} flexDirection="column">
         <Text bold>Steps</Text>
         {STEP_NAMES.map((n) => (

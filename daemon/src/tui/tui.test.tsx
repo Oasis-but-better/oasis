@@ -5,12 +5,12 @@ import { join } from "node:path";
 import { render } from "ink-testing-library";
 import { describe, expect, it } from "vitest";
 import type { CliContext } from "../cli/context.ts";
-import { wantsTui } from "../cli/main.ts";
+import { runCli, wantsTui } from "../cli/main.ts";
 import { fakeRunner, healthyMac, makeCtx, tmpRoot, type FakeRunner } from "../cli/testkit.ts";
 import { listWorkspaces } from "../cli/wsStore.ts";
 import { issueToken, listDevices } from "../server/pairing.ts";
 import { Store } from "../store/index.ts";
-import { App, type ScreenId, type Size } from "./App.tsx";
+import { App, type Focus, type ScreenId, type Size } from "./App.tsx";
 import { createJobs } from "./jobs.ts";
 import { jobContext, makeServices, runJob, type Services } from "./services.ts";
 import { realRunner, stopChildren } from "../cli/runner.ts";
@@ -19,6 +19,10 @@ const root = tmpRoot();
 const ENTER = "\r";
 const DOWN = "\x1B[B";
 const TAB = "\t";
+const UP = "\x1B[A";
+const RIGHT = "\x1B[C";
+const LEFT = "\x1B[D";
+const ESC = "\x1B";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(check: () => boolean, ms = 5000): Promise<void> {
@@ -50,7 +54,7 @@ interface Harness {
   press: (keys: string) => Promise<void>;
 }
 
-function start(screen: ScreenId = "overview", prepare: (ctx: CliContext) => void = () => undefined, size?: Size): Harness {
+function start(screen: ScreenId = "overview", prepare: (ctx: CliContext) => void = () => undefined, size?: Size, focus: Focus = "screen"): Harness {
   const runner = fakeRunner(healthyMac);
   const ctx = makeCtx(root.dir(), runner);
   prepare(ctx);
@@ -61,7 +65,7 @@ function start(screen: ScreenId = "overview", prepare: (ctx: CliContext) => void
     suspend: async (cmd, args) => (suspended.push([cmd, ...args]), { ok: true, message: `${cmd} finished` }),
     exit: () => void (exited = true),
   });
-  const ui = render(<App services={svc} initial={screen} {...(size ? { size } : {})} />);
+  const ui = render(<App services={svc} initial={screen} {...(size ? { size } : {})} focus={focus} />);
   const frame = () => ui.lastFrame() ?? "";
   // Each key on its own, as a person types.
   const press = async (keys: string) => {
@@ -104,6 +108,143 @@ describe("navigation", () => {
     expect(h.frame()).toMatch(/warn\s+Daemon\s+not running/);
     expect(h.frame()).toContain("Run: oasis start");
     h.ui.unmount();
+  });
+});
+
+describe("arrows and Enter", () => {
+  const menuLine = (frame: string, name: string) => frame.split("\n").find((l) => l.includes(name)) ?? "";
+
+  it("the menu has focus at launch: Up/Down show a screen, Enter goes in, Esc comes back", async () => {
+    const h = start("overview", () => undefined, undefined, "menu");
+    await until(() => h.frame().includes("Doctor"));
+    expect(h.frame()).toContain("Enter open");
+    expect(menuLine(h.frame(), "1 Overview")).toContain("> ");
+    await h.press(DOWN);
+    await until(() => h.frame().includes("steps done in this session"));
+    expect(menuLine(h.frame(), "2 Setup")).toContain("> ");
+    await h.press(UP);
+    await until(() => h.frame().includes("Doctor"));
+    await h.press(RIGHT);
+    await until(() => h.frame().includes("Esc back"));
+    expect(h.frame()).toContain("s start");
+    await h.press(ESC);
+    await until(() => h.frame().includes("Enter open"));
+    await h.press(DOWN);
+    await h.press(ENTER);
+    await until(() => h.frame().includes("Esc back"));
+    await h.press(LEFT);
+    await until(() => h.frame().includes("Enter open"));
+    h.ui.unmount();
+  });
+
+  it("screen keys are inactive while the menu has focus; numbers still switch", async () => {
+    const h = start("skills", () => undefined, undefined, "menu");
+    await h.press("c");
+    await sleep(100);
+    expect(h.svc.jobs.get().status).toBe("idle");
+    expect(h.runner.calls.some((c) => c.cmd === "bash")).toBe(false);
+    await h.press("2");
+    await until(() => h.frame().includes("steps done in this session"));
+    h.ui.unmount();
+  });
+
+  it("an action list runs with Enter: the same command as the letter key", async () => {
+    const h = start("overview");
+    await until(() => h.frame().includes("Start daemon"));
+    await h.press(DOWN);
+    await h.press(DOWN);
+    await h.press(ENTER);
+    await until(() => h.svc.jobs.get().title === "Restart the daemon");
+    expect(h.runner.calls.length).toBeGreaterThan(0);
+    h.ui.unmount();
+  });
+
+  it("Workspaces: Enter on a row opens its actions, Enter on one runs it", async () => {
+    const h = start("workspaces", (ctx) => seed(ctx, "pebble", join(root.dir(), "user", "Workspaces", "pebble")));
+    await until(() => h.frame().includes("pebble"));
+    await h.press(ENTER);
+    await until(() => h.frame().includes("Claude host on"));
+    expect(h.frame()).toContain("Esc cancel");
+    await h.press(ENTER);
+    await until(() => h.svc.jobs.get().status === "ok");
+    expect(listWorkspaces(h.ctx).find((w) => w.id === "pebble")?.hosts?.claude).toBe(true);
+    h.ui.unmount();
+  });
+
+  it("Workspaces: the rows after the list are New workspace and Refresh", async () => {
+    const h = start("workspaces", (ctx) => seed(ctx, "pebble", join(root.dir(), "user", "Workspaces", "pebble")));
+    await until(() => h.frame().includes("pebble"));
+    await h.press(DOWN);
+    await h.press(ENTER);
+    await until(() => h.frame().includes("Clone GitHub repos into a new folder"));
+    h.ui.unmount();
+  });
+});
+
+describe("focus, scrolling and remounts", () => {
+  const SMALL = { rows: 24, cols: 80 };
+
+  it("Down alone reaches content below the fold at 80x24, and Up scrolls back", async () => {
+    const h = start("overview", () => undefined, SMALL, "menu");
+    await until(() => h.frame().includes("PgUp/PgDn"));
+    await h.press(ENTER);
+    expect(h.frame()).not.toContain("Disk");
+    for (let i = 0; i < 40 && !h.frame().includes("Disk"); i++) await h.press(DOWN);
+    expect(h.frame()).toContain("Disk");
+    expect(h.frame().split("\n").length).toBeLessThanOrEqual(24);
+    for (let i = 0; i < 40 && !h.frame().includes("> Start daemon"); i++) await h.press(UP);
+    expect(h.frame()).toContain("> Start daemon");
+    expect(h.frame()).not.toContain("Disk");
+    h.ui.unmount();
+  });
+
+  it("a number key or Tab puts focus on the screen", async () => {
+    const h = start("overview", () => undefined, undefined, "menu");
+    await h.press("3");
+    await until(() => h.frame().includes("Esc back"));
+    await h.press("n");
+    await until(() => h.frame().includes("Clone GitHub repos into a new folder"));
+    await h.press(ESC);
+    await h.press(ESC);
+    await until(() => h.frame().includes("Enter open"));
+    await h.press(TAB);
+    await until(() => h.frame().includes("Esc back"));
+    h.ui.unmount();
+  });
+
+  it("pairing says so when no device is paired", async () => {
+    const h = start("pairing");
+    await until(() => h.frame().includes("No paired devices."));
+    h.ui.unmount();
+  });
+
+  it("a workspace Choose closes when its workspace goes away", async () => {
+    const h = start("workspaces", (ctx) => {
+      seed(ctx, "a", join(root.dir(), "user", "Workspaces", "a"));
+      seed(ctx, "b", join(root.dir(), "user", "Workspaces", "b"));
+    });
+    await until(() => h.frame().includes("> a"));
+    await h.press(ENTER);
+    await until(() => h.frame().includes("Up/Down choose"));
+    await runJob(h.svc, "remove a", (ctx) => runCli(["workspace", "remove", "a"], ctx));
+    await until(() => !h.frame().includes("Up/Down choose"));
+    expect(h.frame()).not.toMatch(/\ba\s+off/);
+    expect(h.frame()).toContain("Esc back");
+    h.ui.unmount();
+  });
+
+  it("the focus zone and the selected row survive a remount", async () => {
+    const h = start("overview", () => undefined, undefined, "menu");
+    await h.press(ENTER);
+    await h.press(DOWN);
+    await until(() => h.frame().includes("> Stop daemon"));
+    h.ui.unmount();
+    const ui = render(<App services={h.svc} initial="overview" />);
+    await sleep(300);
+    const f = ui.lastFrame() ?? "";
+    expect(f).toContain("Esc back");
+    expect(f).toContain("> Stop daemon");
+    ui.unmount();
   });
 });
 
@@ -272,7 +413,7 @@ describe("80x24", () => {
     );
     await until(() => h.frame().includes("ws-00"));
     fits(h.frame());
-    expect(h.frame()).toMatch(/1-\d+ of 30/);
+    expect(h.frame()).toMatch(/1-\d+ of 32/);
     for (let i = 0; i < 29; i++) await h.press(DOWN);
     await until(() => h.frame().includes("ws-29"));
     expect(h.frame()).not.toContain("ws-00");

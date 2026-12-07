@@ -1,9 +1,9 @@
 // Shared widgets: status marks, the key legend, a text field, a pick list, and the output pane with its prompts.
 // One accent (cyan) marks the selection and active state. Red is for failures and destructive questions only.
 
-import { Box, Text, useInput, type Key } from "ink";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { useJob } from "./services.ts";
+import { Box, Text, useInput, type DOMElement, type Key } from "ink";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useJob, useSticky } from "./services.ts";
 
 export const ACCENT = "cyan";
 
@@ -13,11 +13,15 @@ export const ModalContext = createContext<{ depth: number; open: () => () => voi
 /** Keys for a screen are live only when no field or prompt has the keyboard. */
 export const useFree = (): boolean => useContext(ModalContext).depth === 0;
 
-/** Screen keys: live only when no field or question has the keyboard. */
+/** True while the screen (not the left menu) has the keyboard. */
+export const FocusContext = createContext(true);
+
+/** Screen keys: live only when the screen has focus and no field or question has the keyboard. */
 export function useKeys(handler: (input: string, key: Key) => void): void {
   const free = useFree();
+  const focus = useContext(FocusContext);
   const job = useJob();
-  useInput(handler, { isActive: free && job.prompt === undefined });
+  useInput(handler, { isActive: free && focus && job.prompt === undefined });
 }
 
 function useModal(): void {
@@ -59,7 +63,20 @@ export const Switch = ({ on }: { on: boolean | undefined }) => (on ? <Text color
 export type Keys = readonly (readonly [string, string])[];
 
 /** The shell's legend line and the rows a screen may use; screens publish their keys into it. */
-export const ShellContext = createContext<{ setKeys: (keys: Keys) => void; rows: number; cols: number }>({ setKeys: () => undefined, rows: 40, cols: 100 });
+export interface Shell {
+  setKeys: (keys: Keys) => void;
+  rows: number;
+  cols: number;
+  /** The current screen's id, to key state that survives a remount. */
+  screen: string;
+  /** The scrolled content box, to find a row's place in it. */
+  content: RefObject<DOMElement | null>;
+  /** Scroll so that content row `y` shows. */
+  reveal: (y: number) => void;
+  /** Scroll the screen by rows (a selection at its first or last row hands its arrow keys to this). */
+  scroll: (by: number) => void;
+}
+export const ShellContext = createContext<Shell>({ setKeys: () => undefined, rows: 40, cols: 100, screen: "", content: { current: null }, reveal: () => undefined, scroll: () => undefined });
 
 /** The rows and columns the current screen has (the shell keeps its header, nav and legend outside them). */
 export const useScreenSize = (): { rows: number; cols: number } => {
@@ -125,17 +142,30 @@ export function TextField({ label, initial = "", placeholder, onSubmit, onCancel
 
 /** Up and down move the selection; the caller owns the index and acts on its own keys. */
 export function useSelection(count: number): [number, (i: number) => void] {
-  const [index, setIndex] = useState(0);
+  const { screen, scroll } = useContext(ShellContext);
+  // Kept per screen, so it survives the remount after a suspended program.
+  const [index, setIndex] = useSticky(`selection.${screen}`, () => 0);
   const at = Math.min(index, Math.max(0, count - 1));
   useKeys((_input, key) => {
-    if (key.upArrow) setIndex(Math.max(0, at - 1));
-    if (key.downArrow) setIndex(Math.min(count - 1, at + 1));
+    if (key.upArrow) at <= 0 ? scroll(-1) : setIndex(at - 1);
+    if (key.downArrow) at >= count - 1 ? scroll(1) : setIndex(at + 1);
   });
   return [at, setIndex];
 }
 
 /** Rows with a selection marker. With `height`, only a window around the selection shows. */
 export function Rows<T>({ items, at, render, empty, height }: { items: readonly T[]; at: number; render: (item: T, selected: boolean) => ReactNode; empty: string; height?: number }) {
+  const focus = useContext(FocusContext);
+  const { content, reveal } = useContext(ShellContext);
+  const selected = useRef<DOMElement>(null);
+  // Keep the selected row in view as it moves.
+  useLayoutEffect(() => {
+    let n: DOMElement | undefined = selected.current ?? undefined;
+    if (!focus || !n || !content.current) return;
+    let y = 0;
+    while (n && n !== content.current) (y += n.yogaNode?.getComputedTop() ?? 0), (n = n.parentNode);
+    if (n) reveal(y);
+  }, [at, focus, items.length]); // eslint-disable-line react-hooks/exhaustive-deps
   if (items.length === 0) return <Dim>{empty}</Dim>;
   const h = Math.max(1, height ?? items.length);
   const fits = items.length <= h;
@@ -145,14 +175,28 @@ export function Rows<T>({ items, at, render, empty, height }: { items: readonly 
   return (
     <Box flexDirection="column">
       {shown.map((item, i) => (
-        <Box key={top + i}>
-          <Text color={ACCENT}>{top + i === at ? "> " : "  "}</Text>
+        <Box key={top + i} {...(top + i === at ? { ref: selected } : {})}>
+          <Text color={ACCENT} dimColor={!focus}>{top + i === at ? "> " : "  "}</Text>
           {render(item, top + i === at)}
         </Box>
       ))}
       {fits ? null : <Dim>{`  ${top + 1}-${top + shown.length} of ${items.length}`}</Dim>}
     </Box>
   );
+}
+
+export interface Action {
+  label: string;
+  run: () => void;
+}
+
+/** A screen's actions as a list: Up/Down select, Enter runs (the same code as the action's letter key). */
+export function ActionList({ actions }: { actions: readonly Action[] }) {
+  const [at] = useSelection(actions.length);
+  useKeys((_input, key) => {
+    if (key.return) actions[at]?.run();
+  });
+  return <Rows items={actions} at={at} render={(a, sel) => <Text bold={sel}>{a.label}</Text>} empty="" />;
 }
 
 /** A pick list that owns the keyboard until Enter or Esc. */

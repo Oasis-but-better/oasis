@@ -17,7 +17,8 @@ export function Setup() {
   const svc = useServices();
   const [run] = useSticky<{ current: SetupRun }>("setup.run", () => ({ current: {} }));
   const [state, setState] = useSticky<StepState>("setup.state", () => ({}));
-  const [at] = useSelection(SETUP_STEPS.length);
+  // One row per step, then "Run all steps".
+  const [at] = useSelection(SETUP_STEPS.length + 1);
   const mark = (id: string, s: Status) => setState((x) => ({ ...x, [id]: s }));
 
   const runSteps = (from: number, only: boolean) =>
@@ -35,7 +36,7 @@ export function Setup() {
     });
 
   useKeys((input, key) => {
-    if (key.return) runSteps(at, true);
+    if (key.return) at < SETUP_STEPS.length ? runSteps(at, true) : runSteps(0, false);
     if (input === "a") runSteps(0, false);
   });
 
@@ -47,14 +48,18 @@ export function Setup() {
       <Dim>{`${done} of ${SETUP_STEPS.length} steps done in this session. Every step checks first; safe to rerun.`}</Dim>
       <Box marginTop={1}>
         <Rows
-          items={SETUP_STEPS}
+          items={[...SETUP_STEPS, undefined]}
           at={at}
           empty=""
-          render={(s, sel) => (
-            <Text bold={sel}>
-              <Mark s={state[s.id] ?? "off"} /> {SETUP_STEPS.indexOf(s) + 1}. {s.title}
-            </Text>
-          )}
+          render={(s, sel) =>
+            s ? (
+              <Text bold={sel}>
+                <Mark s={state[s.id] ?? "off"} /> {SETUP_STEPS.indexOf(s) + 1}. {s.title}
+              </Text>
+            ) : (
+              <Text bold={sel}>Run all steps</Text>
+            )
+          }
         />
       </Box>
       {pending.length > 0 ? (
