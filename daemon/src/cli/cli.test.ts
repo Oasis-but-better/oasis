@@ -1,7 +1,7 @@
 // CLI tests. Every program runs through a fake Runner and every path sits under a temp dir:
 // no real launchctl, pmset, brew, gh or git clone, and nothing touches the real home.
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseArgs } from "./args.ts";
@@ -403,6 +403,73 @@ describe("oasis skills", () => {
     expect(await run("--check")).toBe(0);
     expect(await run("--uninstall")).toBe(0);
     expect(existsSync(join(home, ".claude", "skills", "delivery"))).toBe(false);
+  });
+});
+
+describe("oasis skills: old real folders and old markers", () => {
+  const setupRepo = () => {
+    const home = join(root.dir(), "home");
+    const repo = join(root.dir(), "skills-repo");
+    for (const [d, files] of [["brain", ["SKILL.md", "AGENTS.md", "claude.md", "gemini.md", "codex.md"]], ["delivery", ["SKILL.md"]]] as const) {
+      mkdirSync(join(repo, d), { recursive: true });
+      for (const f of files) writeFileSync(join(repo, d, f), `${d} ${f}\n`);
+    }
+    mkdirSync(home);
+    const ctx = makeCtx(root.dir(), realRunner, scriptedIo(), { paths: { ...makeCtx(root.dir(), realRunner).paths, userHome: home } });
+    return { home, ctx, run: (mode: string) => runCli(["skills", mode, "--repo", repo], ctx) };
+  };
+
+  it("backs up a real folder that shadows a repo skill, outside the skills folders; uninstall restores it", async () => {
+    const { home, ctx, run } = setupRepo();
+    const oldHome = join(home, ".agents", "skills", "delivery");
+    const oldClaude = join(home, ".claude", "skills", "delivery");
+    const mine = join(home, ".agents", "skills", "mine");
+    for (const [d, t] of [[oldHome, "old home"], [oldClaude, "old claude"], [mine, "mine"]] as const) {
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, "SKILL.md"), t);
+    }
+    const io = scriptedIo();
+    expect(await runCli(["skills", "--check", "--repo", join(root.dir(), "skills-repo")], { ...ctx, io })).toBe(1);
+    expect(io.out.join("\n")).toContain(`${oldHome}: old real folder shadows the repo skill. Fix: oasis skills`);
+    expect(await run("install")).toBe(0);
+    expect(lstatSync(oldHome).isSymbolicLink()).toBe(true);
+    expect(lstatSync(oldClaude).isSymbolicLink()).toBe(true);
+    expect(lstatSync(mine).isSymbolicLink()).toBe(false);
+    const backups = join(home, ".agents", "skills-backup");
+    const stamp = readdirSync(backups)[0]!;
+    expect(readFileSync(join(backups, stamp, ".agents_skills", "delivery", "SKILL.md"), "utf8")).toBe("old home");
+    expect(readFileSync(join(backups, stamp, ".claude_skills", "delivery", "SKILL.md"), "utf8")).toBe("old claude");
+    expect(await run("--check")).toBe(0);
+    expect(await run("install")).toBe(0);
+    expect(readdirSync(backups)).toHaveLength(1);
+    expect(await run("--uninstall")).toBe(0);
+    expect(readFileSync(join(oldHome, "SKILL.md"), "utf8")).toBe("old home");
+    expect(readFileSync(join(oldClaude, "SKILL.md"), "utf8")).toBe("old claude");
+    expect(readFileSync(join(mine, "SKILL.md"), "utf8")).toBe("mine");
+  });
+
+  it("recognises the old generated marker and restores old .pre-agent-kit backups on uninstall", async () => {
+    const { home, run } = setupRepo();
+    const claudeMd = join(home, ".claude", "CLAUDE.md");
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    writeFileSync(claudeMd, "<!-- agent-kit: generated, edit ~/x -->\n");
+    writeFileSync(`${claudeMd}.pre-agent-kit`, "mine\n");
+    expect(await run("install")).toBe(0);
+    expect(readFileSync(claudeMd, "utf8")).toContain("oasis skills: generated");
+    expect(readFileSync(`${claudeMd}.pre-agent-kit`, "utf8")).toBe("mine\n");
+    expect(await run("--uninstall")).toBe(0);
+    expect(readFileSync(claudeMd, "utf8")).toBe("mine\n");
+  });
+
+  it("a real CLAUDE.md is backed up as .pre-oasis and restored", async () => {
+    const { home, run } = setupRepo();
+    const claudeMd = join(home, ".claude", "CLAUDE.md");
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    writeFileSync(claudeMd, "mine\n");
+    await run("install");
+    expect(readFileSync(`${claudeMd}.pre-oasis`, "utf8")).toBe("mine\n");
+    await run("--uninstall");
+    expect(readFileSync(claudeMd, "utf8")).toBe("mine\n");
   });
 });
 

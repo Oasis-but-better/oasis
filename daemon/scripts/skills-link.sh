@@ -18,9 +18,11 @@
 # Hook scripts (skill `hooks`): hooks/*.py linked into ~/.claude/hooks, hooks/loop_summary.py into
 #   ~/.gemini/config/hooks. Settings point at those links, so the scripts must never move in the repo:
 #   a pull without a rerun must not break a hook.
-# Only links and the generated files are created or removed. A real file or folder that is in the way is
-# left alone (skills) or moved to <name>.pre-agent-kit (rules, agents, workflows, hooks) and restored by
-# --uninstall. Nothing is deleted.
+# Only links and the generated files are created or removed. A real folder that is in the way of a repo skill
+# (an old copy) is moved to ~/.agents/skills-backup/<timestamp>/<dir>/<name>, outside every skills folder (a
+# harness would load it as a skill), and linked over. Another real skill folder is left alone. A real file in the
+# way of rules, agents, workflows or hooks is moved to <name>.pre-oasis. --uninstall restores both (and the old
+# <name>.pre-agent-kit backups). Nothing is deleted.
 # Safe to run again after a pull, or after adding or removing a skill.
 #
 # Usage: oasis skills [install]    install or refresh
@@ -36,8 +38,12 @@ KIT="$(cd "${OASIS_SKILLS_REPO:-$HOME/skills}" 2>/dev/null && pwd -P)" || { echo
 HOME_SKILLS="$HOME/.agents/skills"
 AGENT_DIRS=("$HOME/.claude/skills" "$HOME/.gemini/config/skills" "$HOME/.codex/skills")
 CLAUDE_DIR="$HOME/.claude"
-MARK="agent-kit: generated"
-BAK=".pre-agent-kit"
+MARK="oasis skills: generated"
+OLD_MARK="agent-kit: generated"
+BAK=".pre-oasis"
+OLD_BAK=".pre-agent-kit"
+SKILL_BAK="$HOME/.agents/skills-backup"
+STAMP="$(date +%Y%m%d-%H%M%S)"
 # The repo path as it is written into generated files: ~/... when the clone is under $HOME.
 if [[ "$KIT" == "$HOME"/* ]]; then KIT_T="~${KIT#"$HOME"}"; else KIT_T="$KIT"; fi
 # (dir|pattern) pairs for file links: each file matching "$KIT"/<pattern> is linked into <dir>.
@@ -48,7 +54,20 @@ AG_HOOKS="$HOME/.gemini/config/hooks.json"
 CLAUDE_PARTS=("$KIT"/*/claude/settings.json)
 AG_PARTS=("$KIT"/*/antigravity/hooks.json)
 
-link() { # link <source> <target>: skills, a real folder is left alone
+is_repo_skill() { [[ -f "$KIT/$(basename "$1")/SKILL.md" ]]; }
+
+stash_skill() { # stash_skill <real folder>: move it out of the skills folders, record where it came from
+  local dir; dir="$(dirname "$1")"
+  local tag="${dir#"$HOME"/}"; tag="${tag//\//_}"
+  local b="$SKILL_BAK/$STAMP/$tag/$(basename "$1")" n=1
+  while [[ -e "$b" ]]; do b="$SKILL_BAK/$STAMP/$tag/$(basename "$1").$n"; n=$((n + 1)); done
+  mkdir -p "$(dirname "$b")"
+  mv "$1" "$b"; echo "$1|$b" >> "$SKILL_BAK/$STAMP/MANIFEST"
+  echo "backed up $1 -> $b"
+}
+
+link() { # link <source> <target>: skills; a real folder that shadows a repo skill is backed up, any other is left alone
+  if [[ -d "$2" && ! -L "$2" ]] && is_repo_skill "$2"; then stash_skill "$2"; fi
   if [[ -L "$2" || ! -e "$2" ]]; then ln -sfn "$1" "$2"; else echo "skip $2: a real folder is there"; fi
 }
 
@@ -86,7 +105,7 @@ claude_body() { # Claude imports by path, so a pull is live without a rerun
   echo "@$KIT_T/brain/claude.md"
 }
 
-is_ours() { [[ -f "$1" && ! -L "$1" ]] && grep -q "$MARK" "$1"; }
+is_ours() { [[ -f "$1" && ! -L "$1" ]] && grep -q -e "$MARK" -e "$OLD_MARK" "$1"; }
 
 write_generated() { # write_generated <dest> <body-function> [arg]
   local dest="$1"; shift
@@ -101,7 +120,24 @@ generated_targets() { # prints "dest|function|arg" lines
   echo "$HOME/.codex/AGENTS.md|gen_body|codex.md"
 }
 
-restore_backup() { [[ -e "$1$BAK" && ! -e "$1" ]] && mv "$1$BAK" "$1" && echo "restored $1"; return 0; }
+restore_backup() { # a .pre-oasis backup, else an old .pre-agent-kit one
+  [[ -e "$1" ]] && return 0
+  local b
+  for b in "$1$BAK" "$1$OLD_BAK"; do
+    if [[ -e "$b" ]]; then mv "$b" "$1" && echo "restored $1"; return 0; fi
+  done
+  return 0
+}
+
+restore_skill_folders() { # put back every folder stash_skill moved, unless something is there now
+  local m orig bak
+  for m in "$SKILL_BAK"/*/MANIFEST; do
+    while IFS='|' read -r orig bak; do
+      [[ -n "$orig" && -e "$bak" && ! -e "$orig" && ! -L "$orig" ]] && mv "$bak" "$orig" && echo "restored $orig"
+    done < "$m"
+  done
+  return 0
+}
 
 partial() { # partial: every <skill>/claude/settings.json as one object; hook lists are concatenated per event
   jq -s 'reduce .[] as $f ({}; (. * ($f | del(.hooks)))
@@ -154,6 +190,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     done
   done
   for dir in "${AGENT_DIRS[@]}"; do drop_dangling "$dir" "$HOME_SKILLS"; done
+  restore_skill_folders
   while IFS='|' read -r dest _ _; do
     if is_ours "$dest"; then rm "$dest"; restore_backup "$dest"; fi
   done < <(generated_targets)
@@ -176,7 +213,8 @@ if [[ "${1:-}" == "--check" ]]; then
   bad() { echo "DRIFT $*"; drift=$((drift + 1)); }
   chk_link() { # chk_link <expected-target> <link>
     if [[ ! -L "$2" ]]; then
-      if [[ -e "$2" ]]; then bad "$2: real file, not a link"; else bad "$2: missing"; fi
+      if [[ -d "$2" ]] && is_repo_skill "$2"; then bad "$2: old real folder shadows the repo skill. Fix: oasis skills (backs it up, then links)"
+      elif [[ -e "$2" ]]; then bad "$2: real file, not a link"; else bad "$2: missing"; fi
     elif [[ "$(readlink "$2")" != "$1" ]]; then bad "$2: points to $(readlink "$2")"
     fi
   }
