@@ -166,11 +166,11 @@ struct NewWorkspaceSheet: View {
 
             SectionLabel(text: "Agents")
             Card {
-                Row(icon: Agent.claude.icon, title: Agent.claude.title, detail: "Start sessions from the Claude app") {
+                Row(icon: Agent.claude.icon, title: Agent.claude.title, detail: "Start sessions from the Claude app", iconColor: Agent.claude.tint) {
                     Toggle("", isOn: $claudeHost).labelsHidden().tint(T.toggle)
                 }
                 Hairline()
-                Row(icon: Agent.agy.icon, title: Agent.agy.title, detail: "Offer this workspace to Antigravity") {
+                Row(icon: Agent.agy.icon, title: Agent.agy.title, detail: "Offer this workspace to Antigravity", iconColor: Agent.agy.tint) {
                     Toggle("", isOn: $agyHost).labelsHidden().tint(T.toggle)
                 }
             }

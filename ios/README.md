@@ -1,6 +1,6 @@
 # Oasis iOS app
 
-The Oasis iPhone app: Workspace and Settings. It connects to the daemon on a Mac (`oasis start`) to browse workspaces, repositories, pull requests and files, and to see the Mac's readiness and power state. A later pass reshapes it. Bundle `dev.oasis.app`, display name "Oasis", URL scheme `oasis`. It replaced the earlier `ios/` app and the side-by-side "Oasis Next" build (`dev.oasis.next`).
+The Oasis iPhone app: Workspace, Agents and Settings. It connects to the daemon on a Mac (`oasis start`) to browse workspaces, repositories, pull requests and files, and to see the Mac's readiness and power state. A later pass reshapes it. Bundle `dev.oasis.app`, display name "Oasis", URL scheme `oasis`. It replaced the earlier `ios/` app and the side-by-side "Oasis Next" build (`dev.oasis.next`).
 
 ## Run
 
@@ -29,7 +29,7 @@ OASIS_DEV_HOME=~/.oasis-dev2 OASIS_DEV_PORT=7880 OASIS_DEV_WORKSPACES=~/Scratch/
 xcrun simctl launch <sim> dev.oasis.app -connectHost "127.0.0.1:7879,127.0.0.1:7880" -connectToken "$(cat ~/.oasis-dev/dev-token),$(cat ~/.oasis-dev2/dev-token)"
 ```
 
-Live dev daemons: `-connectHost "127.0.0.1:7879,127.0.0.1:7880" -connectToken "<token1>,<token2>"` pairs with one or more Macs at launch. Start screens: `-start lane:workspace|settings` (Workspace is the default), `tab:<anything>` (opens the Workspace tab), `workspace:<mac>/<id>`, `repo:<mac>/<id>|<owner/repo>`, `workspaceSettings:<mac>/<id>`, `files:<mac>/<id>`, `commitGraph:<mac>/<id>|<repo>`, `repoPRs:<mac>/<id>|<repo>|<state>`. A bare `<id>` resolves to the first active workspace with that id, in paired-Mac order. Link: `oasis://workspace?mac=<machine id>&id=<id>[&repo=]`.
+Live dev daemons: `-connectHost "127.0.0.1:7879,127.0.0.1:7880" -connectToken "<token1>,<token2>"` pairs with one or more Macs at launch. Start screens: `-start lane:workspace|agents|settings` (Workspace is the default), `tab:<anything>` (opens the Workspace tab), `workspace:<mac>/<id>`, `repo:<mac>/<id>|<owner/repo>` (in a multi-repo workspace, pushes that repo's page), `workspaceSettings:<mac>/<id>`, `files:<mac>/<id>`, `commitGraph:<mac>/<id>|<repo>`, `repoPRs:<mac>/<id>|<repo>|<state>`. A bare `<id>` resolves to the first active workspace with that id, in paired-Mac order. Link: `oasis://workspace?mac=<machine id>&id=<id>[&repo=]`.
 
 Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 
@@ -37,7 +37,8 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 
 - **Fonts:** Plus Jakarta Sans, DM Mono, and Bitter (display serif for greetings and empty states).
 - **Palette:** Warm paper light mode (`#F9F5E8` canvas, `#1565C0` marine accent) and neutral-cool charcoal dark mode (`#161614` canvas, `#FFF09E` butter accent). Pastel red destructive actions (`#BC5246` / `#E89A8F`).
-- **Navigation:** Floating Liquid Glass header circles and a native bottom tab bar for Workspace and Settings, one navigation stack per tab; the selected tab fades in (no sidebar). Supports Dynamic Type `.xSmall ... .accessibility2`.
+- **Brand glyphs:** Claude Code (`claudecode`, `T.claude` orange `#D97757`) and Antigravity (`antigravity`, `T.antigravity` ink) wherever the app names them; a declared deviation from the grey icon rule.
+- **Navigation:** Floating Liquid Glass header circles and a native bottom tab bar for Workspace, Agents and Settings, one navigation stack per tab; the selected tab fades in (no sidebar). Supports Dynamic Type `.xSmall ... .accessibility2`.
 - **Deep Link:** Registers the `oasis://` URL scheme (`oasis://connect?host=<MagicDNS>`) so scanning (in the app's Connect screen, or with the Camera) the QR code printed by `oasis pair` launches Oasis and pairs directly over Tailscale.
 
 ## Files
@@ -49,21 +50,22 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 | `Sources/Components.swift` | Floating glass header, cards, rows, buttons, sheets, segmented controls |
 | `Sources/Model.swift` | Observable `AppStore`, per-machine state maps, workspace/repo models, deep link handler |
 | `Sources/App.swift` | App entry, `Nav` (lane, workspace, pushed routes), navigation stack, toast banner |
-| `Sources/Lanes.swift` | Workspace and Settings tabs; header with workspace pill (offline dot); switcher sheet grouped by Mac with New workspace and Archived |
-| `Sources/WorkspaceLane.swift` | Workspace lane: repo chips (All, then each repo); All adds Browse files |
+| `Sources/Lanes.swift` | Workspace, Agents and Settings tabs; header with workspace pill (offline dot); switcher sheet grouped by Mac with New workspace and Archived |
+| `Sources/WorkspaceLane.swift` | Workspace lane: one repo inline; several repos as rows that push each repo page (`Route.repo`), plus Browse files |
+| `Sources/AgentsTab.swift` | Agents tab: per Mac (header only with several), agent apps and CLIs (version, account, plan), then each active workspace with compact Claude and Antigravity switches; a tap opens it in the Workspace tab |
 | `Sources/MarkdownView.swift` | Markdown blocks as views, image resolver, PR link chip |
 | `Tests/` | `OasisTests`: Markdown parser, tab navigation, workspace refs |
 | `Sources/Onboarding.swift` | Multi-step Mac setup & Tailscale connect flow |
 | `Sources/Home.swift` | `MacSetupCard`: one card per Mac with open setup checks, at the top of Settings |
 | `Sources/Greeting.swift` | Dynamic time/weekday greeting copy |
 | `Sources/Haptics.swift` | Haptic taps and alerts, off when Settings turns Haptics off |
-| `Sources/ProfileSettings.swift` | Settings tab (Tailscale profile, Machines, inline GitHub, signed-in devices, appearance, haptics, About, sign-out) and the per-Mac page |
+| `Sources/ProfileSettings.swift` | Settings tab (Tailscale profile, Machines, inline GitHub, signed-in devices, appearance, haptics, About, sign-out) and the per-Mac page (agent sign-ins moved to the Agents tab) |
 | `Sources/MacReadiness.swift` | Power panel (battery, keep awake, display off), Mac status, Mac Setup readiness checks, Daemon address row |
 | `Sources/Link.swift` | Link state banner, `needsMac` modifier |
 | `Sources/Machines.swift` | Link state, Mac detail line, `macsNeedingAttention` (Settings badge), revoke/forget |
 | `Sources/NewWorkspace.swift` | Multi-select GitHub repo picker (`github.repos`), New Repo builder, live Mac `HostFolderPicker` (`fs.browse`), and live creation progress |
 | `Sources/Workspace.swift` | Workspace root view (`RepoView` + `AttachGitHubSheet` for linking local folders to GitHub) |
-| `Sources/Agents.swift` | The workspace page's Agents section: Claude Code and Antigravity switches (`workspace.update` `hosts`), status from `host_status`, Open in Claude / Antigravity |
+| `Sources/Agents.swift` | Agent hosts: shared switch state (`HostSwitches`), `HostToggle`, Open in Claude / Antigravity (only while that host runs), and the workspace page's Agents section (switch only; a detail line for an error or "Starting…") over `workspace.update` `hosts` and `host_status` |
 | `Sources/WorkspaceManagement.swift` | Workspace settings (rename, folder path, check commands, `AddRepoSheet`, archive, safe `DeleteWorkspaceSheet` with `workspace.inspect`) |
 | `Sources/Repos.swift` | `RepoHub`, live repo overview, `repo.fetch`/`pull`/`checkout`, local Mac test runner (`repo.run_check`), PR list, & PR merge/close |
 | `Sources/Files.swift` | `FileHub`, live workspace file browser (`fs.list`) and chunked file download (`fs.read`), `FilePreviewView` (text panes, else Quick Look), quiet file icons |

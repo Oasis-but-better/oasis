@@ -23,6 +23,8 @@ struct WorkspaceRef: Hashable, Codable {
 
 enum Route: Hashable {
     case workspaceSettings(WorkspaceRef)
+    /// One repo's page in a multi-repo workspace.
+    case repo(workspace: WorkspaceRef, repo: String)
     case repoPRs(workspace: WorkspaceRef, repo: String)
     case ghPR(workspace: WorkspaceRef, repo: String, number: Int)
     case files(workspace: WorkspaceRef, path: String)
@@ -81,8 +83,14 @@ enum Provider: String, CaseIterable, Identifiable {
     }
     var icon: String {
         switch self {
-        case .claude: "claude"
+        case .claude: "claudecode"
         case .antigravity: "antigravity"
+        }
+    }
+    var tint: Color {
+        switch self {
+        case .claude: T.claude
+        case .antigravity: T.antigravity
         }
     }
     var vendor: String {
@@ -332,6 +340,7 @@ final class AppStore {
 
     var live: LiveSync?
     let repoHub = RepoHub()
+    let hostSwitches = HostSwitches()
     let fileHub = FileHub()
     let graphHub = GraphHub()
 

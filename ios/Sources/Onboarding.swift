@@ -184,7 +184,7 @@ struct OnboardingView: View {
                 }
                 ForEach(store.listedProviders(for: mid)) { p in
                     Hairline()
-                    Row(icon: p.icon, title: p.title, detail: cliDetail(p)) {
+                    Row(icon: p.icon, title: p.title, detail: cliDetail(p), iconColor: p.tint) {
                         mark(synced ? cliReady(p) : nil, optional: true)
                     }
                 }

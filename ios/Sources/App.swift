@@ -255,7 +255,7 @@ struct ScreenStack: View {
         let ws = nav.currentWorkspace.flatMap { store.workspace($0) } ?? store.activeWorkspaces.first
         // The Workspace tab's Mac. Settings names its own Mac where it needs one.
         let machine = nav.lane == .workspace ? (ws?.machine ?? "your Mac") : "your Mac"
-        // Workspace and Settings are a native tab bar. Each lane keeps its own navigation stack.
+        // Workspace, Agents and Settings are a native tab bar. Each lane keeps its own navigation stack.
         TabView(selection: $nav.lane) {
             ForEach(Lane.allCases, id: \.self) { lane in
                 Tab(lane.title, image: lane.icon, value: lane) {
@@ -269,7 +269,8 @@ struct ScreenStack: View {
                         .navigationDestination(for: Route.self) { route in
                                 switch route {
                                 case .workspaceSettings(let ref): WorkspaceSettingsView(ref: ref)
-                                case .repoPRs(let ws, let repo): RepoPRsView(workspace: ws, repo: repo, initialState: nav.initialPRState)
+                                case .repo(let ws, let repo): RepoPageView(workspace: ws, repo: repo)
+                                case .repoPRs(let ws, let repo):RepoPRsView(workspace: ws, repo: repo, initialState: nav.initialPRState)
                                 case .ghPR(let ws, let repo, let number): GhPRDetailView(workspace: ws, repo: repo, number: number)
                                 case .files(let ws, let path): FileBrowserView(workspace: ws, path: path)
                                 case .file(let ws, let path): FilePreviewView(workspace: ws, path: path)

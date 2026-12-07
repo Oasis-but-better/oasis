@@ -20,21 +20,15 @@ struct AgentHost: Equatable, Hashable {
         return .starting
     }
 
-    var statusText: String {
+    /// The line under an agent's switch: an error, or "Starting…" while it comes up. Nothing otherwise.
+    /// `pending` is the value a switch is being set to; `failure` is the error that change returned.
+    func detail(pending: Bool?, failure: String?) -> String? {
+        if let failure { return failure }
+        if let pending { return pending ? "Starting…" : nil }
         switch phase {
-        case .off: "Off"
-        case .starting: "Starting"
-        case .running: "Running"
-        case .failed(let e): "Error: \(e)"
-        }
-    }
-
-    var statusColor: Color {
-        switch phase {
-        case .off: T.ink3
-        case .starting: T.warning
-        case .running: T.success
-        case .failed: T.danger
+        case .failed(let e): return e
+        case .starting: return "Starting…"
+        case .off, .running: return nil
         }
     }
 }
@@ -44,7 +38,9 @@ enum Agent: String {
 
     var title: String { self == .claude ? "Claude Code" : "Antigravity" }
     var openTitle: String { self == .claude ? "Open in Claude" : "Open in Antigravity" }
-    var icon: String { self == .claude ? "sf.terminal" : "sf.sparkles" }
+    /// Brand glyph and tint.
+    var icon: String { self == .claude ? "claudecode" : "antigravity" }
+    var tint: Color { self == .claude ? T.claude : T.antigravity }
     static let claudeFallback = URL(string: "https://claude.ai/code")!
     static let antigravity = URL(string: "https://antigravity.google.com")!
 }
@@ -70,62 +66,104 @@ extension AppStore {
     }
 }
 
-/// The "Agents" section of the workspace page: a switch and a status per agent, and a button to open the session.
-struct AgentsSection: View {
+/// Switches in flight and the errors they returned, by workspace and agent. One copy, so the Workspace page and the
+/// Agents tab show the same state.
+@MainActor
+@Observable
+final class HostSwitches {
+    struct Key: Hashable { let ref: WorkspaceRef; let agent: Agent }
+    var pending: [Key: Bool] = [:]
+    var errors: [Key: String] = [:]
+}
+
+extension AppStore {
+    /// The switch value to show: the one being set, else what the Mac reports.
+    func hostIsOn(_ a: Agent, _ ws: Workspace) -> Bool { hostSwitches.pending[.init(ref: ws.ref, agent: a)] ?? ws.host(a).on }
+
+    func hostDetail(_ a: Agent, _ ws: Workspace) -> String? {
+        let k = HostSwitches.Key(ref: ws.ref, agent: a)
+        return ws.host(a).detail(pending: hostSwitches.pending[k], failure: hostSwitches.errors[k])
+    }
+
+    func hostBusy(_ a: Agent, _ ws: Workspace) -> Bool { hostSwitches.pending[.init(ref: ws.ref, agent: a)] != nil }
+
+    /// Flips one host from a switch: the Mac must be reachable; the error stays until the next try.
+    func switchHost(_ a: Agent, on: Bool, ws: Workspace) {
+        guard reachable("Switching an agent", on: ws.machine) else { return }
+        let k = HostSwitches.Key(ref: ws.ref, agent: a)
+        hostSwitches.errors[k] = nil
+        hostSwitches.pending[k] = on
+        Task { @MainActor in
+            do { try await setHost(a, on: on, for: ws.ref) } catch { hostSwitches.errors[k] = error.localizedDescription }
+            hostSwitches.pending[k] = nil
+        }
+    }
+}
+
+/// One agent's switch for a workspace, bound to the shared state.
+struct HostToggle: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.openURL) private var openURL
+    let agent: Agent
     let ws: Workspace
-    @State private var pending: [Agent: Bool] = [:]
-    @State private var errors: [Agent: String] = [:]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        Toggle(agent.title, isOn: Binding(get: { store.hostIsOn(agent, ws) }, set: { store.switchHost(agent, on: $0, ws: ws) }))
+            .labelsHidden().tint(T.toggle).disabled(store.hostBusy(agent, ws))
+            .needsMac("Switching an agent")
+            .environment(\.machine, ws.machine)
+    }
+}
+
+/// "Open in Claude" / "Open in Antigravity", shown only while that host runs.
+struct OpenHostButtons: View {
+    @Environment(\.openURL) private var openURL
+    let ws: Workspace
+
+    var body: some View {
+        if Self.shown(ws) {
+            HStack(spacing: 10) {
+                if ws.claude.running, ws.claude.url != nil { button(.claude) }
+                if ws.agy.running { button(.agy) }
+            }
+        }
+    }
+
+    static func shown(_ ws: Workspace) -> Bool { (ws.claude.running && ws.claude.url != nil) || ws.agy.running }
+
+    private func button(_ a: Agent) -> some View {
+        Button { openURL(ws.openURL(a)) } label: {
+            HStack(spacing: 7) {
+                Icon(a.icon, size: 16, color: a.tint)
+                Text(a.openTitle).font(.sans(14, .semibold)).foregroundStyle(T.ink)
+            }
+            .frame(maxWidth: .infinity).frame(minHeight: 44)
+            .background(T.card, in: Capsule())
+            .overlay(Capsule().strokeBorder(T.hairline, lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// The "Agents" section of the workspace page: a switch per agent, and a button to open the session while it runs.
+struct AgentsSection: View {
+    let ws: Workspace
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 26) {
             SectionLabel(text: "Agents")
             Card {
                 agentRow(.claude)
                 Hairline()
                 agentRow(.agy)
             }
-            HStack(spacing: 10) {
-                if ws.claude.running, ws.claude.url != nil { openButton(.claude) }
-                if ws.agy.running { openButton(.agy) }
-            }
+            OpenHostButtons(ws: ws)
         }
-        .environment(\.machine, ws.machine)
     }
-
-    private func isOn(_ a: Agent) -> Bool { pending[a] ?? ws.host(a).on }
 
     private func agentRow(_ a: Agent) -> some View {
-        let h = ws.host(a)
-        let busy = pending[a] != nil
-        let status = busy ? (isOn(a) ? "Starting" : "Stopping") : h.statusText
-        let color = busy ? T.warning : h.statusColor
-        return Row(icon: a.icon, title: a.title, detail: errors[a] ?? (h.phase == .running && a == .agy ? h.instance : nil), detailLines: 2) {
-            if busy { ProgressView().controlSize(.small) }
-            Tag(text: errors[a] != nil ? "Error" : status, color: errors[a] != nil ? T.danger : color)
-            Toggle("", isOn: Binding(get: { isOn(a) }, set: { set(a, $0) }))
-                .labelsHidden().tint(T.toggle).disabled(busy)
-        }
-        .needsMac("Switching an agent")
-    }
-
-    private func openButton(_ a: Agent) -> some View {
-        Button { openURL(ws.openURL(a)) } label: {
-            Text(a.openTitle).font(.sans(14, .semibold)).foregroundStyle(T.accent)
-                .frame(maxWidth: .infinity).frame(height: 42)
-                .background(T.well, in: Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func set(_ a: Agent, _ on: Bool) {
-        guard store.reachable("Switching an agent", on: ws.machine) else { return }
-        errors[a] = nil
-        pending[a] = on
-        Task { @MainActor in
-            do { try await store.setHost(a, on: on, for: ws.ref) } catch { errors[a] = error.localizedDescription }
-            pending[a] = nil
+        Row(icon: a.icon, title: a.title, detail: store.hostDetail(a, ws), detailLines: 2, iconColor: a.tint) {
+            HostToggle(agent: a, ws: ws)
         }
     }
 }
