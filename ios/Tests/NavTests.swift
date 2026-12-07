@@ -39,6 +39,24 @@ final class NavTests: XCTestCase {
         nav.show(.home)
         XCTAssertEqual(nav.lane, .workspace)
         XCTAssertNil(nav.currentWorkspace)
+        XCTAssertEqual(nav.path(.workspace).wrappedValue, [])
+    }
+
+    func testShowWorkspacePushesItsPageOnTheList() {
+        let nav = Nav(defaults: defaults())
+        nav.lane = .agents
+        nav.push(.settings(.about))
+        nav.show(.workspace(book))
+        XCTAssertEqual(nav.lane, .workspace)
+        XCTAssertEqual(nav.path(.workspace).wrappedValue, [.workspace(book)])
+        XCTAssertEqual(nav.currentWorkspace, book)
+    }
+
+    func testWorkspaceGroupsSkipMacsWithoutWorkspaces() {
+        func w(_ m: String, _ id: String) -> Workspace { Workspace(id: id, name: id, repo: "o/\(id)", folder: "/w/\(id)", machine: m, repos: []) }
+        let groups = workspaceGroups([w("book", "a"), w("gone", "b"), w("book", "c")], macs: ["mini", "book"])
+        XCTAssertEqual(groups.map(\.mac), ["book", "gone"])
+        XCTAssertEqual(groups[0].workspaces.map(\.id), ["a", "c"])
     }
 
     // MARK: Launch args
@@ -47,6 +65,7 @@ final class NavTests: XCTestCase {
         let nav = Nav(defaults: defaults(), start: "workspace:book/demo")
         XCTAssertEqual(nav.lane, .workspace)
         XCTAssertEqual(nav.currentWorkspace, book)
+        XCTAssertEqual(nav.path(.workspace).wrappedValue, [.workspace(book)])
     }
 
     func testBareWorkspaceArgWaitsThenResolvesToTheFirstMac() {
@@ -67,14 +86,15 @@ final class NavTests: XCTestCase {
             let want = token == "demo" ? mini : book
             XCTAssertEqual(nav("repo:\(token)|o/r").initialRepos[want], "o/r")
             XCTAssertEqual(nav("repo:\(token)|o/r").currentWorkspace, want)
+            XCTAssertEqual(nav("repo:\(token)|o/r").path(.workspace).wrappedValue, [.workspace(want)])
             var n = nav("workspaceSettings:\(token)")
-            XCTAssertEqual(n.path(.workspace).wrappedValue, [.workspaceSettings(want)])
+            XCTAssertEqual(n.path(.workspace).wrappedValue, [.workspace(want), .workspaceSettings(want)])
             n = nav("files:\(token)")
-            XCTAssertEqual(n.path(.workspace).wrappedValue, [.files(workspace: want, path: "")])
+            XCTAssertEqual(n.path(.workspace).wrappedValue, [.workspace(want), .files(workspace: want, path: "")])
             n = nav("commitGraph:\(token)|o/r")
-            XCTAssertEqual(n.path(.workspace).wrappedValue, [.commitGraph(workspace: want, repo: "o/r")])
+            XCTAssertEqual(n.path(.workspace).wrappedValue, [.workspace(want), .commitGraph(workspace: want, repo: "o/r")])
             n = nav("repoPRs:\(token)|o/r|merged")
-            XCTAssertEqual(n.path(.workspace).wrappedValue, [.repoPRs(workspace: want, repo: "o/r")])
+            XCTAssertEqual(n.path(.workspace).wrappedValue, [.workspace(want), .repoPRs(workspace: want, repo: "o/r")])
             XCTAssertEqual(n.initialPRState.title, "Merged")
         }
         XCTAssertEqual(nav("lane:settings").lane, .settings)
