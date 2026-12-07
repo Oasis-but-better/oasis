@@ -69,7 +69,7 @@ export function Pairing() {
           items={[...rows, undefined]}
           at={at}
           height={Math.max(3, size.rows - 4)}
-          empty="No paired devices."
+          empty=""
           render={(d, sel) =>
             d ? (
               <Text bold={sel}>
@@ -81,6 +81,7 @@ export function Pairing() {
             )
           }
         />
+        {devices.data && rows.length === 0 ? <Dim>No paired devices.</Dim> : null}
       </Box>
       {choosing ? (
         <Box marginTop={1}>

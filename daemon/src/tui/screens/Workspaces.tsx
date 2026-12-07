@@ -2,7 +2,7 @@
 // Every write is the CLI's own: `oasis workspace|hosts`, or `workspace.update|archive|restore` through the daemon when it runs.
 
 import { Box, Text } from "ink";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { runCli } from "../../cli/main.ts";
 import { workspaceCommand } from "../../cli/wsStore.ts";
 import type { WorkspaceHostStatus } from "../../contract/index.ts";
@@ -55,6 +55,8 @@ export function Workspaces() {
   const [at] = useSelection(rows.length + 2);
   const [mode, setMode] = useState<Mode>({ k: "list" });
   const ws = rows[at];
+  // The workspace a Choose is about, looked up live: a reload can rename or remove it while the Choose is open.
+  const acting = mode.k === "actions" ? rows.find((r) => r.id === mode.ws.id) : undefined;
   const list = () => setMode({ k: "list" });
 
   const toggleHost = (w: WorkspaceRow, which: "claude" | "agy") => {
@@ -89,6 +91,11 @@ export function Workspaces() {
     { label: "Remove", run: () => remove(w) },
   ];
 
+  // A Choose whose workspace vanished is closed.
+  const stale = mode.k === "actions" && !acting;
+  useEffect(() => {
+    if (stale) list();
+  }, [stale]); // eslint-disable-line react-hooks/exhaustive-deps
   useKeys((input, key) => {
     if (mode.k !== "list") return;
     if (input === "n") return setMode({ k: "kind" });
@@ -116,7 +123,8 @@ export function Workspaces() {
     <Box flexDirection="column">
       <Title>Workspaces</Title>
       <Dim>{load.data ? (load.data.source === "daemon" ? "From the daemon" : "From the store (daemon stopped)") : "Reading"}</Dim>
-      <Box marginTop={1} flexDirection="column">
+      <Text dimColor wrap="truncate">{ws ? `${ws.name}: ${ws.folder}${ws.repos.length > 0 ? `  [${ws.repos.map((r) => r.id).join(", ")}]` : ""}` : " "}</Text>
+      <Box flexDirection="column">
         <Text dimColor wrap="truncate">{"  " + "Name".padEnd(NAME) + "Claude".padEnd(COL) + "Antigravity".padEnd(COL) + "Repos"}</Text>
         <Rows
           items={[...rows, "new", "refresh"] as const}
@@ -137,13 +145,12 @@ export function Workspaces() {
           }
         />
         {load.data && rows.length === 0 ? <Dim>No workspaces. Press n to make one.</Dim> : null}
-        {ws ? <Text dimColor wrap="truncate">{`  ${ws.folder}${ws.repos.length > 0 ? `  [${ws.repos.map((r) => r.id).join(", ")}]` : ""}`}</Text> : null}
       </Box>
       <Box marginTop={1} flexDirection="column">
-        {mode.k === "actions" ? (
+        {mode.k === "actions" && acting ? (
           <Choose
-            title={mode.ws.name}
-            items={actionsOf(mode.ws)}
+            title={acting.name}
+            items={actionsOf(acting)}
             label={(a) => a.label}
             onPick={(a) => {
               list();

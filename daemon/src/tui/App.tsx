@@ -5,7 +5,7 @@
 // Global keys: 1-9 or Tab / Shift+Tab switch screens, q or Ctrl+C quits (asking first while a job runs).
 
 import { Box, Text, measureElement, useInput, useStdout, type DOMElement } from "ink";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { daemonRunning } from "../cli/daemonctl.ts";
 import { Agents } from "./screens/Agents.tsx";
 import { Logs } from "./screens/Logs.tsx";
@@ -16,8 +16,8 @@ import { Setup } from "./screens/Setup.tsx";
 import { Skills } from "./screens/Skills.tsx";
 import { Update } from "./screens/Update.tsx";
 import { Workspaces } from "./screens/Workspaces.tsx";
-import { ServicesContext, useJob, useServices, type Services } from "./services.ts";
-import { ACCENT, FocusContext, KeyLegend, legendWidth, ModalContext, Output, ShellContext, useFree, type Keys } from "./ui.tsx";
+import { ServicesContext, useJob, useServices, useSticky, type Services } from "./services.ts";
+import { ACCENT, FocusContext, KeyLegend, legendWidth, ModalContext, Output, ShellContext, useFree, type Keys, type Shell as ShellState } from "./ui.tsx";
 
 export const SCREENS = [
   { id: "overview", name: "Overview", View: Overview },
@@ -80,7 +80,9 @@ function Shell({ initial, onScreen, size: fixed, focus: start = "menu" }: { init
   const job = useJob();
   const size = useTerminalSize(fixed);
   const [index, setIndexRaw] = useState(Math.max(0, SCREENS.findIndex((s) => s.id === initial)));
-  const [focus, setFocus] = useState<Focus>(start);
+  // Kept per Services: the TUI remounts after a suspended program and comes back where it was.
+  const [focus, setFocus] = useSticky<Focus>("shell.focus", () => start);
+  const content = useRef<DOMElement>(null);
   const [keys, setKeys] = useState<Keys>([]);
   const [offset, setOffset] = useState(0);
   const [maxOffset, setMaxOffset] = useState(0);
@@ -104,8 +106,9 @@ function Shell({ initial, onScreen, size: fixed, focus: start = "menu" }: { init
     (input, key) => {
       if (input === "q") return quit();
       const n = Number(input);
-      if (Number.isInteger(n) && n >= 1 && n <= SCREENS.length) return setIndex(n - 1);
-      if (key.tab) return setIndex(index + (key.shift ? -1 : 1));
+      // A number or Tab picks a screen and goes into it.
+      if (Number.isInteger(n) && n >= 1 && n <= SCREENS.length) return (setIndex(n - 1), setFocus("screen"));
+      if (key.tab) return (setIndex(index + (key.shift ? -1 : 1)), setFocus("screen"));
       const page = Math.max(1, Math.floor(body / 2));
       if (key.pageDown) return setOffset((o) => Math.min(maxOffset, o + page));
       if (key.pageUp) return setOffset((o) => Math.max(0, o - page));
@@ -130,7 +133,12 @@ function Shell({ initial, onScreen, size: fixed, focus: start = "menu" }: { init
   const body = Math.max(4, size.rows - 3 - legendRows);
   const outputRows = job.status === "idle" ? 0 : Math.min(10, Math.max(5, Math.floor(body * 0.4)));
   const screenRows = Math.max(2, body - outputRows);
-  const shell = useMemo(() => ({ setKeys, rows: screenRows, cols: Math.max(20, size.cols - NAV_WIDTH - 2) }), [screenRows, size.cols]);
+  const reveal = useCallback((y: number) => setOffset((o) => (y < o ? y : y + 1 > o + screenRows ? y + 1 - screenRows : o)), [screenRows]);
+  const scroll = useCallback((by: number) => setOffset((o) => Math.max(0, Math.min(maxOffset, o + by))), [maxOffset]);
+  const shell = useMemo<ShellState>(
+    () => ({ setKeys, rows: screenRows, cols: Math.max(20, size.cols - NAV_WIDTH - 2), screen: screen.id, content, reveal, scroll }),
+    [screenRows, size.cols, screen.id, reveal, scroll],
+  );
   const running = daemonRunning(svc.ctx);
 
   return (
@@ -159,7 +167,7 @@ function Shell({ initial, onScreen, size: fixed, focus: start = "menu" }: { init
             ) : (
               <>
                 <FocusContext.Provider value={focus === "screen"}>
-                  <Scroll height={screenRows} offset={offset} onMax={setMaxOffset}>
+                  <Scroll height={screenRows} offset={offset} onMax={setMaxOffset} inner={content}>
                     <screen.View key={screen.id} />
                   </Scroll>
                 </FocusContext.Provider>
@@ -182,8 +190,7 @@ function Shell({ initial, onScreen, size: fixed, focus: start = "menu" }: { init
 }
 
 /** The screen in a window of `height` rows, moved up by `offset`. Reports how far it can scroll. */
-function Scroll({ height, offset, onMax, children }: { height: number; offset: number; onMax: (n: number) => void; children: ReactNode }) {
-  const ref = useRef<DOMElement>(null);
+function Scroll({ height, offset, onMax, inner: ref, children }: { height: number; offset: number; onMax: (n: number) => void; inner: RefObject<DOMElement | null>; children: ReactNode }) {
   const max = useRef(0);
   const measure = () => {
     if (!ref.current) return;

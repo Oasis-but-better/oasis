@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { render } from "ink-testing-library";
 import { describe, expect, it } from "vitest";
 import type { CliContext } from "../cli/context.ts";
-import { wantsTui } from "../cli/main.ts";
+import { runCli, wantsTui } from "../cli/main.ts";
 import { fakeRunner, healthyMac, makeCtx, tmpRoot, type FakeRunner } from "../cli/testkit.ts";
 import { listWorkspaces } from "../cli/wsStore.ts";
 import { issueToken, listDevices } from "../server/pairing.ts";
@@ -178,6 +178,73 @@ describe("arrows and Enter", () => {
     await h.press(ENTER);
     await until(() => h.frame().includes("Clone GitHub repos into a new folder"));
     h.ui.unmount();
+  });
+});
+
+describe("focus, scrolling and remounts", () => {
+  const SMALL = { rows: 24, cols: 80 };
+
+  it("Down alone reaches content below the fold at 80x24, and Up scrolls back", async () => {
+    const h = start("overview", () => undefined, SMALL, "menu");
+    await until(() => h.frame().includes("PgUp/PgDn"));
+    await h.press(ENTER);
+    expect(h.frame()).not.toContain("Disk");
+    for (let i = 0; i < 40 && !h.frame().includes("Disk"); i++) await h.press(DOWN);
+    expect(h.frame()).toContain("Disk");
+    expect(h.frame().split("\n").length).toBeLessThanOrEqual(24);
+    for (let i = 0; i < 40 && !h.frame().includes("> Start daemon"); i++) await h.press(UP);
+    expect(h.frame()).toContain("> Start daemon");
+    expect(h.frame()).not.toContain("Disk");
+    h.ui.unmount();
+  });
+
+  it("a number key or Tab puts focus on the screen", async () => {
+    const h = start("overview", () => undefined, undefined, "menu");
+    await h.press("3");
+    await until(() => h.frame().includes("Esc back"));
+    await h.press("n");
+    await until(() => h.frame().includes("Clone GitHub repos into a new folder"));
+    await h.press(ESC);
+    await h.press(ESC);
+    await until(() => h.frame().includes("Enter open"));
+    await h.press(TAB);
+    await until(() => h.frame().includes("Esc back"));
+    h.ui.unmount();
+  });
+
+  it("pairing says so when no device is paired", async () => {
+    const h = start("pairing");
+    await until(() => h.frame().includes("No paired devices."));
+    h.ui.unmount();
+  });
+
+  it("a workspace Choose closes when its workspace goes away", async () => {
+    const h = start("workspaces", (ctx) => {
+      seed(ctx, "a", join(root.dir(), "user", "Workspaces", "a"));
+      seed(ctx, "b", join(root.dir(), "user", "Workspaces", "b"));
+    });
+    await until(() => h.frame().includes("> a"));
+    await h.press(ENTER);
+    await until(() => h.frame().includes("Up/Down choose"));
+    await runJob(h.svc, "remove a", (ctx) => runCli(["workspace", "remove", "a"], ctx));
+    await until(() => !h.frame().includes("Up/Down choose"));
+    expect(h.frame()).not.toMatch(/\ba\s+off/);
+    expect(h.frame()).toContain("Esc back");
+    h.ui.unmount();
+  });
+
+  it("the focus zone and the selected row survive a remount", async () => {
+    const h = start("overview", () => undefined, undefined, "menu");
+    await h.press(ENTER);
+    await h.press(DOWN);
+    await until(() => h.frame().includes("> Stop daemon"));
+    h.ui.unmount();
+    const ui = render(<App services={h.svc} initial="overview" />);
+    await sleep(300);
+    const f = ui.lastFrame() ?? "";
+    expect(f).toContain("Esc back");
+    expect(f).toContain("> Stop daemon");
+    ui.unmount();
   });
 });
 
