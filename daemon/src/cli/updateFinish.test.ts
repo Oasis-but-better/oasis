@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { parseArgs } from "./args.ts";
 import type { CliContext } from "./context.ts";
 import { restartDaemon } from "./daemonctl.ts";
-import { updateSelf } from "./update.ts";
+import { UPDATE_FINISH_CAPABILITY, updateSelf } from "./update.ts";
 import { runUpdate } from "./updateCmd.ts";
 import { bad, fakeRunner, makeCtx, ok, scriptedIo, tmpRoot } from "./testkit.ts";
 import type { Handler } from "./testkit.ts";
@@ -23,12 +23,13 @@ function staleDaemonPlist(ctx: CliContext): string {
 }
 
 /** A ctx whose build step leaves a main.js, with `finish` deciding what the new build's `--finish` run returns. */
-function setup(finish: Handler, extra: Handler = () => undefined) {
+function setup(finish: Handler, extra: Handler = () => undefined, capable = true) {
   const r = fakeRunner((cmd, args, opts) => {
     if (cmd === "git" && args.includes("rev-parse")) return ok("abc1234567890\n");
     if (cmd === "npm" && args[0] === "run") {
       mkdirSync(join(opts.cwd!, "dist", "cli"), { recursive: true });
       writeFileSync(join(opts.cwd!, "dist", "cli", "main.js"), "");
+      writeFileSync(join(opts.cwd!, "dist", "cli", "update.js"), capable ? `export const X = "${UPDATE_FINISH_CAPABILITY}";` : "export {};");
       return ok();
     }
     if (args.includes("--finish")) return finish(cmd, args, opts);
@@ -68,7 +69,7 @@ describe("oasis update --finish", () => {
     const ctx = makeCtx(root.dir(), r, io, { nodePath: "/opt/homebrew/opt/node/bin/node" });
     staleDaemonPlist(ctx);
     expect(await runUpdate(ctx, parseArgs(["update", "--finish"]))).toBe(0);
-    expect(io.out.at(-1)).toMatch(/^finish: ok/);
+    expect(io.out.at(-1)).toMatch(/^finish: ok 1 job healed/);
   });
 });
 
@@ -82,6 +83,7 @@ describe("updateLocked hand-off", () => {
     expect(fin.args.slice(1)).toEqual(["update", "--finish", "--restart"]);
     expect(fin.args[0]).toMatch(/slots\/[ab]\/daemon\/dist\/cli\/main\.js$/);
     expect(fin.opts.env).toBe(ctx.env);
+    expect(fin.opts.cwd).toBe(join(fin.args[0]!, "..", "..", ".."));
     expect(fin.opts.timeoutMs).toBeGreaterThan(60_000);
     expect(res.ok).toBe(true);
     expect(res.message).toContain("and restarted");
@@ -97,13 +99,39 @@ describe("updateLocked hand-off", () => {
     expect(res.message).toContain("daemon was not running");
   });
 
-  it("falls back to the in-process restart when the target has no --finish", async () => {
-    const { ctx, source } = setup(() => bad("unknown flag"));
+  it("an older target (no capability string in dist) is never run with --finish; the in-process restart is used", async () => {
+    const { r, ctx, source } = setup(() => ok("finish: ok x\n"), () => undefined, false);
     const calls = { restart: 0 };
     const res = await updateSelf(ctx, opts(source, calls));
+    expect(r.calls.some((c) => c.args.includes("--finish"))).toBe(false);
     expect(calls.restart).toBe(1);
     expect(res.ok).toBe(true);
     expect(res.message).toContain("and restarted");
+  });
+
+  it("finds the marker amid other output", async () => {
+    const { ctx, source } = setup(() => ({ code: 0, stdout: "noise\njob: repointed a\nmore noise\nfinish: ok started\ntrailing\n", stderr: "warn" }));
+    const res = await updateSelf(ctx, opts(source, { restart: 0 }));
+    expect(res.ok).toBe(true);
+    expect(res.message).toContain("job: repointed a");
+  });
+
+  it("a capable target that times out or crashes without a marker is a failure and rolls back", async () => {
+    const { ctx, source } = setup(() => ({ code: 124, stdout: "partial out", stderr: "timed out" }));
+    const calls = { restart: 0 };
+    const res = await updateSelf(ctx, opts(source, calls));
+    expect(res.ok).toBe(false);
+    expect(res.rolledBack).toBe(true);
+    expect(res.message).toContain("finish gave no result (exit 124)");
+    expect(res.message).toContain("timed out");
+    expect(calls.restart).toBe(1);
+  });
+
+  it("passes the scheduled job's XPC_SERVICE_NAME to the child", async () => {
+    const { r, ctx, source } = setup(() => ok("finish: ok x\n"));
+    ctx.env.XPC_SERVICE_NAME = "dev.oasis.update";
+    await updateSelf(ctx, opts(source, { restart: 0 }));
+    expect(r.calls.find((c) => c.args.includes("--finish"))!.opts.env?.XPC_SERVICE_NAME).toBe("dev.oasis.update");
   });
 
   it("a failed finish rolls back, healing plists before the old restart", async () => {

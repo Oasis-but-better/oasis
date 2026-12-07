@@ -44,6 +44,8 @@ const tail = (r: RunResult) => (r.stderr.trim() || r.stdout.trim()).split("\n").
 
 /** The new build gets this long to heal job plists and restart the daemon. */
 const FINISH_TIMEOUT_MS = 5 * 60_000;
+/** Builds that know `update --finish` carry this string in their `dist/cli/update.js`. Older builds ignore the flag and rerun a whole update, so the target is probed by reading its file, never by running it. */
+export const UPDATE_FINISH_CAPABILITY = "OASIS_UPDATE_FINISH_V1";
 const FINISH_MARKER = /^finish: (ok|failed) ?(.*)$/m;
 
 export const LOCK_STALE_MS = 10 * 60_000;
@@ -144,17 +146,27 @@ async function updateLocked(ctx: CliContext, opts: UpdateOptions): Promise<Updat
 
   // ---- hand-off: the new build heals job plists and restarts the daemon with its own code ----
   const newMain = join(slotDir, "daemon", "dist", "cli", "main.js");
-  const fin = await runner.run(ctx.nodePath, [newMain, "update", "--finish", ...(wasRunning ? ["--restart"] : [])], {
-    cwd: daemonDir,
-    timeoutMs: FINISH_TIMEOUT_MS,
-    env: ctx.env,
-  });
-  const marker = FINISH_MARKER.exec(fin.stdout);
+  const capable = (() => {
+    try {
+      return readFileSync(join(daemonDir, "dist", "cli", "update.js"), "utf8").includes(UPDATE_FINISH_CAPABILITY);
+    } catch {
+      return false;
+    }
+  })();
   let r: { ok: boolean; message: string };
   let jobLines = "";
-  if (marker) {
-    r = { ok: marker[1] === "ok", message: marker[2]!.trim() };
-    jobLines = fin.stdout.split("\n").filter((l) => l.startsWith("job: ")).join("\n");
+  if (capable) {
+    const fin = await step(
+      "main.js update --finish",
+      await runner.run(ctx.nodePath, [newMain, "update", "--finish", ...(wasRunning ? ["--restart"] : [])], { cwd: daemonDir, timeoutMs: FINISH_TIMEOUT_MS, env: ctx.env }),
+    );
+    const marker = FINISH_MARKER.exec(fin.stdout);
+    if (marker) {
+      r = { ok: marker[1] === "ok", message: marker[2]!.trim() };
+      jobLines = fin.stdout.split("\n").filter((l) => l.startsWith("job: ")).join("\n");
+    } else {
+      r = { ok: false, message: `finish gave no result (exit ${fin.code}): ${tail({ ...fin, stderr: "", stdout: `${fin.stdout}\n${fin.stderr}` })} (log ${log})` };
+    }
   } else if (wasRunning) {
     // An older target without --finish: restart with the running code, as before.
     r = await opts.restart();

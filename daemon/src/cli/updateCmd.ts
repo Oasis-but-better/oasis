@@ -101,13 +101,14 @@ export function updateSteps(ctx: CliContext, args: Args): [string, () => Promise
  *  with the new code, so a bug in heal or restart is fixed by the build that carries the fix. Ends with `finish: ok|failed <message>`. */
 async function runFinish(ctx: CliContext, args: Args): Promise<number> {
   try {
-    for (const l of await healPlists(ctx)) ctx.io.say(`job: repointed ${l}`);
+    const healed = await healPlists(ctx);
+    for (const l of healed) ctx.io.say(`job: repointed ${l}`);
     if (args.flags.has("--restart")) {
       const r = await restartDaemon(ctx);
       ctx.io.say(`finish: ${r.ok ? "ok" : "failed"} ${r.message}`);
       return r.ok ? 0 : 1;
     }
-    ctx.io.say("finish: ok jobs healed");
+    ctx.io.say(`finish: ok ${healed.length === 0 ? "no jobs to heal" : `${healed.length} job${healed.length === 1 ? "" : "s"} healed`}`);
     return 0;
   } catch (e) {
     ctx.io.say(`finish: failed ${e instanceof Error ? e.message : String(e)}`);
