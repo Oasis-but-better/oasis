@@ -2,9 +2,11 @@
 
 import type { KeepAwakeMode, MergeMethod, WorkerProvider } from "./common.ts";
 import type { UnpushedWork } from "../github/git.ts";
-import type {
-  BlobChunk, InboxSearch, InboxSession, InboxThreadView, InboxThreadsPage, Message, Preapproved, Thread, WorkspaceAgents,
-} from "./inbox.ts";
+
+export interface WorkspaceHosts {
+  claude?: boolean;
+  agy?: boolean;
+}
 
 /** The owner's Tailscale identity. */
 export interface TailnetOwner {
@@ -71,10 +73,8 @@ export interface Workspace {
   archived: boolean;
   /** True when Oasis created the folder (clone or new repo): only then may delete remove it. */
   managed?: boolean;
-  /** Which agents may be tagged in this workspace's inbox. Missing = enabled when the CLI is installed. */
-  agents?: WorkspaceAgents;
-  /** Missing = both true. */
-  preapproved?: Preapproved;
+  /** Which agents' remote-control hosts run for this workspace (`oasis hosts`). Missing: off. */
+  hosts?: WorkspaceHosts;
 }
 
 export interface FileChange {
@@ -191,21 +191,6 @@ export interface GithubRepo {
 
 export interface GithubReposPage {
   repos: GithubRepo[];
-  read_at: string;
-}
-
-export interface PlanLimitWindow {
-  window: string;
-  used: number;
-  resets_at: string;
-}
-
-export interface PlanLimit {
-  provider: WorkerProvider;
-  group?: string;
-  plan?: string;
-  account?: string;
-  windows: PlanLimitWindow[];
   read_at: string;
 }
 
@@ -390,21 +375,6 @@ export interface RepoCheckResult {
   ran_at: string;
 }
 
-/** One live terminal of the node that asks. Never listed to another node. */
-export interface TerminalSession {
-  terminal: string;
-  workspace: string;
-  started_at: string;
-}
-
-/** Phone terminal access as one connection sees it. Read only on the socket: only the Mac changes it. */
-export interface TerminalStatus {
-  enabled: boolean;
-  /** `unavailable`: not a Tailscale connection, so it can never open a terminal. */
-  access: "unavailable" | "none" | "pending" | "approved" | "revoked";
-  sessions: TerminalSession[];
-}
-
 /** One repo's local git state. No fetch, no `gh`. */
 export interface RepoLocalStatus {
   repo: string;
@@ -428,55 +398,9 @@ export interface WorkspaceStatus {
   read_at: string;
 }
 
-/** What `handoff.save` pushed for one repo, and what `handoff.receive` is given back. */
-export interface HandoffRepo {
-  repo: string;
-  /** The commit on the carrier branch. */
-  commit: string;
-  /** The source's HEAD when saved. Absent on an unborn source. */
-  base?: string;
-  /** Absent when the source HEAD was detached. */
-  source_branch?: string;
-  /** `head`: the tree had no changes, the current commit was pushed as it is. */
-  kind: "snapshot" | "head";
-}
-
-export interface HandoffSaved {
-  workspace: string;
-  /** The carrier branch on origin: `oasis/handoff/<workspace>-<YYYYMMDD>-<HHMMSS>Z`. */
-  branch: string;
-  created_at: string;
-  repos: HandoffRepo[];
-  skipped: { repo: string; reason: "clean" | "not_github" }[];
-}
-
-export interface HandoffDirtyRepo {
-  repo: string;
-  branch?: string;
-  changed: number;
-  untracked: number;
-}
-
-export interface HandoffReceivedRepo {
-  repo: string;
-  /** The branch now checked out. */
-  branch: string;
-  /** HEAD of that branch after the receive. */
-  commit: string;
-  /** With `save_local`: the local branch that holds the target's old work. */
-  saved_branch?: string;
-  /** With `save_local`: the stash commit that holds it too. */
-  stash?: string;
-}
-
-export type HandoffReceiveResult =
-  | { received: true; carrier_deleted: boolean; repos: HandoffReceivedRepo[] }
-  | { received: false; dirty: HandoffDirtyRepo[] };
-
 /** Entities a `state` frame can upsert. */
 export interface EntityMap {
   workspace: Workspace;
-  plan_limit: PlanLimit;
   setting: unknown;
   worker_cli: WorkerCliStatus;
   tool: ToolStatus;
@@ -497,22 +421,13 @@ export interface EntityMap {
   workspace_status: WorkspaceStatus;
   repo_graph: RepoGraphPage;
   repo_commit: RepoCommitDetail;
-  terminal: TerminalStatus;
-  thread: Thread;
-  message: Message;
-  inbox_threads: InboxThreadsPage;
-  inbox_thread: InboxThreadView;
-  inbox_session: InboxSession;
-  inbox_search: InboxSearch;
-  blob: BlobChunk;
 }
 
 export type EntityName = keyof EntityMap;
 
 export const ENTITY_NAMES = [
-  "workspace", "plan_limit", "setting",
+  "workspace", "setting",
   "worker_cli", "tool", "readiness", "keep_awake", "machine_status", "github_login", "github_accounts", "github_repos",
   "repo_overview", "repo_prs", "gh_pr", "repo_check", "fs_dir", "fs_file", "host_dir", "workspace_inspect", "workspace_status",
-  "repo_graph", "repo_commit", "terminal",
-  "thread", "message", "inbox_threads", "inbox_thread", "inbox_session", "inbox_search", "blob",
+  "repo_graph", "repo_commit",
 ] as const satisfies readonly EntityName[];

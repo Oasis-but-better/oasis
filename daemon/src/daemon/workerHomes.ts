@@ -1,4 +1,4 @@
-// Per-account CLI config folders: CLAUDE_CONFIG_DIR / CODEX_HOME (for checking secondary CLI sign-ins).
+// Per-account CLI config folders: CLAUDE_CONFIG_DIR (for checking secondary CLI sign-ins).
 
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +7,6 @@ import type { Settings, WorkerProvider } from "../contract/index.ts";
 /** The variable that points each CLI at its config folder. */
 export const HOME_ENV: Partial<Record<WorkerProvider, string>> = {
   "claude-code": "CLAUDE_CONFIG_DIR",
-  codex: "CODEX_HOME",
 };
 
 /** `~/x` → `<home>/x`; other paths as they are. */

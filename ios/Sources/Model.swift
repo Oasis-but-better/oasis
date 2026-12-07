@@ -21,37 +21,21 @@ struct WorkspaceRef: Hashable, Codable {
     }
 }
 
-/// An inbox thread in the app: the Mac that holds it plus its id.
-struct ThreadRef: Hashable, Codable {
-    let machine: String
-    let id: String
-    init(machine: String, id: String) { self.machine = machine; self.id = id }
-    var key: String { "\(machine)/\(id)" }
-    init?(key: String) {
-        let parts = key.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty, !parts[1].contains("/") else { return nil }
-        self.init(machine: parts[0], id: parts[1])
-    }
-}
-
 enum Route: Hashable {
     case workspaceSettings(WorkspaceRef)
     case repoPRs(workspace: WorkspaceRef, repo: String)
     case ghPR(workspace: WorkspaceRef, repo: String, number: Int)
     case files(workspace: WorkspaceRef, path: String)
-    case terminal(workspace: WorkspaceRef)
     case file(workspace: WorkspaceRef, path: String)
     case commitGraph(workspace: WorkspaceRef, repo: String)
     case commit(workspace: WorkspaceRef, repo: String, sha: String)
     case settings(SettingsPage)
-    case thread(ThreadRef)
 }
 
-/// An `oasis://` link. `oasis://connect?host=` pairs a Mac (`AppStore.handleOpenURL`); the others open a workspace or thread.
+/// An `oasis://` link. `oasis://connect?host=` pairs a Mac (`AppStore.handleOpenURL`); the other opens a workspace.
 enum DeepLink: Equatable {
     case connect(host: String)
     case workspace(machine: String, id: String, repo: String?)
-    case thread(machine: String, id: String)
 
     var isConnect: Bool { if case .connect = self { true } else { false } }
 
@@ -66,9 +50,6 @@ enum DeepLink: Equatable {
         case "workspace":
             guard let mac = q("mac"), let id = q("id") else { return nil }
             return .workspace(machine: mac, id: id, repo: q("repo"))
-        case "thread":
-            guard let mac = q("mac"), let id = q("id") else { return nil }
-            return .thread(machine: mac, id: id)
         default: return nil
         }
     }
@@ -84,34 +65,30 @@ enum SettingsPage: Hashable {
 }
 
 enum Provider: String, CaseIterable, Identifiable {
-    case claude, antigravity, codex
+    case claude, antigravity
     var id: String { rawValue }
     var title: String {
         switch self {
         case .claude: "Claude Code"
         case .antigravity: "Antigravity"
-        case .codex: "Codex"
         }
     }
     var shortName: String {
         switch self {
         case .claude: "Claude"
         case .antigravity: "Antigravity"
-        case .codex: "Codex"
         }
     }
     var icon: String {
         switch self {
         case .claude: "claude"
         case .antigravity: "antigravity"
-        case .codex: "codex"
         }
     }
     var vendor: String {
         switch self {
         case .claude: "Anthropic"
         case .antigravity: "Google"
-        case .codex: "OpenAI"
         }
     }
     var limitVendor: String { shortName }
@@ -254,11 +231,6 @@ struct Workspace: Identifiable, Hashable {
     var checks: [String: String] = [:]
     /// Each repo's absolute path on the Mac, from the daemon.
     var repoPaths: [String: String] = [:]
-    /// `agents` from the daemon, by wire name ("claude-code", "antigravity"). Missing: on when that CLI is installed.
-    var agentFlags: [String: Bool] = [:]
-    /// Brief instructions, not enforcement (spec section 4). Both default to on.
-    var preapprovedChecks = true
-    var preapprovedPushPR = true
 
     var ref: WorkspaceRef { WorkspaceRef(machine: machine, id: id) }
     var allRepos: [String] { repos.isEmpty ? [repo] : repos }
@@ -359,15 +331,11 @@ final class AppStore {
     let repoHub = RepoHub()
     let fileHub = FileHub()
     let graphHub = GraphHub()
-    let terminalHub = TerminalHub()
-    let inbox = InboxHub()
-    let blobs = BlobHub()
 
     /// Link and last sync per machine ID.
     var liveLinks: [String: LinkState] = [:]
     var liveSynced: [String: Date] = [:]
     /// Per-machine daemon state keyed by machine ID so multiple Macs never overwrite each other.
-    var livePlanLimits: [String: [PlanLimits]] = [:]
     var machineGithubLogins: [String: String] = [:]
     var machineWorkspaceRoots: [String: String] = [:]
     var machineWorkerClis: [String: [Provider: WorkerCli]] = [:]
@@ -400,8 +368,6 @@ final class AppStore {
     var githubReposLoading: Set<String> = []
     var githubReposErrors: [String: String] = [:]
     var hostDirs: [String: HostDirInfo] = [:]
-    /// Latest `inbox_search` reply per machine id.
-    var inboxSearch: [String: InboxSearchResult] = [:]
     var hostDirErrors: [String: String] = [:]
     var workspaceInspects: [String: WorkspaceInspectInfo] = [:]
     var workspaceInspectErrors: [String: String] = [:]
@@ -462,8 +428,6 @@ final class AppStore {
 
     var workspaces: [Workspace] = []
     var machines: [Machine] = []
-    /// The latest `workspace.status` per workspace: the chips of linked workspaces and the handover sheet.
-    var workspaceStatuses: [WorkspaceRef: WorkspaceStatus] = [:]
 
     var toast: String?
     var toastIsError = false
@@ -472,13 +436,6 @@ final class AppStore {
     init() {
         // The old global Mac selection is gone; the key is spelled in two parts so a grep for the removed API stays empty.
         UserDefaults.standard.removeObject(forKey: ["selected", "Machine"].joined())
-        blobs.store = self
-        #if DEBUG
-        if UserDefaults.standard.bool(forKey: "inboxFixtures") {
-            InboxFixtures.install(in: self)
-            return
-        }
-        #endif
         let sync = LiveSync(store: self)
         live = sync
         if sync.hasPairedMachines {
@@ -533,28 +490,10 @@ final class AppStore {
 
     func listedProviders(for m: String) -> [Provider] {
         let clis = workerClis(for: m)
-        // Only the agents Oasis runs; Codex is not one of them.
-        let all = Provider.taggable
+        let all = Provider.allCases
         if clis.isEmpty { return all }
         let active = all.filter { clis[$0]?.installed == true || clis[$0]?.signedIn == true || clis[$0]?.appName != nil }
         return active.isEmpty ? all : active
-    }
-
-    /// Limits per provider account across every connected Mac, one entry per account with the Macs that report it.
-    /// Key: provider + account when the daemon knows the account, else provider + Mac (never merged across Macs).
-    /// The newest reading of a key wins.
-    var usageGroups: [PlanLimits] {
-        var best: [String: PlanLimits] = [:]
-        for m in machines {
-            for l in livePlanLimits[m.id] ?? [] where Provider.taggable.contains(l.provider) {
-                guard let cur = best[l.id] else { best[l.id] = l; continue }
-                var next = l.updated > cur.updated ? l : cur
-                next.machines = cur.machines + l.machines
-                best[l.id] = next
-            }
-        }
-        let rank = { (p: Provider) in Provider.allCases.firstIndex(of: p) ?? 0 }
-        return best.values.sorted { (rank($0.provider), $0.id) < (rank($1.provider), $1.id) }
     }
 
     func planLabel(_ p: Provider, on m: String) -> String? {
@@ -579,11 +518,9 @@ final class AppStore {
         return Self.resolveBare(s, in: activeWorkspaces, machines: machines.map(\.id))
     }
 
-    /// For `Nav`: bare workspace and thread ids to refs, once the Macs have answered.
+    /// For `Nav`: bare workspace ids to refs, once the Macs have answered.
     var navResolver: NavResolver {
-        NavResolver(
-            workspace: { [self] in resolveWorkspace($0) },
-            thread: { [self] id in inbox.threads.keys.first { $0.id == id } })
+        NavResolver(workspace: { [self] in resolveWorkspace($0) })
     }
 
     static func resolveBare(_ id: String, in active: [Workspace], machines order: [String]) -> WorkspaceRef? {
@@ -641,7 +578,7 @@ final class AppStore {
     }
 
     /// Handles `oasis://connect?host=<dns>` deep links scanned from `oasis setup` / `oasis pair` QR codes.
-    /// The workspace and thread links are `DeepLink`s, opened by `RootView`.
+    /// The workspace link is a `DeepLink`, opened by `RootView`.
     func handleOpenURL(_ url: URL) {
         guard let host = PairedMachine.host(fromLink: url) else { return }
         flash("Connecting to \(PairedMachine.tailnetName(host))…")
@@ -753,14 +690,6 @@ final class AppStore {
                                         machine: ref.machine, timeoutSeconds: 30)
     }
 
-    /// Opens the provider's desktop app on the Mac for the workspace's folder. Returns false when the app opened without the folder.
-    func openApp(_ ref: WorkspaceRef, _ provider: Provider) async throws -> Bool {
-        guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
-        let r = try await live.commandAsync("workspace.open_app", .obj(["workspace": .string(ref.id), "provider": .string(provider.wire)]),
-                                            machine: ref.machine, timeoutSeconds: 20)
-        return r?["with_folder"]?.bool ?? true
-    }
-
     // MARK: Git & PR commands
 
     func fetchRepo(_ ref: WorkspaceRef, _ repo: String) async throws {
@@ -821,7 +750,6 @@ final class AppStore {
         machines = []
         liveLinks = [:]
         liveSynced = [:]
-        livePlanLimits = [:]
         machineGithubLogins = [:]
         machineWorkspaceRoots = [:]
         machineWorkerClis = [:]

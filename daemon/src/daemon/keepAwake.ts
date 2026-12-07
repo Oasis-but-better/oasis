@@ -1,6 +1,7 @@
 // Keeps the Mac from idle-sleeping while the daemon needs it: `caffeinate -i -w <daemon pid>` (the display may still sleep).
 // `always` holds it all the time, `timed` until its end, `off` never. It prevents idle sleep only: a closed lid still sleeps.
 // On battery the assertion is dropped unless `keep_awake_on_battery` is set. Spawner, runner and clock are injected for tests.
+// When the Mac has a power policy (`~/.oasis/power.json`), `policyHold` decides instead and the setting is ignored.
 
 import { spawn } from "node:child_process";
 import type { KeepAwakeMode, KeepAwakeState } from "../contract/index.ts";
@@ -37,6 +38,12 @@ export function parseOnBattery(text: string): boolean {
   return /Now drawing from 'Battery Power'/.test(text);
 }
 
+/** The battery state `pmset -g batt` reports; `percent` is null with no battery. */
+export interface PowerSnapshot {
+  onBattery: boolean;
+  percent: number | null;
+}
+
 export interface KeepAwakeDeps {
   spawner: AwakeSpawner;
   runner: Runner;
@@ -46,6 +53,8 @@ export interface KeepAwakeDeps {
   onBattery: () => boolean;
   /** End of a `timed` hold (ISO). */
   until: () => string | undefined;
+  /** Undefined when there is no power policy; else whether the policy wants the Mac held awake (lid open). */
+  policyHold?: (s: PowerSnapshot) => boolean | undefined;
   /** Called when `held`, `reason` or the battery flag changes. */
   onChange?: (s: KeepAwakeState) => void;
 }
@@ -53,6 +62,7 @@ export interface KeepAwakeDeps {
 export class KeepAwake {
   private handle: AwakeHandle | undefined;
   private battery = false;
+  private percent: number | null = null;
   private batteryAt = Number.NEGATIVE_INFINITY;
   private last: KeepAwakeState = { held: false, reason: "Off", on_battery: false };
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -69,11 +79,17 @@ export class KeepAwake {
     if (!force && now - this.batteryAt < BATTERY_POLL_MS) return;
     this.batteryAt = now;
     const r = await this.d.runner.run("pmset", ["-g", "batt"], { timeoutMs: 5_000 });
-    if (r.code === 0) this.battery = parseOnBattery(r.stdout);
+    if (r.code === 0) {
+      this.battery = parseOnBattery(r.stdout);
+      const pct = /InternalBattery/.test(r.stdout) ? /(\d+)%/.exec(r.stdout)?.[1] : undefined;
+      this.percent = pct !== undefined ? Number(pct) : null;
+    }
   }
 
   /** What the assertion should be right now. Pure over the inputs and the clock. */
   private decide(): { hold: boolean; reason: string; until?: string } {
+    const byPolicy = this.d.policyHold?.({ onBattery: this.battery, percent: this.percent });
+    if (byPolicy !== undefined) return byPolicy ? { hold: true, reason: "Power policy" } : { hold: false, reason: "Power policy: may sleep" };
     const mode = this.d.mode();
     if (mode === "off") return { hold: false, reason: "Off" };
     if (this.battery && !this.d.onBattery()) return { hold: false, reason: "On battery" };

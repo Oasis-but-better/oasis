@@ -5,7 +5,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { DesktopAppInfo, DesktopAppProvider, WorkerProvider } from "../contract/index.ts";
+import type { DesktopAppInfo, WorkerProvider } from "../contract/index.ts";
 import type { Runner, RunResult } from "../cli/runner.ts";
 
 /** The file system, injected so tests need no real apps. */
@@ -34,13 +34,12 @@ interface DesktopApp {
 }
 
 /** "Antigravity IDE.app" is a separate product: only the exact bundle names below count. */
-const APPS: Record<DesktopAppProvider, DesktopApp> = {
+const APPS: Record<WorkerProvider, DesktopApp> = {
   "claude-code": { bundles: ["Claude.app"] },
-  codex: { bundles: ["ChatGPT.app", "Codex.app"], bundledCli: "Contents/Resources/codex" },
   antigravity: { bundles: ["Antigravity.app"] },
 };
 
-export const isDesktopProvider = (p: WorkerProvider): p is DesktopAppProvider => p in APPS;
+export const isDesktopProvider = (p: WorkerProvider): p is WorkerProvider => p in APPS;
 
 const appDirs = (home: string): string[] => ["/Applications", join(home, "Applications")];
 
@@ -87,7 +86,7 @@ const CLAUDE_BIN = join("claude.app", "Contents", "MacOS", "claude");
 /**
  * The CLI the vendor's app ships, when it is on disk. Claude keeps one per version under
  * `~/Library/Application Support/Claude/claude-code/<version>/<build>/claude.app/Contents/MacOS/claude`: the newest wins.
- * Codex ships one inside the ChatGPT app. Antigravity ships none.
+ * Antigravity ships none.
  */
 export function bundledCliPath(provider: WorkerProvider, fs: AppFs = realAppFs, home: string = homedir()): string | undefined {
   if (provider === "claude-code") {
@@ -122,17 +121,4 @@ export async function resolveCli(run: Runner, provider: WorkerProvider, bin: str
   const bundled = bundledCliPath(provider, fs, home);
   if (!bundled) return { bin, version: onPath };
   return { bin: bundled, version: await run.run(bundled, ["--version"], { timeoutMs: 15_000 }) };
-}
-
-/** The `/usr/bin/open` argv that opens the vendor's app for a folder. No shell is involved: every value is one argument. */
-export function openAppArgv(provider: DesktopAppProvider, appPath: string, folder: string): { argv: string[]; with_folder: boolean } {
-  const q = encodeURIComponent(folder);
-  switch (provider) {
-    // The app's own Finder action opens `claude://code/new?folder=<encoded>`, and its URL handler reads `folder`.
-    case "claude-code": return { argv: ["-a", appPath, `claude://code/new?folder=${q}`], with_folder: true };
-    // The app's URL handler for `codex://threads/new` reads `path` (an absolute folder).
-    case "codex": return { argv: ["-a", appPath, `codex://threads/new?path=${q}`], with_folder: true };
-    // The app registers `antigravity://` and no folder or file types: it opens, with no folder.
-    case "antigravity": return { argv: [appPath], with_folder: false };
-  }
 }

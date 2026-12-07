@@ -19,16 +19,19 @@ export function isRepo(dir: string): boolean {
   return existsSync(join(dir, ".git"));
 }
 
-/** "owner/name" from the origin remote, or null (no remote, or not a GitHub-shaped URL). */
-export async function originSlug(dir: string): Promise<string | null> {
+/** "owner/name" from a named remote, or null (no such remote, or not a GitHub-shaped URL). */
+export async function remoteSlug(dir: string, remote: string): Promise<string | null> {
   try {
-    const url = await git(dir, "remote", "get-url", "origin");
+    const url = await git(dir, "remote", "get-url", remote);
     const m = /([^/:]+)\/([^/:]+?)(?:\.git)?\/?$/.exec(url);
     return m ? `${m[1]}/${m[2]}` : null;
   } catch {
     return null;
   }
 }
+
+/** "owner/name" from the origin remote, or null (no remote, or not a GitHub-shaped URL). */
+export const originSlug = (dir: string): Promise<string | null> => remoteSlug(dir, "origin");
 
 export async function hasRemote(dir: string): Promise<boolean> {
   return (await git(dir, "remote")).length > 0;

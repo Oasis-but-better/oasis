@@ -25,8 +25,6 @@ final class DaemonConnection {
 
     var cursors: () -> [String: Int] = { [:] }
     var onFrame: (ServerFrame) -> Void = { _ in }
-    /// `terminal.*` frames, called in socket order before the next receive.
-    var onTerminal: (JSON) -> Void = { _ in }
     var onLink: (LinkState) -> Void = { _ in }
     /// The daemon refused the token. The connection stops; the owner decides what to do.
     var onUnpaired: () -> Void = {}
@@ -153,7 +151,6 @@ final class DaemonConnection {
             while !Task.isCancelled {
                 let message = try await task.receive()
                 guard case .string(let s) = message, let json = JSON.parse(s) else { continue }
-                if json["type"]?.string?.hasPrefix("terminal.") == true { onTerminal(json); continue }
                 let frame = ServerFrame(json)
                 if case .error(let code, _) = frame, code == "unpaired" { unpaired = true; return live }
                 if case .snapshot = frame {
@@ -169,7 +166,7 @@ final class DaemonConnection {
         return live
     }
 
-    /// Raised from Apple's 1 MiB default so large `blob` / `fs_file` frames never drop the socket.
+    /// Raised from Apple's 1 MiB default so large `fs_file` frames never drop the socket.
     static let maxMessageSize = 16 * 1024 * 1024
 
     static func makeWebSocketTask(url: URL) -> URLSessionWebSocketTask {

@@ -86,15 +86,13 @@ describe("setupChecks", () => {
       clis: [
         { provider: "claude-code", installed: true, signed_in: true, email: "me@example.com", plan: "Max 20x", checked_at: at },
         { provider: "antigravity", installed: false, signed_in: false, checked_at: at },
-        { provider: "codex", installed: true, signed_in: false, checked_at: at },
       ],
-      vendors: ["claude-code", "antigravity", "codex"],
+      vendors: ["claude-code", "antigravity"],
     }).map((x) => [x.id, x]));
     expect(c.github).toMatchObject({ status: "fail", hint: "Run: gh auth login" });
     expect(c.xcode).toMatchObject({ status: "warn", detail: "Xcode 26.1, no iOS simulator" });
     expect(c["claude-code"]).toMatchObject({ status: "ok", detail: "Signed in as me@example.com · Max 20x" });
     expect(c.antigravity).toMatchObject({ status: "warn", detail: "Not installed" });
-    expect(c.codex).toMatchObject({ status: "fail", hint: "Run: codex login" });
     expect(c.antigravity?.hint).toBe("Install the Antigravity app from antigravity.google, and the agy CLI");
   });
 
@@ -103,11 +101,9 @@ describe("setupChecks", () => {
       tools: [],
       clis: [
         { provider: "antigravity", installed: false, signed_in: false, app: { name: "Antigravity", version: "2.36.0" }, checked_at: at },
-        { provider: "codex", installed: false, signed_in: false, app: { name: "ChatGPT" }, checked_at: at },
       ],
-      vendors: ["antigravity", "codex"],
+      vendors: ["antigravity"],
     }).map((x) => [x.id, x]));
     expect(c.antigravity).toMatchObject({ status: "warn", detail: "Antigravity app installed, no CLI", hint: "Install the agy CLI. Oasis needs it for sign-in and usage" });
-    expect(c.codex).toMatchObject({ status: "warn", detail: "ChatGPT app installed, no CLI" });
   });
 });

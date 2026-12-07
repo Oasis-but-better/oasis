@@ -1,6 +1,0 @@
-{"event":"init","conversation_id":"15e7e3fa-e3a0-4342-b1e0-18139c072972"}
-{"event":"step_update","step_update":{"conversation_id":"15e7e3fa-e3a0-4342-b1e0-18139c072972","step_index":2,"state":"DONE","step_type":"user_input"}}
-{"event":"step_update","step_update":{"conversation_id":"15e7e3fa-e3a0-4342-b1e0-18139c072972","step_index":3,"state":"DONE","step_type":"system_message","duration_seconds":0.000593}}
-{"event":"step_update","step_update":{"conversation_id":"15e7e3fa-e3a0-4342-b1e0-18139c072972","step_index":4,"state":"ACTIVE","step_type":"agent_response","text_delta":"pong"}}
-{"event":"step_update","step_update":{"conversation_id":"15e7e3fa-e3a0-4342-b1e0-18139c072972","step_index":4,"state":"DONE","step_type":"agent_response","text_delta":"\n","duration_seconds":3.496554}}
-{"event":"result","result":{"conversation_id":"15e7e3fa-e3a0-4342-b1e0-18139c072972","status":"SUCCESS","response":"pong\n","duration_seconds":63.937019,"num_turns":2}}

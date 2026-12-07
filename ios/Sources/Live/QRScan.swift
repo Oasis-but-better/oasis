@@ -2,7 +2,7 @@ import AVFoundation
 import SwiftUI
 import VisionKit
 
-/// Scans the `oasis://connect` code that `oasis setup` and `oasis pair` print on the Mac.
+/// Scans the `oasis://connect` code that `oasis pair` prints on the Mac.
 struct QRScanSheet: View {
     /// Called once, with the Mac's name from the code.
     let onHost: (String) -> Void

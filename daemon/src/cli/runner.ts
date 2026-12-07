@@ -1,4 +1,4 @@
-// Every external program (git, gh, launchctl, security, tailscale, npm) goes through a Runner,
+// Every external program (git, gh, launchctl, pmset, brew, claude, agy, npm) goes through a Runner,
 // so tests inject a fake and never run the real tool.
 
 import { spawn } from "node:child_process";
@@ -17,6 +17,8 @@ export interface RunOptions {
   input?: string;
   timeoutMs?: number;
   env?: NodeJS.ProcessEnv;
+  /** Give the program the terminal (sign-in flows). Output is not captured. */
+  inherit?: boolean;
 }
 
 export interface Runner {
@@ -30,7 +32,7 @@ export const realRunner: Runner = {
       const child = spawn(cmd, [...args], {
         cwd: opts.cwd,
         env: opts.env ?? process.env,
-        stdio: ["pipe", "pipe", "pipe"],
+        stdio: opts.inherit ? "inherit" : ["pipe", "pipe", "pipe"],
       });
       let stdout = "";
       let stderr = "";
@@ -45,14 +47,14 @@ export const realRunner: Runner = {
         clearTimeout(timer);
         resolve(r);
       }
-      child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
-      child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
+      child.stdout?.on("data", (d: Buffer) => (stdout += d.toString()));
+      child.stderr?.on("data", (d: Buffer) => (stderr += d.toString()));
       child.on("error", (e: NodeJS.ErrnoException) =>
         finish({ code: e.code === "ENOENT" ? 127 : 1, stdout, stderr: e.message, notFound: e.code === "ENOENT" }),
       );
       child.on("close", (code) => finish({ code: code ?? 1, stdout, stderr }));
-      child.stdin.on("error", () => {});
-      child.stdin.end(opts.input ?? "");
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(opts.input ?? "");
     });
   },
 };

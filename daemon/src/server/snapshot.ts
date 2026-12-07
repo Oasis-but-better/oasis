@@ -1,9 +1,9 @@
 // Builds the `snapshot` frame from the store's state tables.
 
 import type {
-  GithubAccount, KeepAwakeState, MachineStatus, PairedDevice, PlanLimit, ReadinessCheck, Repo, Settings, SnapshotFrame, TailnetDevice, TailnetOwner, TailnetPeerInfo, ToolStatus, Thread, WorkerCliStatus, Workspace,
+  GithubAccount, KeepAwakeState, MachineStatus, PairedDevice, ReadinessCheck, Repo, Settings, SnapshotFrame, TailnetDevice, TailnetOwner, TailnetPeerInfo, ToolStatus, WorkerCliStatus, Workspace,
 } from "../contract/index.ts";
-import { WORKER_PROVIDERS, isActiveProvider } from "../contract/index.ts";
+import { WORKER_PROVIDERS } from "../contract/index.ts";
 import type { Store } from "../store/index.ts";
 
 export interface MachineInfo {
@@ -18,7 +18,7 @@ export interface MachineInfo {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  keep_awake: "always",
+  keep_awake: "off",
   keep_awake_on_battery: false,
 };
 
@@ -41,11 +41,11 @@ export interface SnapshotExtras {
   githubAccounts?: GithubAccount[];
 }
 
-/** Non-revoked tokens by device name. Agent run tokens and hashes are left out. */
+/** Non-revoked tokens by device name. Hashes are left out. */
 export function pairedDevices(store: Store): PairedDevice[] {
   return store
     .listTokens()
-    .filter((t) => t.revoked_at === null && !t.device.startsWith("agent:"))
+    .filter((t) => t.revoked_at === null)
     .map((t) => ({ device: t.device, created_at: t.created_at }));
 }
 
@@ -59,7 +59,6 @@ export function buildSnapshot(
   readiness?: () => ReadinessCheck[],
   keepAwake?: () => KeepAwakeState | undefined,
   machineStatus?: () => MachineStatus | undefined,
-  threads?: () => Thread[],
   extras: SnapshotExtras = {},
 ): SnapshotFrame {
   const workspaces = store.list<Workspace>("workspaces").map((w) => {
@@ -79,7 +78,6 @@ export function buildSnapshot(
       ...(machine.workspace_root ? { workspace_root: machine.workspace_root } : {}),
     },
     workspaces,
-    plan_limits: store.list<PlanLimit>("limits").filter((l) => isActiveProvider(l.provider)),
     settings: cleanSettings({ ...DEFAULT_SETTINGS, ...(store.get<Partial<Settings>>("settings", "global") ?? {}) }),
     ...(workerClis ? { worker_clis: workerClis() } : {}),
     ...(tools ? { tools: tools() } : {}),
@@ -92,6 +90,5 @@ export function buildSnapshot(
     ...(extras.owner ? { owner: extras.owner } : {}),
     ...(extras.devices ? { devices: extras.devices } : {}),
     paired: pairedDevices(store),
-    ...(threads ? { threads: threads() } : {}),
   };
 }

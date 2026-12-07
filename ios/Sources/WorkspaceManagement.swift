@@ -58,8 +58,6 @@ struct WorkspaceSettingsView: View {
                 }
             }
 
-            WorkspaceAgentsSection(ws: ws)
-
             VStack(spacing: 10) {
                 Button {
                     if store.reachable("Archive", on: ref.machine) { confirmArchive = true }

@@ -1,574 +1,511 @@
 // CLI tests. Every program runs through a fake Runner and every path sits under a temp dir:
-// no real launchctl, security, tailscale, git or npm, and nothing touches the real home.
+// no real launchctl, pmset, brew, gh or git clone, and nothing touches the real home.
 
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { fixedClock } from "../core/clock.ts";
+import { describe, expect, it } from "vitest";
+import { parseArgs } from "./args.ts";
+import { agyUsageOk, blockingFailures, checkNode, fixesFor, runChecks } from "./checks.ts";
+import { defaultConfig, readConfig, writeConfig } from "./config.ts";
+import { listWorkspaces } from "./wsStore.ts";
 import { Store } from "../store/index.ts";
-import { agyUsageOk, blockingFailures, checkNode, runChecks } from "./checks.ts";
-import { optionalCliActions } from "./installers.ts";
-import type { CliContext, Io } from "./context.ts";
-import { autostartOff, autostartOn, plistContent } from "./launchd.ts";
-import { machineHost } from "./daemonctl.ts";
-import { runLogs } from "./logs.ts";
+import type { CliContext } from "./context.ts";
+import { startDaemon } from "../daemon/daemon.ts";
+import { runDoctor } from "./doctor.ts";
+import { plistContent } from "./launchd.ts";
+import { COMMAND_HELP } from "./help.ts";
 import { runCli } from "./main.ts";
-import { isSetUp, runOnboarding } from "./onboarding.ts";
-import { pairLink, pairList, pairRevoke } from "./pair.ts";
-import { LAUNCHD_LABEL, resolvePaths } from "./paths.ts";
-import { tailnetStep } from "./tailnetStep.ts";
-import { renderQrLines } from "./qr.ts";
-import type { RunOptions, RunResult, Runner } from "./runner.ts";
-import { liveSlot, readState } from "./slots.ts";
-import { updateDaemon } from "./update.ts";
+import { realRunner } from "./runner.ts";
+import { runSetup } from "./setup.ts";
+import { BACKUP_SUFFIX, trustAgyWorkspace, trustClaudeWorkspace } from "./trust.ts";
+import { absent, bad, fakeRunner, healthyMac, makeCtx, ok, scriptedIo, tmpRoot } from "./testkit.ts";
 
-// ---- helpers ----
-
-type Handler = (cmd: string, args: readonly string[], opts: RunOptions) => RunResult | undefined;
-const ok = (stdout = ""): RunResult => ({ code: 0, stdout, stderr: "" });
-const bad = (stderr = "failed", code = 1): RunResult => ({ code, stdout: "", stderr });
-const absent: RunResult = { code: 127, stdout: "", stderr: "not found", notFound: true };
-
-interface Call { cmd: string; args: readonly string[]; input?: string }
-
-function fakeRunner(handler: Handler): Runner & { calls: Call[] } {
-  const calls: Call[] = [];
-  return {
-    calls,
-    async run(cmd, args, opts = {}) {
-      calls.push({ cmd, args, ...(opts.input !== undefined ? { input: opts.input } : {}) });
-      return handler(cmd, args, opts) ?? ok();
-    },
-  };
-}
-
-/** A Mac with everything installed and logged in. */
-const healthyMac: Handler = (cmd, args) => {
-  if (cmd === "tailscale") {
-    return ok(JSON.stringify({
-      BackendState: "Running",
-      Self: { UserID: 1, HostName: "Mac-mini", DNSName: "mac-mini.tail1.ts.net.", TailscaleIPs: ["100.1.1.1"] },
-      User: { "1": { LoginName: "me@example.com" } },
-    }));
-  }
-  if (cmd === "security" && args[0] === "find-generic-password") return bad("not found", 44);
-  return undefined;
-};
-
-/** Healthy Mac with Tailscale running. */
-function scriptedIo(answers: { secrets?: string[]; confirms?: boolean[] } = {}): Io & { out: string[] } {
-  const out: string[] = [];
-  const secrets = [...(answers.secrets ?? [])];
-  const confirms = [...(answers.confirms ?? [])];
-  return {
-    out,
-    say: (l = "") => void out.push(l),
-    ask: async () => "",
-    askSecret: async () => secrets.shift() ?? "",
-    confirm: async () => confirms.shift() ?? false,
-  };
-}
-
-let root: string;
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "oasis-cli-"));
-});
-afterEach(() => rmSync(root, { recursive: true, force: true }));
-
-function makeCtx(runner: Runner, io: Io = scriptedIo(), over: Partial<CliContext> = {}): CliContext {
-  const env = { OASIS_HOME: join(root, "oasis"), OASIS_USER_HOME: join(root, "user"), PATH: "/usr/bin:/bin" };
-  return {
-    paths: resolvePaths(env),
-    runner,
-    io,
-    env,
-    clock: fixedClock(),
-    uid: 501,
-    nodePath: "/usr/local/bin/node",
-    entry: join(root, "repo", "daemon", "dist", "cli", "main.js"),
-    version: "0.0.0",
-    sleep: async () => {},
-    spawnDetached: () => {
-      throw new Error("tests never spawn a real daemon");
-    },
-    ...over,
-  };
-}
-
-// ---- paths ----
-
-describe("paths", () => {
-  it("roots everything under OASIS_HOME and never the real home", () => {
-    const p = resolvePaths({ OASIS_HOME: "/x/oasis" });
-    for (const v of [p.root, p.data, p.logs, p.workspaces, p.plist, p.binDir, p.app.current]) expect(v.startsWith("/x/oasis")).toBe(true);
-  });
-});
-
-// ---- checks ----
-
-describe("onboarding checks", () => {
-  it("passes on a healthy Mac", async () => {
-    const res = await runChecks(fakeRunner(healthyMac), "v25.8.1");
-    expect(blockingFailures(res)).toEqual([]);
-    expect(res.find((r) => r.id === "claude")?.status).toBe("ok");
-    expect(res.find((r) => r.id === "tailscale")?.status).toBe("ok");
-    expect(res.find((r) => r.id === "docker")?.status).toBe("ok");
-  });
-
-  it("blocks on old Node and on a missing git", async () => {
-    expect(checkNode("v22.1.0").status).toBe("missing");
-    const res = await runChecks(fakeRunner((c) => (c === "git" ? absent : undefined)), "v25.0.0");
-    expect(blockingFailures(res).map((r) => r.id)).toEqual(["git"]);
-  });
-
-  it("separates not installed, not logged in, and not signed in", async () => {
-    const runner = fakeRunner((cmd, args) => {
-      if (cmd === "gh" && args[0] === "auth") return bad();
-      if (cmd === "tailscale") return ok(JSON.stringify({ BackendState: "NeedsLogin" }));
-      if (cmd === "claude" && args[0] === "auth") return bad();
-      if (cmd === "docker") return absent;
-      return undefined;
-    });
-    const by = Object.fromEntries((await runChecks(runner, "v25.0.0")).map((r) => [r.id, r]));
-    expect(by.gh?.status).toBe("warn");
-    expect(by.tailscale?.status).toBe("warn");
-    expect(by.claude?.status).toBe("warn");
-    expect(by.codex?.status).toBe("ok");
-    expect(by.docker?.status).toBe("missing");
-    expect(by.docker?.required).toBe(false);
-    expect(by.agy?.status).toBe("warn");
-  });
-
-  it("treats an installed app with no CLI as installed, desktop app first in the hints", async () => {
-    const fs = { exists: (p: string) => p.startsWith("/Applications/Antigravity.app") || p.startsWith("/Applications/ChatGPT.app/Contents/Resources/codex"), list: () => [] };
-    const runner = fakeRunner((cmd, args) => {
-      if (cmd === "claude" || cmd === "agy" || cmd === "codex") return absent;
-      if (cmd === "/Applications/ChatGPT.app/Contents/Resources/codex") return args[0] === "--version" ? ok("codex-cli 0.150.0\n") : ok("Logged in using ChatGPT\n");
-      return undefined;
-    });
-    const by = Object.fromEntries((await runChecks(runner, "v25.0.0", { fs, home: "/Users/me" })).map((r) => [r.id, r]));
-    expect(by.claude).toMatchObject({ status: "missing", hint: expect.stringMatching(/^Install the Claude app/) });
-    expect(by.agy).toMatchObject({ status: "warn", appOnly: true, detail: "Antigravity app installed, no agy CLI", hint: expect.stringContaining("needs agy") });
-    expect(by.codex).toMatchObject({ status: "ok" });
-    expect(runner.calls.some((c) => c.cmd === "/Applications/ChatGPT.app/Contents/Resources/codex" && c.args[0] === "login")).toBe(true);
-    // No login action for an app whose CLI is missing: there is nothing to run.
-    expect(optionalCliActions([by.agy!, by.claude!], "/Users/me").map((a) => a.id)).toEqual(["install-claude", expect.stringMatching(/skills/)]);
-    const installSkills = optionalCliActions([by.agy!, by.claude!], "/Users/me", "/tmp/nonexistent-skills").find((a) => a.id === "install-skills");
-    expect(installSkills?.shell).toContain("https://github.com/Oasis-but-better/skills.git");
-    expect(installSkills?.shell).toContain("/Users/me/skills");
-  });
-
-  it("signs in with the bundled CLI's own path when PATH has none", async () => {
-    const bin = "/Applications/ChatGPT.app/Contents/Resources/codex";
-    const fs = { exists: (p: string) => p === bin, list: () => [] };
-    const runner = fakeRunner((cmd, args) => {
-      if (cmd === "codex") return absent;
-      if (cmd === bin) return args[0] === "--version" ? ok("codex-cli 0.150.0\n") : { code: 1, stdout: "", stderr: "Not logged in\n" };
-      return undefined;
-    });
-    const codex = (await runChecks(runner, "v25.0.0", { fs, home: "/Users/me" })).find((r) => r.id === "codex")!;
-    expect(codex).toMatchObject({ status: "warn", bin, hint: `Run: "${bin}" login` });
-    expect(optionalCliActions([codex], "/Users/me").find((a) => a.id === "login-codex")).toMatchObject({ cmd: bin, args: ["login"] });
-  });
-
-  it("reads Antigravity sign-in from /usage", async () => {
-    const usage = JSON.stringify({ status: "SUCCESS", response: "Gemini Models\tWeekly Limit Remaining\t100%\t2026-11-28T13:41:57Z\n" });
-    const runner = fakeRunner((cmd, args) => (cmd === "agy" && args[0] === "-p" ? ok(usage) : undefined));
-    const by = Object.fromEntries((await runChecks(runner, "v25.0.0")).map((r) => [r.id, r]));
-    expect(by.agy?.status).toBe("ok");
-    expect(agyUsageOk("not json")).toBe(false);
-    expect(agyUsageOk(JSON.stringify({ status: "ERROR", response: "" }))).toBe(false);
-  });
-
-  it("falls back to the Tailscale app binary", async () => {
-    const runner = fakeRunner((cmd) => {
-      if (cmd === "tailscale") return absent;
-      if (cmd.endsWith("/Tailscale")) return ok(JSON.stringify({ BackendState: "Running" }));
-      return undefined;
-    });
-    expect((await runChecks(runner, "v25.0.0")).find((r) => r.id === "tailscale")?.status).toBe("ok");
-  });
-});
-
-// ---- qr + onboarding ----
-
-describe("qr", () => {
-  it("renders a compact scannable Unicode QR block for oasis://connect URLs", () => {
-    const lines = renderQrLines("oasis://connect?host=mac-mini.tail1.ts.net");
-    expect(lines.length).toBeGreaterThan(10);
-    expect(new Set(lines.map((l) => l.length)).size).toBe(1);
-    expect(lines.join("")).toMatch(/[█▀▄ ]+/);
-  });
-});
-
-describe("pair link", () => {
-  it("adds the port only when the daemon is not on the default one", async () => {
-    expect((await tailnetStep(fakeRunner(healthyMac))).connectUrl).toBe("oasis://connect?host=mac-mini.tail1.ts.net");
-    expect((await tailnetStep(fakeRunner(healthyMac), 7880)).connectUrl).toBe("oasis://connect?host=mac-mini.tail1.ts.net%3A7880");
-  });
-});
-
-describe("onboarding", () => {
-  it("runs end to end, writes folders, plist, Tailscale QR link and setup marker", async () => {
-    const runner = fakeRunner(healthyMac);
-    const io = scriptedIo({ confirms: [true] });
-    const ctx = makeCtx(runner, io);
-    expect(isSetUp(ctx)).toBe(false);
-    expect(await runOnboarding(ctx)).toBe(true);
-    expect(isSetUp(ctx)).toBe(true);
-    for (const d of [ctx.paths.root, ctx.paths.data, ctx.paths.logs, ctx.paths.workspaces]) expect(existsSync(d)).toBe(true);
-    expect(existsSync(ctx.paths.plist)).toBe(true);
-    const joined = io.out.join("\n");
-    expect(joined).toContain("This Mac on your tailnet: mac-mini.tail1.ts.net");
-    expect(joined).toContain("oasis://connect?host=mac-mini.tail1.ts.net");
-    expect(joined).not.toContain("Pairing code");
-    expect(runner.calls.some((c) => c.cmd === "launchctl" && c.args[0] === "bootstrap")).toBe(true);
-  });
-
-  it("asks to check again while Tailscale is not running", async () => {
-    const off: Handler = (cmd, args, opts) => (cmd === "tailscale" ? ok(JSON.stringify({ BackendState: "NeedsLogin" })) : healthyMac(cmd, args, opts));
-    const io = scriptedIo({ confirms: [true, false] });
-    const ctx = makeCtx(fakeRunner(off), io, { spawnDetached: () => 1 });
-    expect(await runOnboarding(ctx)).toBe(true);
-    const joined = io.out.join("\n");
-    expect(joined).toContain("Open Tailscale and sign in");
-    expect(joined).not.toContain("Pairing code");
-  });
-
-  it("stops before touching anything when a required tool is missing", async () => {
-    const ctx = makeCtx(fakeRunner((c) => (c === "git" ? absent : healthyMac(c, [], {}))));
-    expect(await runOnboarding(ctx)).toBe(false);
-    expect(existsSync(ctx.paths.root)).toBe(false);
-    expect(isSetUp(ctx)).toBe(false);
-  });
-
-  it("bare `oasis` runs setup first, then shows status", async () => {
-    const io = scriptedIo({ confirms: [false, false] });
-    const ctx = makeCtx(fakeRunner(healthyMac), io, { spawnDetached: () => 1 });
-    expect(await runCli([], ctx)).toBe(0);
-    expect(isSetUp(ctx)).toBe(true);
-    io.out.length = 0;
-    expect(await runCli([], ctx)).toBe(0);
-    expect(io.out.join("\n")).toContain("daemon");
-    expect(io.out.join("\n")).toContain("autostart  off");
-  });
-});
-
-// ---- launchd ----
-
-describe("launchd plist", () => {
-  const spec = { nodePath: "/usr/local/bin/node", entry: "/o/app/current/daemon/dist/cli/main.js", logFile: "/o/logs/daemon.log", env: { PATH: "/a&b:/bin" } };
-
-  it("has label, program arguments, keep-alive and escaped env", () => {
-    const x = plistContent(spec);
-    expect(x).toContain(`<string>${LAUNCHD_LABEL}</string>`);
-    expect(x).toMatch(/<array>\s*<string>\/usr\/local\/bin\/node<\/string>\s*<string>\/o\/app\/current\/daemon\/dist\/cli\/main\.js<\/string>\s*<string>start<\/string>\s*<string>--foreground<\/string>\s*<\/array>/);
-    expect(x).toMatch(/<key>RunAtLoad<\/key>\s*<true\/>/);
-    expect(x).toMatch(/<key>KeepAlive<\/key>\s*<true\/>/);
-    expect(x).toContain("/a&amp;b:/bin");
-    expect(x).toContain("<key>StandardOutPath</key>");
-  });
-
-  it("autostart on writes and bootstraps; off boots out and removes", async () => {
-    const runner = fakeRunner(() => ok());
-    const ctx = makeCtx(runner);
-    expect((await autostartOn(ctx)).ok).toBe(true);
-    const text = readFileSync(ctx.paths.plist, "utf8");
-    expect(text).toContain(ctx.entry); // no `current` slot yet: falls back to this install
-    expect(text).toContain(join(ctx.paths.logs, "daemon.log"));
-    expect(runner.calls.at(-1)).toMatchObject({ cmd: "launchctl", args: ["bootstrap", "gui/501", ctx.paths.plist] });
-    expect((await autostartOff(ctx)).ok).toBe(true);
-    expect(existsSync(ctx.paths.plist)).toBe(false);
-    expect(runner.calls.at(-1)).toMatchObject({ cmd: "launchctl", args: ["bootout", `gui/501/${LAUNCHD_LABEL}`] });
-  });
-
-  it("reports a failed bootstrap", async () => {
-    const ctx = makeCtx(fakeRunner((_c, args) => (args[0] === "bootstrap" ? bad("Bootstrap failed: 5") : undefined)));
-    const r = await autostartOn(ctx);
-    expect(r.ok).toBe(false);
-    expect(r.message).toContain("Bootstrap failed");
-  });
-});
-
-// ---- pair ----
-
-describe("pair", () => {
-  it("prints the Tailscale deep link and no code, lists and revokes devices", async () => {
-    const io = scriptedIo();
-    const ctx = makeCtx(fakeRunner(healthyMac), io);
-    const { connectUrl } = await pairLink(ctx);
-    expect(connectUrl).toBe("oasis://connect?host=mac-mini.tail1.ts.net");
-    expect(io.out.join("\n")).not.toMatch(/pairing code|\b\d{6}\b/i);
-    expect(io.out.join("\n")).toContain("oasis://connect?host=mac-mini.tail1.ts.net");
-
-    const store = new Store({ dataDir: ctx.paths.data, clock: ctx.clock });
-    store.addToken("abcdef0123456789abcdef", "Hiten's iPhone");
+const root = tmpRoot();
+/** A workspace in the daemon's store, as the daemon would have written it. */
+function seed(ctx: CliContext, id: string, folder: string, hosts: { claude?: boolean; agy?: boolean } = {}): void {
+  const store = new Store({ dataDir: ctx.paths.data, clock: ctx.clock });
+  try {
+    store.upsert("workspaces", id, { id, name: id, folder, repos: [], archived: false, managed: false, hosts }, id);
+  } finally {
     store.close();
+  }
+}
+const read = (f: string) => JSON.parse(readFileSync(f, "utf8")) as Record<string, unknown>;
 
-    io.out.length = 0;
-    pairList(ctx);
-    expect(io.out.join("\n")).toContain("abcdef012345  Hiten's iPhone");
-    expect(pairRevoke(ctx, "abcdef").ok).toBe(true);
-    expect(pairRevoke(ctx, "abcdef").ok).toBe(false);
-    io.out.length = 0;
-    pairList(ctx);
-    expect(io.out.join("\n")).toContain("revoked");
+describe("args", () => {
+  it("--repo takes every token to the next flag", () => {
+    const a = parseArgs(["workspace", "new", "demo", "--repo", "me/a", "x/b", "--create", "me/c", "--public"]);
+    expect(a.positional).toEqual(["workspace", "new", "demo"]);
+    expect(a.flags.get("--repo")).toEqual(["me/a", "x/b"]);
+    expect(a.flags.get("--create")).toEqual(["me/c"]);
+    expect(a.flags.get("--public")).toBe(true);
   });
 });
 
-// ---- update ----
+describe("checks", () => {
+  it("node version gate", () => {
+    expect(checkNode("v25.1.0").status).toBe("ok");
+    expect(checkNode("v22.0.0").status).toBe("missing");
+  });
+  it("agy sign-in needs the usage line", () => {
+    expect(agyUsageOk(JSON.stringify({ status: "SUCCESS", response: "Limit Remaining: 9" }))).toBe(true);
+    expect(agyUsageOk("{}")).toBe(false);
+  });
+  it("a healthy Mac passes", async () => {
+    const r = await runChecks(fakeRunner(healthyMac), "v25.0.0");
+    expect(r.map((c) => c.status)).toEqual(r.map(() => "ok"));
+    expect(blockingFailures(r)).toEqual([]);
+  });
+  it("fixes follow the failures; installs need brew", async () => {
+    const r = await runChecks(
+      fakeRunner((cmd, a) => (["gh", "tailscale", "claude", "agy"].includes(cmd) || cmd.endsWith("/Tailscale") ? absent : healthyMac(cmd, a, {}))),
+      "v25.0.0",
+    );
+    expect(fixesFor(r).map((f) => f.id)).toEqual(["install-gh", "install-tailscale", "install-claude", "install-agy"]);
+    const noBrew = await runChecks(fakeRunner((cmd, a) => (cmd === "brew" || cmd === "gh" ? absent : healthyMac(cmd, a, {}))), "v25.0.0");
+    expect(fixesFor(noBrew)).toEqual([]);
+  });
+});
 
-describe("update", () => {
-  const COMMIT_1 = "1111111111111111111111111111111111111111";
-  const COMMIT_2 = "2222222222222222222222222222222222222222";
+describe("config", () => {
+  it("round trips and keeps unknown keys; a damaged file throws", () => {
+    const ctx = makeCtx(root.dir(), fakeRunner());
+    expect(readConfig(ctx.paths)).toEqual(defaultConfig());
+    writeConfig(ctx.paths, { ...defaultConfig(), claudePermissionMode: "plan" });
+    expect(readConfig(ctx.paths)).toMatchObject({ claudePermissionMode: "plan" });
+    writeFileSync(ctx.paths.configFile, "{nope");
+    expect(() => readConfig(ctx.paths)).toThrow(/not valid JSON/);
+  });
+});
 
-  /** git, npm and node simulated on the filesystem. `commit` and failure switches are mutable. */
-  function setup(opts: { buildFails?: boolean } = {}) {
-    const sim = { commit: COMMIT_1, buildFails: opts.buildFails ?? false, versionFails: false };
-    const runner = fakeRunner((cmd, args, o) => {
-      if (cmd === "git") {
-        const sub = args.slice(2);
-        if (sub[0] === "rev-parse") return ok(sim.commit + "\n");
-        if (sub[0] === "worktree" && sub[1] === "add") {
-          mkdirSync(join(String(sub[3]), "daemon"), { recursive: true });
-          return ok();
-        }
-        if (sub[0] === "worktree" && sub[1] === "remove") return ok();
-        return ok();
-      }
-      if (cmd === "npm" && args[0] === "run") {
-        if (sim.buildFails) return bad("tsc: error TS1000");
-        mkdirSync(join(o.cwd!, "dist", "cli"), { recursive: true });
-        writeFileSync(join(o.cwd!, "dist", "cli", "main.js"), "// build");
-        return ok();
-      }
-      if (cmd === "/usr/local/bin/node") return sim.versionFails ? bad("boom") : ok("0.0.0");
+describe("plist", () => {
+  it("renders a keep-alive job and escapes values", () => {
+    const x = plistContent({ label: "dev.oasis.claude.w", args: ["/usr/bin/env", "claude", "a&b"], workingDirectory: "/w", runAtLoad: true, keepAlive: true, throttleInterval: 30, logFile: "/l.log", env: { PATH: "/bin" } });
+    expect(x).toContain("<key>KeepAlive</key>\n  <true/>");
+    expect(x).toContain("<key>ThrottleInterval</key>\n  <integer>30</integer>");
+    expect(x).toContain("<string>a&amp;b</string>");
+    expect(x).toContain("<key>WorkingDirectory</key>\n  <string>/w</string>");
+    expect(x).not.toContain("StartInterval");
+  });
+});
+
+describe("trust files", () => {
+  it("claude: marks the folder trusted, keeps other keys, writes a backup", () => {
+    const f = join(root.dir(), ".claude.json");
+    writeFileSync(f, JSON.stringify({ numStartups: 3, projects: { "/other": { allowedTools: ["x"] } } }));
+    expect(trustClaudeWorkspace(f, "/w/one")).toBe(true);
+    expect(read(f)).toEqual({ numStartups: 3, projects: { "/other": { allowedTools: ["x"] }, "/w/one": { hasTrustDialogAccepted: true } } });
+    expect(read(f + BACKUP_SUFFIX)).toEqual({ numStartups: 3, projects: { "/other": { allowedTools: ["x"] } } });
+    expect(trustClaudeWorkspace(f, "/w/one")).toBe(false);
+  });
+  it("claude: keeps the existing keys of the project entry; a missing file is created without a backup", () => {
+    const f = join(root.dir(), "new", ".claude.json");
+    expect(trustClaudeWorkspace(f, "/w")).toBe(true);
+    expect(existsSync(f + BACKUP_SUFFIX)).toBe(false);
+    writeFileSync(f, JSON.stringify({ projects: { "/w": { allowedTools: ["a"], hasTrustDialogAccepted: false } } }));
+    trustClaudeWorkspace(f, "/w");
+    expect(read(f)).toEqual({ projects: { "/w": { allowedTools: ["a"], hasTrustDialogAccepted: true } } });
+  });
+  it("keeps a 0600 file 0600, and the backup too", () => {
+    const f = join(root.dir(), "private.json");
+    writeFileSync(f, JSON.stringify({ a: 1 }), { mode: 0o600 });
+    chmodSync(f, 0o600);
+    expect(trustClaudeWorkspace(f, "/w")).toBe(true);
+    expect(statSync(f).mode & 0o777).toBe(0o600);
+    expect(statSync(f + BACKUP_SUFFIX).mode & 0o777).toBe(0o600);
+  });
+  it("a file that is not JSON is left alone", () => {
+    const f = join(root.dir(), "bad.json");
+    writeFileSync(f, "{oops");
+    expect(() => trustClaudeWorkspace(f, "/w")).toThrow(/not valid JSON/);
+    expect(readFileSync(f, "utf8")).toBe("{oops");
+  });
+  it("agy: appends to trustedWorkspaces once", () => {
+    const f = join(root.dir(), "g", "settings.json");
+    mkdirSync(join(root.dir(), "g"));
+    writeFileSync(f, JSON.stringify({ theme: "dark", trustedWorkspaces: ["/a"] }));
+    expect(trustAgyWorkspace(f, "/b")).toBe(true);
+    expect(trustAgyWorkspace(f, "/b")).toBe(false);
+    expect(read(f)).toEqual({ theme: "dark", trustedWorkspaces: ["/a", "/b"] });
+    expect(read(f + BACKUP_SUFFIX)).toEqual({ theme: "dark", trustedWorkspaces: ["/a"] });
+  });
+});
+
+describe("oasis workspace", () => {
+  const ghWorld = fakeRunner((cmd, args) => {
+    if (cmd === "gh" && args[0] === "api" && args[1] === "user") return ok("me\n");
+    if (cmd === "gh" && args[0] === "api" && args[1] === "user/orgs") return ok("my-org\n");
+    return healthyMac(cmd, args, {});
+  });
+
+  it("new: clones what the owner owns, forks the rest, registers and starts the host", async () => {
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), ghWorld, io);
+    writeConfig(ctx.paths, { ...defaultConfig(), hosts: { claude: true, agy: true } });
+    const code = await runCli(["workspace", "new", "My Demo", "--repo", "me/mine", "my-org/team", "other/theirs"], ctx);
+    expect(code).toBe(0);
+    const folder = join(ctx.paths.workspaces, "my-demo");
+    const gh = ghWorld.calls.filter((c) => c.cmd === "gh" && c.args[0] === "repo");
+    expect(gh.map((c) => c.args.join(" "))).toEqual(["repo clone me/mine mine", "repo clone my-org/team team", "repo fork other/theirs --clone"]);
+    expect(gh[2]!.opts.cwd).toBe(folder);
+    expect(listWorkspaces(ctx).map((w) => [w.id, w.folder, w.hosts])).toEqual([["my-demo", folder, { claude: true, agy: true }]]);
+    expect(read(ctx.paths.claudeJson)).toEqual({ projects: { [folder]: { hasTrustDialogAccepted: true } } });
+    expect(read(ctx.paths.agySettings)).toEqual({ trustedWorkspaces: [folder] });
+    const plist = readFileSync(join(ctx.paths.launchAgents, "dev.oasis.claude.my-demo.plist"), "utf8");
+    expect(plist).toContain("<string>--spawn</string>\n    <string>same-dir</string>");
+    expect(plist).toContain("<string>acceptEdits</string>");
+    expect(ghWorld.lines().some((l) => l.startsWith("launchctl bootstrap"))).toBe(true);
+  });
+
+  it("new --create makes a private repo with gh; a clone failure removes the empty folder", async () => {
+    const r = fakeRunner((cmd, args) => (cmd === "gh" && args[1] === "clone" ? bad("not found") : cmd === "gh" && args[0] === "api" ? ok("me\n") : undefined));
+    const ctx = makeCtx(root.dir(), r);
+    expect(await runCli(["workspace", "new", "w", "--repo", "me/gone"], ctx)).toBe(1);
+    expect(existsSync(join(ctx.paths.workspaces, "w"))).toBe(false);
+    expect(listWorkspaces(ctx)).toEqual([]);
+    expect(await runCli(["workspace", "new", "w2", "--create", "me/fresh"], ctx)).toBe(0);
+    expect(r.lines()).toContain("gh repo create me/fresh --private --clone");
+  });
+
+  it("new refuses a bad slug and a taken name", async () => {
+    const ctx = makeCtx(root.dir(), ghWorld);
+    expect(await runCli(["workspace", "new", "w", "--repo", "../evil"], ctx)).toBe(1);
+    expect(await runCli(["workspace", "new", "w"], ctx)).toBe(0);
+    expect(await runCli(["workspace", "new", "w"], ctx)).toBe(1);
+  });
+
+  it("add registers a folder, list shows it, remove unregisters and keeps the files", async () => {
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), fakeRunner(), io);
+    const dir = join(root.dir(), "elsewhere", "proj");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "f.txt"), "x");
+    expect(await runCli(["workspace", "add", dir], ctx)).toBe(0);
+    expect(await runCli(["workspace", "list"], ctx)).toBe(0);
+    expect(io.out.join("\n")).toContain(`proj  ${dir}`);
+    expect(await runCli(["workspace", "remove", "proj"], ctx)).toBe(0);
+    expect(listWorkspaces(ctx)).toEqual([]);
+    expect(existsSync(join(dir, "f.txt"))).toBe(true);
+  });
+
+  it("remove --delete moves a clean folder to the Trash and refuses one with local work", async () => {
+    const ctx = makeCtx(root.dir(), fakeRunner());
+    const clean = join(root.dir(), "clean");
+    mkdirSync(clean);
+    await runCli(["workspace", "add", clean], ctx);
+    expect(await runCli(["workspace", "remove", "clean", "--delete"], ctx)).toBe(0);
+    expect(existsSync(clean)).toBe(false);
+    expect(existsSync(join(ctx.paths.trash, "clean"))).toBe(true);
+
+    const dirty = join(root.dir(), "dirty");
+    mkdirSync(dirty);
+    const git = (...a: string[]) => realRunner.run("git", a, { cwd: dirty });
+    await git("init", "-q");
+    writeFileSync(join(dirty, "new.txt"), "work");
+    await runCli(["workspace", "add", dirty], ctx);
+    expect(await runCli(["workspace", "remove", "dirty", "--delete"], ctx)).toBe(1);
+    expect(existsSync(dirty)).toBe(true);
+    expect(listWorkspaces(ctx).map((w) => w.id)).toEqual(["dirty"]);
+  });
+});
+
+describe("workspace host choice: flag, prompt, config default", () => {
+  const world = () => fakeRunner((cmd, args) => (cmd === "agy" && args[1] === "status" ? ok("not running") : healthyMac(cmd, args, {})));
+  const plist = (ctx: ReturnType<typeof makeCtx>, n: string) => existsSync(join(ctx.paths.launchAgents, `dev.oasis.claude.${n}.plist`));
+
+  it("flags win and nothing is asked", async () => {
+    const io = scriptedIo({ confirms: [true, true] });
+    const r = world();
+    const ctx = makeCtx(root.dir(), r, io);
+    writeConfig(ctx.paths, { ...defaultConfig(), hosts: { claude: true, agy: false } });
+    expect(await runCli(["workspace", "new", "a", "--no-claude", "--agy"], ctx)).toBe(0);
+    expect(plist(ctx, "a")).toBe(false);
+    expect(read(ctx.paths.agySettings)).toEqual({ trustedWorkspaces: [join(ctx.paths.workspaces, "a")] });
+    expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ claude: false, agy: true });
+    expect(r.lines()).toContain("agy remote-control start --name mac-mini");
+    expect(io.out.join("\n")).not.toContain("?");
+  });
+
+  it("without flags it asks per agent; the config default is the default answer", async () => {
+    const asked: [string, boolean | undefined][] = [];
+    const io = { ...scriptedIo(), confirm: async (q: string, d?: boolean) => (asked.push([q, d]), d ?? true) };
+    const ctx = makeCtx(root.dir(), world(), io);
+    writeConfig(ctx.paths, { ...defaultConfig(), hosts: { claude: true, agy: false } });
+    expect(await runCli(["workspace", "new", "b"], ctx)).toBe(0);
+    expect(asked.map(([q, d]) => [q.includes("Claude") ? "claude" : "agy", d])).toEqual([["claude", true], ["agy", false]]);
+    expect(plist(ctx, "b")).toBe(true);
+    expect(existsSync(ctx.paths.agySettings)).toBe(false);
+  });
+
+  it("an answer overrides the default, add resolves the same way, a running agy is not restarted", async () => {
+    const r = fakeRunner((cmd, args) => (cmd === "agy" && args[1] === "status" ? ok("running") : healthyMac(cmd, args, {})));
+    const ctx = makeCtx(root.dir(), r, scriptedIo({ confirms: [false, true] }));
+    const dir = join(root.dir(), "existing");
+    mkdirSync(dir);
+    expect(await runCli(["workspace", "add", dir], ctx)).toBe(0);
+    expect(plist(ctx, "existing")).toBe(false);
+    expect(read(ctx.paths.agySettings)).toEqual({ trustedWorkspaces: [dir] });
+    expect(r.lines().some((l) => l.startsWith("agy remote-control start"))).toBe(false);
+  });
+});
+
+describe("workspace commands with the daemon running", () => {
+  it("send the command over the daemon's connection, so the daemon emits it and the app can see it", async () => {
+    const base = makeCtx(root.dir(), fakeRunner(healthyMac));
+    mkdirSync(base.paths.root, { recursive: true });
+    const daemon = await startDaemon({
+      dataDir: base.paths.data, workspacesRoot: base.paths.workspaces, userHome: base.paths.userHome, port: 0,
+      machine: { id: "m", name: "m", host: "m", model: "Mac", version: "1" },
+    });
+    try {
+      const seen: string[] = [];
+      daemon.bus.on("state", (f) => void (f.entity === "workspace" && seen.push(f.id)));
+      writeFileSync(base.paths.pidFile, `${process.pid}\n`);
+      const ctx = { ...base, env: { ...base.env, OASIS_PORT: String(daemon.port) } };
+      ctx.paths = { ...base.paths };
+      const dir = join(root.dir(), "elsewhere");
+      mkdirSync(dir);
+      expect(await runCli(["workspace", "add", dir, "--no-claude", "--no-agy"], ctx)).toBe(0);
+      expect(seen).toEqual(["elsewhere"]);
+      expect(listWorkspaces(ctx).map((w) => w.id)).toEqual(["elsewhere"]);
+      expect(existsSync(join(ctx.paths.root, "cli-token"))).toBe(true);
+      expect(await runCli(["workspace", "remove", "elsewhere"], ctx)).toBe(0);
+      expect(seen).toEqual(["elsewhere", "elsewhere"]);
+      expect(existsSync(dir)).toBe(true);
+    } finally {
+      await daemon.close();
+    }
+  });
+});
+
+describe("oasis hosts", () => {
+  it("enable claude uses worktree for a git folder and the configured permission mode; disable removes the job", async () => {
+    const r = fakeRunner(healthyMac);
+    const ctx = makeCtx(root.dir(), r);
+    const dir = join(root.dir(), "repo");
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    writeConfig(ctx.paths, { ...defaultConfig(), claudePermissionMode: "plan" });
+    seed(ctx, "repo", dir);
+    expect(await runCli(["hosts", "enable", "claude", "--workspace", "repo"], ctx)).toBe(0);
+    const file = join(ctx.paths.launchAgents, "dev.oasis.claude.repo.plist");
+    const text = readFileSync(file, "utf8");
+    expect(text).toContain("<string>worktree</string>");
+    expect(text).toContain("<string>plan</string>");
+    expect(text).toContain("<key>ThrottleInterval</key>\n  <integer>30</integer>");
+    expect(readConfig(ctx.paths).hosts.claude).toBe(false);
+    expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ claude: true });
+    expect(await runCli(["hosts", "disable", "claude", "--workspace", "repo"], ctx)).toBe(0);
+    expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ claude: false });
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("without --workspace only the machine default changes", async () => {
+    const r = fakeRunner(healthyMac);
+    const ctx = makeCtx(root.dir(), r);
+    const dir = join(root.dir(), "repo");
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    seed(ctx, "repo", dir, { claude: true, agy: true });
+    expect(await runCli(["hosts", "disable", "claude"], ctx)).toBe(0);
+    expect(await runCli(["hosts", "disable", "agy"], ctx)).toBe(0);
+    expect(readConfig(ctx.paths).hosts).toEqual({ claude: false, agy: false });
+    expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ claude: true, agy: true });
+    expect(await runCli(["hosts", "enable", "claude"], ctx)).toBe(0);
+    expect(readConfig(ctx.paths).hosts.claude).toBe(true);
+    expect(existsSync(join(ctx.paths.launchAgents, "dev.oasis.claude.repo.plist"))).toBe(false);
+    expect(r.lines().filter((l) => l.startsWith("agy remote-control start") || l.startsWith("agy remote-control stop") || l.startsWith("launchctl bootstrap"))).toEqual([]);
+  });
+
+  it("agy enable and disable for a workspace wrap `agy remote-control`", async () => {
+    const r = fakeRunner();
+    const ctx = makeCtx(root.dir(), r);
+    seed(ctx, "repo", join(root.dir(), "repo"));
+    await runCli(["hosts", "enable", "agy", "--workspace", "repo"], ctx);
+    await runCli(["hosts", "status", "agy"], ctx);
+    await runCli(["hosts", "disable", "agy", "--workspace", "repo"], ctx);
+    expect(r.lines()).toEqual(["agy remote-control start --name mac-mini", "agy remote-control status", "agy remote-control stop"]);
+    expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ agy: false });
+  });
+});
+
+describe("oasis skills", () => {
+  it("passes mode and repo to the linker with HOME set to the user home", async () => {
+    const r = fakeRunner();
+    const ctx = makeCtx(root.dir(), r);
+    await runCli(["skills", "--check", "--repo", "/some/skills"], ctx);
+    await runCli(["skills"], ctx);
+    await runCli(["skills", "--uninstall"], ctx);
+    expect(r.calls.map((c) => c.args.slice(1))).toEqual([["--check"], [], ["--uninstall"]]);
+    expect(r.calls.every((c) => c.cmd === "bash" && c.args[0]!.endsWith("daemon/scripts/skills-link.sh"))).toBe(true);
+    expect(r.calls[0]!.opts.env).toMatchObject({ HOME: ctx.paths.userHome, OASIS_SKILLS_REPO: "/some/skills" });
+    expect(r.calls[1]!.opts.env).toMatchObject({ OASIS_SKILLS_REPO: join(ctx.paths.userHome, "skills") });
+  });
+
+  it("the linker itself: --check fails before install and passes after, in a temp HOME", async () => {
+    const home = join(root.dir(), "home");
+    const repo = join(root.dir(), "skills-repo");
+    for (const [d, files] of [["brain", ["SKILL.md", "AGENTS.md", "claude.md", "gemini.md", "codex.md"]], ["delivery", ["SKILL.md"]]] as const) {
+      mkdirSync(join(repo, d), { recursive: true });
+      for (const f of files) writeFileSync(join(repo, d, f), `${d} ${f}\n`);
+    }
+    mkdirSync(home);
+    const ctx = makeCtx(root.dir(), realRunner, scriptedIo(), { paths: { ...makeCtx(root.dir(), realRunner).paths, userHome: home } });
+    const run = (mode: string) => runCli(["skills", mode, "--repo", repo], ctx);
+    expect(await run("--check")).toBe(1);
+    expect(await run("install")).toBe(0);
+    expect(existsSync(join(home, ".claude", "skills", "delivery", "SKILL.md"))).toBe(true);
+    expect(readFileSync(join(home, ".claude", "CLAUDE.md"), "utf8")).toContain("brain/AGENTS.md");
+    expect(await run("--check")).toBe(0);
+    expect(await run("--uninstall")).toBe(0);
+    expect(existsSync(join(home, ".claude", "skills", "delivery"))).toBe(false);
+  });
+});
+
+describe("oasis update", () => {
+  it("--schedule on writes the daily LaunchAgent, off removes it", async () => {
+    const r = fakeRunner();
+    const ctx = makeCtx(root.dir(), r);
+    const file = join(ctx.paths.launchAgents, "dev.oasis.update.plist");
+    expect(await runCli(["update", "--schedule", "on"], ctx)).toBe(0);
+    const text = readFileSync(file, "utf8");
+    expect(text).toContain("<key>StartCalendarInterval</key>");
+    expect(text).toContain("<string>update</string>");
+    expect(r.lines().some((l) => l.startsWith("launchctl bootstrap gui/501"))).toBe(true);
+    expect(await runCli(["update", "--schedule", "off"], ctx)).toBe(0);
+    expect(existsSync(file)).toBe(false);
+    expect(await runCli(["update", "--schedule", "maybe"], ctx)).toBe(1);
+  });
+
+  it("runs every step; a failed step gives exit 1 and the others still run", async () => {
+    const r = fakeRunner((cmd, args) => {
+      if (cmd === "brew" && args[0] === "list") return args[2] === "gh" ? bad("", 1) : ok();
+      if (cmd === "brew" && args[0] === "upgrade") return args[2] === "git" ? bad("conflict") : ok();
+      if (cmd === "agy") return absent;
       return undefined;
     });
-    const ctx = makeCtx(runner);
-    mkdirSync(join(root, "repo"), { recursive: true }); // the source clone
-    return { sim, runner, ctx };
-  }
-
-  const restarts: string[] = [];
-  const okRestart = async () => (restarts.push("ok"), { ok: true, message: "restarted" });
-
-  beforeEach(() => void (restarts.length = 0));
-
-  it("first update stages slot a and points current at it", async () => {
-    const { ctx } = setup();
-    const r = await updateDaemon(ctx, { restart: okRestart, isRunning: () => true });
-    expect(r).toMatchObject({ ok: true, outcome: "updated", slot: "a", commit: COMMIT_1 });
-    expect(lstatSync(ctx.paths.app.current).isSymbolicLink()).toBe(true);
-    expect(readlinkSync(ctx.paths.app.current)).toBe(join(ctx.paths.app.slots, "a"));
-    expect(liveSlot(ctx.paths)).toBe("a");
-    expect(readState(ctx.paths)).toMatchObject({ live: "a", commit: COMMIT_1 });
-    expect(restarts).toHaveLength(1);
-  });
-
-  it("a second update builds in the idle slot and swaps to it; same commit is a no-op", async () => {
-    const { ctx, sim } = setup();
-    await updateDaemon(ctx, { restart: okRestart, isRunning: () => true });
-    expect((await updateDaemon(ctx, { restart: okRestart, isRunning: () => true })).outcome).toBe("current");
-    sim.commit = COMMIT_2;
-    const r = await updateDaemon(ctx, { restart: okRestart, isRunning: () => true });
-    expect(r).toMatchObject({ ok: true, slot: "b", commit: COMMIT_2 });
-    expect(liveSlot(ctx.paths)).toBe("b");
-    expect(readState(ctx.paths)).toMatchObject({ live: "b", previous: "a" });
-  });
-
-  it("a failed build leaves the live slot and symlink alone", async () => {
-    const { ctx, sim } = setup();
-    await updateDaemon(ctx, { restart: okRestart, isRunning: () => true });
-    sim.commit = COMMIT_2;
-    sim.buildFails = true;
-    const r = await updateDaemon(ctx, { restart: okRestart, isRunning: () => true });
-    expect(r.ok).toBe(false);
-    expect(r.message).toContain("build failed");
-    expect(liveSlot(ctx.paths)).toBe("a");
-    expect(readState(ctx.paths).commit).toBe(COMMIT_1);
-    expect(restarts).toHaveLength(1); // only the first update restarted
-  });
-
-  it("a build that does not start is not swapped in", async () => {
-    const { ctx, sim } = setup();
-    await updateDaemon(ctx, { restart: okRestart, isRunning: () => true });
-    sim.commit = COMMIT_2;
-    sim.versionFails = true;
-    const r = await updateDaemon(ctx, { restart: okRestart, isRunning: () => true });
-    expect(r.ok).toBe(false);
-    expect(liveSlot(ctx.paths)).toBe("a");
-  });
-
-  it("a failed restart rolls the symlink and state back and restarts the old version", async () => {
-    const { ctx, sim } = setup();
-    await updateDaemon(ctx, { restart: okRestart, isRunning: () => true });
-    sim.commit = COMMIT_2;
-    let calls = 0;
-    const flaky = async () => (++calls === 1 ? { ok: false, message: "exited right after start" } : { ok: true, message: "restarted" });
-    const r = await updateDaemon(ctx, { restart: flaky, isRunning: () => true });
-    expect(r).toMatchObject({ ok: false, rolledBack: true });
-    expect(calls).toBe(2);
-    expect(liveSlot(ctx.paths)).toBe("a");
-    expect(readState(ctx.paths)).toMatchObject({ live: "a", commit: COMMIT_1 });
-  });
-
-  it("a first update that fails to restart removes `current`", async () => {
-    const { ctx } = setup();
-    const r = await updateDaemon(ctx, { restart: async () => ({ ok: false, message: "nope" }), isRunning: () => true });
-    expect(r.rolledBack).toBe(true);
-    expect(existsSync(ctx.paths.app.current)).toBe(false);
-  });
-
-  it("does not restart a daemon that was not running", async () => {
-    const { ctx } = setup();
-    const r = await updateDaemon(ctx, { restart: okRestart, isRunning: () => false });
-    expect(r.ok).toBe(true);
-    expect(restarts).toHaveLength(0);
-  });
-
-  it("a held lock blocks a second update; a stale lock is taken over; the lock is released", async () => {
-    const { ctx } = setup();
-    mkdirSync(ctx.paths.app.dir, { recursive: true });
-    writeFileSync(ctx.paths.app.lock, JSON.stringify({ pid: 1, at: ctx.clock.now().toISOString() }));
-    const blocked = await updateDaemon(ctx, { restart: okRestart, isRunning: () => true });
-    expect(blocked.ok).toBe(false);
-    expect(blocked.message).toContain("another update is running");
-    expect(existsSync(ctx.paths.app.lock)).toBe(true); // not ours: left alone
-    (ctx.clock as unknown as { advance(ms: number): void }).advance(11 * 60_000);
-    const r = await updateDaemon(ctx, { restart: okRestart, isRunning: () => true });
-    expect(r.ok).toBe(true);
-    expect(existsSync(ctx.paths.app.lock)).toBe(false);
-  });
-
-  it("a failed fetch changes nothing", async () => {
-    const runner = fakeRunner((cmd, args) => (cmd === "git" && args[2] === "fetch" ? bad("no remote") : undefined));
-    const ctx = makeCtx(runner);
-    mkdirSync(join(root, "repo"), { recursive: true });
-    const r = await updateDaemon(ctx, { restart: okRestart, isRunning: () => true });
-    expect(r.ok).toBe(false);
-    expect(r.message).toContain("git fetch failed");
-    expect(existsSync(ctx.paths.app.slots)).toBe(false);
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), r, io);
+    mkdirSync(join(ctx.paths.userHome, "skills"), { recursive: true });
+    expect(await runCli(["update", "--no-fetch"], ctx)).toBe(1);
+    const lines = r.lines();
+    expect(lines).toContain("brew upgrade --formula node");
+    expect(lines).not.toContain("brew upgrade --formula gh");
+    expect(lines).toContain("brew upgrade --cask tailscale");
+    expect(lines).toContain("claude update");
+    expect(lines).toContain(`git -C ${join(ctx.paths.userHome, "skills")} pull --ff-only`);
+    expect(lines.some((l) => l.startsWith("bash ") && l.includes("skills-link.sh"))).toBe(true);
+    const text = io.out.join("\n");
+    expect(text).toContain("brew upgrade failed: git (conflict)");
+    expect(text).toContain("agy: not installed, skipped");
+    expect(text).toContain("build left no");
   });
 });
 
-// ---- logs ----
+describe("oasis setup", () => {
+  it("writes config and policy, turns on autostart and the hosts", async () => {
+    const r = fakeRunner((cmd, args) => (cmd === "agy" && args[0] === "remote-control" ? ok("not running") : healthyMac(cmd, args, {})));
+    const io = scriptedIo({ asks: ["server"] });
+    const ctx = makeCtx(root.dir(), r, io);
+    mkdirSync(join(ctx.paths.userHome, "skills"), { recursive: true });
+    const ws = join(root.dir(), "ws");
+    mkdirSync(ws);
+    seed(ctx, "ws", ws, { claude: true, agy: true });
 
-describe("logs", () => {
-  it("prints daemon.log lines and tails with -n; --follow prints new lines", async () => {
-    const ctx = makeCtx(fakeRunner(() => ok()));
+    expect(await runSetup(ctx)).toBe(true);
+    expect(readFileSync(ctx.paths.plist, "utf8")).toContain("<string>--foreground</string>");
+    expect(r.lines()).toContain(`launchctl bootstrap gui/501 ${ctx.paths.plist}`);
+    expect(readConfig(ctx.paths)).toMatchObject({ hosts: { claude: true, agy: true } });
+    expect(existsSync(ctx.paths.powerFile)).toBe(true);
+    expect(existsSync(join(ctx.paths.launchAgents, "dev.oasis.claude.ws.plist"))).toBe(true);
+    expect(r.lines()).toContain("agy remote-control start --name mac-mini");
+    expect(r.calls.some((c) => c.cmd === "bash")).toBe(true);
+    expect(io.out.join("\n")).toContain("sudo oasis power install");
+    // safe to rerun
+    expect(await runSetup(ctx)).toBe(true);
+  });
+
+  it("never signs in to claude or agy: prints the login command, still saves the host default", async () => {
+    const r = fakeRunner((cmd, args) => (cmd === "claude" && args[0] === "auth" ? bad("signed out") : healthyMac(cmd, args, {})));
+    const io = scriptedIo({ asks: ["skip"], confirms: [false, true, true] });
+    const ctx = makeCtx(root.dir(), r, io);
+    await runSetup(ctx);
+    expect(io.out.join("\n")).toContain("Sign in yourself: claude auth login");
+    expect(r.calls.some((c) => c.cmd === "claude" && c.args[0] === "auth" && c.opts.inherit)).toBe(false);
+    expect(readConfig(ctx.paths).hosts.claude).toBe(true);
+    expect(r.lines().some((l) => l.includes("dev.oasis.claude"))).toBe(false);
+  });
+
+  it("stops when node or git is missing", async () => {
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), fakeRunner((cmd, a) => (cmd === "git" ? absent : healthyMac(cmd, a, {}))), io);
+    expect(await runSetup(ctx)).toBe(false);
+    expect(io.out.join("\n")).toContain("Setup stopped: fix git");
+  });
+
+  it("runs an accepted fix with the terminal for sign-in flows", async () => {
+    const r = fakeRunner((cmd, args) => (cmd === "gh" && args[0] === "auth" ? bad("not logged in") : healthyMac(cmd, args, {})));
+    const ctx = makeCtx(root.dir(), r, scriptedIo({ asks: ["skip"], confirms: [true, false, false, false, false] }));
+    await runSetup(ctx);
+    const login = r.calls.find((c) => c.cmd === "gh" && c.args.join(" ") === "auth login");
+    expect(login?.opts.inherit).toBe(true);
+  });
+});
+
+describe("oasis doctor", () => {
+  it("passes on a healthy Mac and exits 1 on a problem", async () => {
+    const good = (): ReturnType<typeof fakeRunner> => fakeRunner((cmd, args) => (cmd === "bash" ? ok("CHECK PASS: no drift") : healthyMac(cmd, args, {})));
+    const io = scriptedIo();
+    expect(await runDoctor(makeCtx(root.dir(), good(), io))).toBe(0);
+    expect(io.out.at(-1)).toBe("all good");
+
+    const io2 = scriptedIo();
+    const drift = fakeRunner((cmd, args) => (cmd === "bash" ? { code: 1, stdout: "DRIFT /x: missing\nCHECK FAIL: 1 drift item(s)", stderr: "" } : healthyMac(cmd, args, {})));
+    expect(await runDoctor(makeCtx(root.dir(), drift, io2))).toBe(1);
+    expect(io2.out.join("\n")).toContain("DRIFT /x: missing");
+    expect(io2.out.at(-1)).toBe("1 problem");
+  });
+
+  it("flags a claude host that exited with Workspace not trusted, and a low disk", async () => {
+    const r = fakeRunner((cmd, args) => (cmd === "df" ? ok("h\n/dev/x 1 1 1048576 1% /\n") : cmd === "defaults" ? bad("no key") : cmd === "bash" ? ok() : healthyMac(cmd, args, {})));
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), r, io);
+    writeConfig(ctx.paths, { ...defaultConfig(), hosts: { claude: true, agy: false } });
+    seed(ctx, "w", "/w", { claude: true });
     mkdirSync(ctx.paths.logs, { recursive: true });
-    const file = join(ctx.paths.logs, "daemon.log");
-    writeFileSync(file, "line-1\nline-2\nline-3\n");
-    const lines: string[] = [];
-    await runLogs(ctx, {}, (l) => lines.push(l));
-    expect(lines).toEqual(["line-1", "line-2", "line-3"]);
-
-    const tail: string[] = [];
-    await runLogs(ctx, { tail: 1 }, (l) => tail.push(l));
-    expect(tail).toEqual(["line-3"]);
-
-    let polls = 0;
-    const followCtx = makeCtx(fakeRunner(() => ok()), scriptedIo(), {
-      sleep: async () => {
-        if (++polls === 1) writeFileSync(file, "line-1\nline-2\nline-3\nline-4\n");
-      },
-    });
-    const flines: string[] = [];
-    await runLogs(followCtx, { follow: true, shouldStop: () => polls >= 2 }, (l) => flines.push(l));
-    expect(flines).toEqual(["line-1", "line-2", "line-3", "line-4"]);
+    writeFileSync(join(ctx.paths.logs, "claude-w.log"), "Error: Workspace not trusted\n");
+    expect(await runDoctor(ctx)).toBe(1);
+    const text = io.out.join("\n");
+    expect(text).toContain("claude exited: Workspace not trusted");
+    expect(text).toContain("1.0 GB free");
+    expect(text).toContain("Auto-login");
   });
 });
 
-// ---- command routing ----
-
-describe("runCli", () => {
-  it("pair --revoke needs an id; unknown command fails; --version prints", async () => {
+describe("oasis main", () => {
+  it("prints help and rejects unknown commands", async () => {
     const io = scriptedIo();
-    const ctx = makeCtx(fakeRunner(() => ok()), io);
-    expect(await runCli(["pair", "--revoke"], ctx)).toBe(1);
-    expect(await runCli(["nope"], ctx)).toBe(1);
+    const ctx = makeCtx(root.dir(), fakeRunner(), io);
+    expect(await runCli([], ctx)).toBe(0);
     expect(await runCli(["--version"], ctx)).toBe(0);
-    expect(io.out).toContain("0.0.0");
-  });
-
-  it("stop with nothing running is fine and runs no launchctl without autostart", async () => {
-    const runner = fakeRunner(() => ok());
-    const ctx = makeCtx(runner);
-    expect(await runCli(["stop"], ctx)).toBe(0);
-    expect(runner.calls).toHaveLength(0);
+    expect(await runCli(["start"], ctx)).toBe(1);
+    expect(io.out.join("\n")).toContain("oasis doctor");
   });
 });
 
-describe("machine host", () => {
-  it("pins the LocalHostName on first run and keeps it after the network renames the Mac", async () => {
-    let name = "MacBook-Pro-1792";
-    const runner = fakeRunner((cmd) => (cmd === "scutil" ? ok(`${name}\n`) : undefined));
-    const ctx = makeCtx(runner);
-    mkdirSync(ctx.paths.root, { recursive: true });
-    expect(await machineHost(ctx)).toBe("MacBook-Pro-1792");
-    name = "MacBookPro";
-    expect(await machineHost(ctx)).toBe("MacBook-Pro-1792");
-  });
-});
-
-// ---- terminal ----
-
-describe("oasis terminal", () => {
-  const seeded = (over: Partial<CliContext> = {}) => {
+describe("per-command help", () => {
+  it.each(Object.keys(COMMAND_HELP))("`oasis %s --help` prints its own usage and an example", async (cmd) => {
     const io = scriptedIo();
-    const ctx = makeCtx(fakeRunner(healthyMac), io, { ...over });
-    const store = new Store({ dataDir: ctx.paths.data });
-    store.requestTerminal("nPhone", "iphone");
-    store.requestTerminal("nOld", "ipad");
-    store.requestTerminal("nNew", "ipad");
-    store.close();
-    return { ctx, io, read: <T,>(fn: (s: Store) => T): T => {
-      const s = new Store({ dataDir: ctx.paths.data });
-      try { return fn(s); } finally { s.close(); }
-    } };
-  };
-  const person = { tui: async () => {} } as unknown as Partial<CliContext>;
-
-  it("is off by default and creates nothing on a Mac that is not set up", async () => {
-    const io = scriptedIo();
-    const ctx = makeCtx(fakeRunner(healthyMac), io, person);
-    expect(await runCli(["terminal", "list"], ctx)).toBe(0);
-    expect(await runCli(["terminal", "on"], ctx)).toBe(1);
-    expect(io.out).toContain("Terminal: off");
-    expect(existsSync(ctx.paths.data)).toBe(false);
+    expect(await runCli([cmd, "--help"], makeCtx(root.dir(), fakeRunner(), io))).toBe(0);
+    const text = io.out.join("\n");
+    expect(text).toContain(`usage: oasis ${cmd}`);
+    expect(text).toContain("example: oasis ");
+    expect(text).not.toContain("one-time Mac setup");
   });
-
-  it("turns on and approves only for a person at a terminal", async () => {
-    const { ctx, read } = seeded();
-    expect(await runCli(["terminal", "on"], ctx)).toBe(1);
-    expect(await runCli(["terminal", "approve", "nPhone"], ctx)).toBe(1);
-    expect(read((s) => [s.terminalEnabled(), s.terminalNode("nPhone")!.status])).toEqual([false, "pending"]);
-    const at = { ...ctx, ...person };
-    expect(await runCli(["terminal", "on"], at)).toBe(0);
-    expect(await runCli(["terminal", "approve", "iphone"], at)).toBe(0);
-    expect(read((s) => [s.terminalEnabled(), s.terminalNode("nPhone")!.status])).toEqual([true, "approved"]);
-    expect(await runCli(["terminal", "revoke", "iphone"], ctx)).toBe(0);
-    expect(await runCli(["terminal", "off"], ctx)).toBe(0);
-    expect(read((s) => [s.terminalEnabled(), s.terminalNode("nPhone")!.status])).toEqual([false, "revoked"]);
-    const log = readFileSync(join(ctx.paths.logs, "daemon.log"), "utf8");
-    for (const l of ["terminal: on", 'approve node=nPhone name="iphone"', 'revoke node=nPhone name="iphone"', "terminal: off"]) expect(log).toContain(l);
-  });
-
-  it("refuses an unknown or ambiguous device", async () => {
-    const { ctx, read } = seeded(person);
-    expect(await runCli(["terminal", "approve", "ipad"], ctx)).toBe(1);
-    expect(await runCli(["terminal", "approve", "nobody"], ctx)).toBe(1);
-    expect(await runCli(["terminal", "approve"], ctx)).toBe(1);
-    expect(read((s) => s.listTerminalNodes().map((n) => n.status))).toEqual(["pending", "pending", "pending"]);
-    expect(await runCli(["terminal", "approve", "nNew"], ctx)).toBe(0);
-    expect(read((s) => s.terminalNode("nNew")!.status)).toBe("approved");
-  });
-
-  it("lists the devices", async () => {
-    const { ctx, io } = seeded();
-    await runCli(["terminal", "list"], ctx);
-    expect(io.out.join("\n")).toMatch(/pending +iphone +nPhone/);
+  it("`oasis help power`, no topic and an unknown topic", async () => {
+    const a = scriptedIo();
+    await runCli(["help", "power"], makeCtx(root.dir(), fakeRunner(), a));
+    expect(a.out.join("\n")).toBe(COMMAND_HELP.power);
+    const b = scriptedIo();
+    await runCli(["--help"], makeCtx(root.dir(), fakeRunner(), b));
+    expect(b.out.join("\n")).toContain("one-time Mac setup");
   });
 });

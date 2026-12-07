@@ -2,95 +2,69 @@
 // The `oasis` command. `runCli` takes a context so tests drive it without touching the real machine.
 
 import { closeSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { hostname } from "node:os";
 import { createInterface } from "node:readline";
-import { Writable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync, spawn } from "node:child_process";
 import { systemClock } from "../core/clock.ts";
-import type { CliContext, Io } from "./context.ts";
+import { flagStr, parseArgs } from "./args.ts";
 import { daemonRunning, restartDaemon, runDaemon, startDaemon, statusLines, stopDaemon } from "./daemonctl.ts";
 import { autostartOff, autostartOn } from "./launchd.ts";
 import { runLogs } from "./logs.ts";
-import { isSetUp, runOnboarding } from "./onboarding.ts";
 import { pairLink, pairList, pairRevoke } from "./pair.ts";
+import type { CliContext, Io } from "./context.ts";
+import { runDoctor } from "./doctor.ts";
+import { runHosts } from "./hosts.ts";
 import { resolvePaths } from "./paths.ts";
+import { runPower } from "./power.ts";
+import { COMMAND_HELP } from "./help.ts";
 import { realRunner } from "./runner.ts";
-import { runTerminal } from "./terminal.ts";
-import { updateDaemon } from "./update.ts";
+import { runSetup } from "./setup.ts";
+import { runSkills } from "./skillsCmd.ts";
+import { runUpdate } from "./updateCmd.ts";
+import { runWorkspace } from "./workspaceCmd.ts";
+import { expandPath } from "../workspace/manager.ts";
 
-export const HELP = `oasis: the Oasis Mac & workspace manager
+export const HELP = `oasis: one-time Mac setup, power policy, updates, skills and workspaces
 
-  oasis                      terminal UI: setup on a new Mac, then workspaces & settings
-                             (without a terminal: set up or show status)
-  oasis setup                run the setup again
-  oasis start [--foreground] start the daemon (detached by default)
+  oasis setup                install and check tools, link skills, write config, offer power and hosts
+  oasis start [--foreground] start the daemon the iPhone app connects to (detached by default)
   oasis stop | restart | status
   oasis logs [--follow] [-n <lines>]   daemon log output
   oasis pair [--list] [--revoke <id>]   Tailscale QR link, paired devices
-  oasis terminal on|off|list            iPhone terminal on this Mac (off by default)
-  oasis terminal approve|revoke <device>
-  oasis update [--ref <git-ref>] [--no-fetch]   build the new version into the idle slot, swap, restart
-  oasis autostart on|off     launchd agent: start at login, restart after a crash
-  oasis mcp-mail             MCP server for agents over stdio (the daemon starts it for each run)
+  oasis autostart on|off     launchd agent: start the daemon at login, restart after a crash
+  oasis doctor               check tools, sign-ins, skills, power, launchd jobs, disk (exit 1 on a problem)
+  oasis update [--ref <git-ref>] [--no-fetch]   upgrade tools, agents, skills, and Oasis itself
+  oasis update --schedule on|off                daily update LaunchAgent
+  oasis skills [install|--check|--uninstall] [--repo <path>]   link skills into the agents (default repo ~/skills)
+  oasis workspace new <name> [--repo owner/name ...] [--create owner/name] [--public]
+  oasis workspace add <path> [--name <name>] | list | remove <name> [--delete]
+  oasis hosts [status|enable|disable] [claude|agy] [--workspace <name>]
+                             without --workspace: changes only the machine default in config
+  oasis power [status|set <profile>|rule ...|install|uninstall]
 `;
-
-interface Args {
-  positional: string[];
-  flags: Map<string, string | true>;
-}
-
-const VALUE_FLAGS = new Set(["--revoke", "--ref", "-n"]);
-
-export function parseArgs(argv: readonly string[]): Args {
-  const positional: string[] = [];
-  const flags = new Map<string, string | true>();
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]!;
-    if (a.startsWith("-") && a.length > 1) {
-      if (VALUE_FLAGS.has(a)) flags.set(a, argv[++i] ?? "");
-      else flags.set(a, true);
-    } else positional.push(a);
-  }
-  return { positional, flags };
-}
-
-const flagStr = (a: Args, name: string) => {
-  const v = a.flags.get(name);
-  return typeof v === "string" && v !== "" ? v : undefined;
-};
 
 export async function runCli(argv: readonly string[], ctx: CliContext): Promise<number> {
   const args = parseArgs(argv);
   const [cmd, sub, arg] = args.positional;
   const { io } = ctx;
-  const report = (r: { ok: boolean; message: string }) => {
-    io.say(r.message);
-    return r.ok ? 0 : 1;
-  };
+  const report = (r: { ok: boolean; message: string }) => (io.say(r.message), r.ok ? 0 : 1);
 
   if (args.flags.has("--version") || cmd === "version") {
     io.say(ctx.version);
     return 0;
   }
-  if (args.flags.has("--help") || args.flags.has("-h") || cmd === "help") {
-    io.say(HELP);
+  if (cmd === undefined || args.flags.has("--help") || args.flags.has("-h") || cmd === "help") {
+    const topic = cmd === "help" ? sub : cmd;
+    io.say((topic !== undefined && COMMAND_HELP[topic]) || HELP);
     return 0;
   }
 
   switch (cmd) {
-    case undefined:
-      if (ctx.tui) return ctx.tui();
-      if (!isSetUp(ctx)) return (await runOnboarding(ctx)) ? 0 : 1;
-      for (const l of statusLines(ctx)) io.say(l);
-      return 0;
     case "setup":
-      if (ctx.tui) return ctx.tui("setup");
-      return (await runOnboarding(ctx)) ? 0 : 1;
+      return (await runSetup(ctx)) ? 0 : 1;
     case "start":
-      if (args.flags.has("--foreground")) {
-        await runDaemon(ctx);
-        return 0;
-      }
+      if (args.flags.has("--foreground")) return (await runDaemon(ctx), 0);
       return report(await startDaemon(ctx));
     case "stop":
       return report(await stopDaemon(ctx));
@@ -101,30 +75,17 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
       return 0;
     case "logs": {
       const n = flagStr(args, "-n");
-      await runLogs(ctx, {
-        follow: args.flags.has("--follow") || args.flags.has("-f"),
-        ...(n !== undefined ? { tail: Number(n) } : {}),
-      });
+      await runLogs(ctx, { follow: args.flags.has("--follow") || args.flags.has("-f"), ...(n !== undefined ? { tail: Number(n) } : {}) });
       return 0;
     }
     case "pair": {
       if (args.flags.has("--list")) return (pairList(ctx), 0);
-      const revoke = flagStr(args, "--revoke");
-      if (args.flags.has("--revoke")) return revoke ? report(pairRevoke(ctx, revoke)) : (io.say("usage: oasis pair --revoke <id>"), 1);
+      if (args.flags.has("--revoke")) {
+        const id = flagStr(args, "--revoke");
+        return id ? report(pairRevoke(ctx, id)) : (io.say("usage: oasis pair --revoke <id>"), 1);
+      }
       await pairLink(ctx);
       return 0;
-    }
-    case "terminal":
-      return runTerminal(ctx, sub, arg);
-    case "update": {
-      const ref = flagStr(args, "--ref");
-      const r = await updateDaemon(ctx, {
-        ...(ref ? { ref } : {}),
-        noFetch: args.flags.has("--no-fetch"),
-        restart: () => restartDaemon(ctx),
-        isRunning: () => daemonRunning(ctx),
-      });
-      return report(r);
     }
     case "autostart":
       if (sub === "on") {
@@ -134,9 +95,21 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
       if (sub === "off") return report(await autostartOff(ctx));
       io.say("usage: oasis autostart on|off");
       return 1;
-    case "mcp-mail":
-      // stdout belongs to the MCP protocol: no io.say here.
-      return (await import("../mcp/server.ts")).runMcpMail(ctx.env);
+    case "doctor":
+      return runDoctor(ctx);
+    case "update":
+      return runUpdate(ctx, args);
+    case "skills": {
+      const repo = flagStr(args, "--repo");
+      const mode = sub ?? (args.flags.has("--check") ? "--check" : args.flags.has("--uninstall") ? "--uninstall" : "install");
+      return (await runSkills(ctx, { mode, ...(repo ? { repo: expandPath(repo, ctx.paths.userHome) } : {}) })).code;
+    }
+    case "workspace":
+      return runWorkspace(ctx, args);
+    case "hosts":
+      return runHosts(ctx, sub, arg, flagStr(args, "--workspace"));
+    case "power":
+      return runPower(ctx, args.positional.slice(1));
     default:
       io.say(`unknown command: ${cmd}`);
       io.say(HELP);
@@ -145,28 +118,11 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
 }
 
 function terminalIo(): Io {
-  let muted = false;
-  const output = new Writable({
-    write(chunk, _enc, cb) {
-      if (!muted) process.stdout.write(chunk);
-      cb();
-    },
-  });
   let rl: ReturnType<typeof createInterface> | undefined;
-  const line = () => (rl ??= createInterface({ input: process.stdin, output, terminal: Boolean(process.stdin.isTTY) }));
-  const ask = (q: string) => new Promise<string>((res) => line().question(q, res));
+  const ask = (q: string) => new Promise<string>((res) => (rl ??= createInterface({ input: process.stdin, output: process.stdout })).question(q, res));
   return {
     say: (text = "") => console.log(text),
-    write: (text) => void process.stdout.write(text),
     ask,
-    async askSecret(q) {
-      const answer = new Promise<string>((res) => line().question(q, res));
-      muted = true;
-      const value = await answer;
-      muted = false;
-      process.stdout.write("\n");
-      return value;
-    },
     async confirm(q, defaultYes = true) {
       const a = (await ask(`${q} ${defaultYes ? "[Y/n]" : "[y/N]"} `)).trim().toLowerCase();
       return a === "" ? defaultYes : a.startsWith("y");
@@ -185,18 +141,17 @@ function buildVersion(pkg: string): string {
 }
 
 export function realContext(): CliContext {
-  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-  const entry = realpathSync(fileURLToPath(import.meta.url));
   const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
-  const ctx: CliContext = {
+  return {
     paths: resolvePaths(process.env),
     runner: realRunner,
     io: terminalIo(),
     env: process.env,
     clock: systemClock,
     uid: process.getuid?.() ?? 501,
+    hostname: hostname().replace(/\.local$/, ""),
     nodePath: process.execPath,
-    entry,
+    entry: realpathSync(fileURLToPath(import.meta.url)),
     version: buildVersion(pkg.version),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     spawnDetached(cmd, args, logFile, env) {
@@ -207,14 +162,11 @@ export function realContext(): CliContext {
       return child.pid ?? 0;
     },
   };
-  if (interactive) ctx.tui = async (screen) => (await import("../tui/run.tsx")).runTui(ctx, screen);
-  return ctx;
 }
 
 const invoked = process.argv[1] !== undefined && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url;
 if (invoked) {
-  const ctx = realContext();
-  runCli(process.argv.slice(2), ctx).then(
+  runCli(process.argv.slice(2), realContext()).then(
     (code) => process.exit(code),
     (e: unknown) => {
       console.error(`oasis: ${(e as Error).message}`);

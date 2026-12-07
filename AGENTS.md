@@ -1,36 +1,26 @@
 # AGENTS.md
 
-Oasis: a daemon on each Mac manages local workspaces and git repositories; the iPhone app is the remote interface. Read [README.md](README.md) first, then the folder you work in.
+Oasis: a CLI that sets up one Mac (tools, power policy, updates, skills links, workspaces and the agents' remote-control hosts), a daemon the iPhone app connects to, and that app. It runs no agents. Read [README.md](README.md) first, then the folder you work in.
 
 ## Layout
 
-- `ios/` — the Oasis iPhone app (Inbox, Workspace, Settings), live over Tailscale or localhost. [ios/README.md](ios/README.md)
-- `daemon/` — Mac backend and TUI (`oasis`). [daemon/README.md](daemon/README.md)
-- `docs/` — the daemon–app contract. [docs/README.md](docs/README.md)
+- `daemon/` — the CLI (`oasis`) and the daemon, TypeScript on Node 25. [daemon/README.md](daemon/README.md)
+- `ios/` — the iPhone app. [ios/README.md](ios/README.md)
+- `docs/` — the daemon–app contract and specs. [docs/README.md](docs/README.md)
+- `install.sh` — builds the CLI and writes the `oasis` shim.
 
 ## Rules
 
 - Do not commit, push or branch unless the user asks.
-- `docs/` is the contract. A change to an event, command or link behavior updates the doc in the same change.
-- Never commit credentials. GitHub auth, CLI logins, and pairing tokens stay on the Mac.
-- The old harness lives only on GitHub (`Oasis-but-better/oasis-deprecated`): read it there for reference, never import from it.
+- `docs/protocol.md` is the contract. A change to an event, command or link behavior updates the doc in the same change.
+- Every external program (`brew`, `gh`, `git`, `launchctl`, `pmset`, `claude`, `agy`) goes through the `Runner` in `daemon/src/cli/runner.ts`. Tests use a fake runner and a temp HOME. Never run real `pmset`, `sudo`, `launchctl`, `brew` or `gh repo clone` in a test, and never edit the real `~/.claude.json` or `~/.gemini`.
+- A change to a command or to the config file updates `README.md` and `daemon/README.md` in the same change.
+- Never commit credentials. Sign-ins for GitHub, Claude and Antigravity belong to the owner; the CLI prints the login command and never signs in.
+- Skills come from `Oasis-but-better/skills` (`~/skills`). `oasis skills` is the linker; the repo no longer carries its own installer.
 
-## Skills
-
-Playbooks and skills come from `Oasis-but-better/skills` (`~/skills`, installed into `~/.agents/skills`). Use them by name: `feature`, `bugfix`, `hotfix`, `refactor`, `review`, `investigate`, `docs`, `chore` for the task; `xcode` for builds, simulators and devices; `design-system` for any UI. This file keeps only what is this project's own.
-
-## App design rules
-
-- Fonts: Plus Jakarta Sans, DM Mono and Bitter; the Bitter serif only for greetings and empty states. Tokens follow the global design system (the `design-system` skill in `~/skills`).
-- Icons: grey Iconoir. Accent: marine in light mode, butter in dark mode. Pastel red for destructive actions.
-- Native Liquid Glass for header circles and menus. `ios/` puts Inbox, Workspace and Settings in a native bottom tab bar; Mac details live in Settings.
-- Main text 16 pt; every font scales with Dynamic Type, capped at xSmall to accessibility2.
-
-## Build the app
-
-One app, `ios/` (scheme `Oasis`, bundle `dev.oasis.app`; tests in `OasisTests`):
+## Verify
 
 ```sh
-cd ios && xcodegen generate
-xcodebuild -project Oasis.xcodeproj -scheme Oasis -destination 'generic/platform=iOS Simulator' -derivedDataPath build build -quiet
+scripts/verify.sh --fast   # typecheck + tests
+scripts/verify.sh --full   # also builds and tests the iOS app; prints VERIFY PASS or VERIFY FAIL
 ```

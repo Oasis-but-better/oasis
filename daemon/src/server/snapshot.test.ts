@@ -17,15 +17,11 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-describe("removed provider (Gemini CLI) & workspace_root", () => {
-  it("filters inactive provider rows cleanly and includes workspace_root", () => {
-    store.upsert("settings", "global", { worker_homes: { gemini: "~/g", codex: "~/.codex" } });
-    store.upsert("limits", "gemini", { provider: "gemini", windows: [], read_at: "2026-11-25T00:00:00Z" });
-    store.upsert("limits", "kimi", { provider: "kimi", windows: [], read_at: "2026-11-25T00:00:00Z" });
-    store.upsert("limits", "claude-code", { provider: "claude-code", windows: [], read_at: "2026-11-25T00:00:00Z" });
+describe("removed providers & workspace_root", () => {
+  it("drops removed providers from worker_homes and includes workspace_root", () => {
+    store.upsert("settings", "global", { worker_homes: { gemini: "~/g", codex: "~/.codex", "claude-code": "~/.claude-work" } });
     const s = buildSnapshot(store, { id: "m", name: "m", model: "m", version: "1", workspace_root: "/Users/h/Workspaces" });
     expect(s.machine.workspace_root).toBe("/Users/h/Workspaces");
-    expect(s.settings.worker_homes).toEqual({ codex: "~/.codex" });
-    expect(s.plan_limits.map((l) => l.provider)).toEqual(["claude-code"]);
+    expect(s.settings.worker_homes).toEqual({ "claude-code": "~/.claude-work" });
   });
 });

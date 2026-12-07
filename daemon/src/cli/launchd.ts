@@ -1,85 +1,131 @@
-// launchd LaunchAgent: autostart and restart after a crash. Written and loaded only by `oasis autostart`.
+// launchd jobs: plist generation (pure), then write + load. Used for the update schedule,
+// the Claude hosts (LaunchAgents) and the power tick (LaunchDaemon).
 
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { chownSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
 import type { CliContext } from "./context.ts";
 import { LAUNCHD_LABEL } from "./paths.ts";
-import { daemonEntry } from "./slots.ts";
+import { cliEntry } from "./slots.ts";
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 export interface PlistSpec {
-  nodePath: string;
-  entry: string;
+  label: string;
+  args: string[];
   logFile: string;
-  /** Environment for the daemon. PATH is captured at setup; launchd's own PATH is minimal. */
-  env: Record<string, string>;
+  /** Environment. PATH is captured at setup; launchd's own PATH is minimal. */
+  env?: Record<string, string>;
+  workingDirectory?: string;
+  runAtLoad?: boolean;
+  keepAlive?: boolean;
+  throttleInterval?: number;
+  /** Run every N seconds. */
+  startInterval?: number;
+  /** Run daily at this time. */
+  startCalendar?: { hour: number; minute: number };
 }
 
 export function plistContent(spec: PlistSpec): string {
-  const args = [spec.nodePath, spec.entry, "start", "--foreground"];
-  const env = Object.entries(spec.env)
-    .map(([k, v]) => `    <key>${esc(k)}</key>\n    <string>${esc(v)}</string>`)
-    .join("\n");
+  const entry = (k: string, v: string) => `  <key>${k}</key>\n  ${v}`;
+  const rows = [
+    entry("Label", `<string>${esc(spec.label)}</string>`),
+    entry("ProgramArguments", `<array>\n${spec.args.map((a) => `    <string>${esc(a)}</string>`).join("\n")}\n  </array>`),
+    ...(spec.workingDirectory ? [entry("WorkingDirectory", `<string>${esc(spec.workingDirectory)}</string>`)] : []),
+    ...(spec.runAtLoad ? [entry("RunAtLoad", "<true/>")] : []),
+    ...(spec.keepAlive ? [entry("KeepAlive", "<true/>")] : []),
+    ...(spec.throttleInterval ? [entry("ThrottleInterval", `<integer>${spec.throttleInterval}</integer>`)] : []),
+    ...(spec.startInterval ? [entry("StartInterval", `<integer>${spec.startInterval}</integer>`)] : []),
+    ...(spec.startCalendar
+      ? [entry("StartCalendarInterval", `<dict>\n    <key>Hour</key>\n    <integer>${spec.startCalendar.hour}</integer>\n    <key>Minute</key>\n    <integer>${spec.startCalendar.minute}</integer>\n  </dict>`)]
+      : []),
+    entry("StandardOutPath", `<string>${esc(spec.logFile)}</string>`),
+    entry("StandardErrorPath", `<string>${esc(spec.logFile)}</string>`),
+    ...(spec.env && Object.keys(spec.env).length > 0
+      ? [entry("EnvironmentVariables", `<dict>\n${Object.entries(spec.env).map(([k, v]) => `    <key>${esc(k)}</key>\n    <string>${esc(v)}</string>`).join("\n")}\n  </dict>`)]
+      : []),
+  ];
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key>
-  <string>${LAUNCHD_LABEL}</string>
-  <key>ProgramArguments</key>
-  <array>
-${args.map((a) => `    <string>${esc(a)}</string>`).join("\n")}
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>ThrottleInterval</key>
-  <integer>10</integer>
-  <key>StandardOutPath</key>
-  <string>${esc(spec.logFile)}</string>
-  <key>StandardErrorPath</key>
-  <string>${esc(spec.logFile)}</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-${env}
-  </dict>
+${rows.join("\n")}
 </dict>
 </plist>
 `;
 }
 
-export function plistSpec(ctx: CliContext): PlistSpec {
+/** The environment every job gets: PATH plus the Oasis path overrides. */
+export function jobEnv(ctx: CliContext): Record<string, string> {
   const env: Record<string, string> = { PATH: ctx.env.PATH ?? "/usr/bin:/bin:/usr/sbin:/sbin" };
-  for (const k of ["OASIS_HOME", "OASIS_USER_HOME", "OASIS_PORT"]) {
+  for (const k of ["OASIS_HOME", "OASIS_USER_HOME"]) {
     const v = ctx.env[k];
     if (v) env[k] = v;
   }
-  return { nodePath: ctx.nodePath, entry: daemonEntry(ctx), logFile: `${ctx.paths.logs}/daemon.log`, env };
+  if (!env.OASIS_USER_HOME && !env.OASIS_HOME) env.OASIS_USER_HOME = ctx.paths.userHome;
+  return env;
 }
 
-export function autostartEnabled(ctx: CliContext): boolean {
-  return existsSync(ctx.paths.plist);
+/** `mkdir -p`; under sudo, the folders it creates belong to the invoking user (SUDO_UID:SUDO_GID), as the files do. */
+export function mkdirOwned(dir: string, env: NodeJS.ProcessEnv): void {
+  const first = mkdirSync(dir, { recursive: true });
+  if (!first || !env.SUDO_UID || !env.SUDO_GID) return;
+  const rel = relative(first, dir);
+  let at = first;
+  chownSync(at, Number(env.SUDO_UID), Number(env.SUDO_GID));
+  for (const part of rel ? rel.split(sep) : []) chownSync((at = join(at, part)), Number(env.SUDO_UID), Number(env.SUDO_GID));
 }
 
-const domain = (ctx: CliContext) => `gui/${ctx.uid}`;
+export type Domain = "user" | "system";
+const target = (ctx: CliContext, d: Domain) => (d === "system" ? "system" : `gui/${ctx.uid}`);
+
+export const jobLoaded = async (ctx: CliContext, label: string, d: Domain = "user"): Promise<boolean> =>
+  (await ctx.runner.run("launchctl", ["print", `${target(ctx, d)}/${label}`])).code === 0;
+
+/** Write the plist, then load it (unloading an older copy first). */
+export async function installJob(ctx: CliContext, plistFile: string, spec: PlistSpec, d: Domain = "user"): Promise<{ ok: boolean; message: string }> {
+  mkdirSync(dirname(plistFile), { recursive: true });
+  mkdirOwned(dirname(spec.logFile), ctx.env);
+  writeFileSync(plistFile, plistContent(spec));
+  await ctx.runner.run("launchctl", ["bootout", `${target(ctx, d)}/${spec.label}`]);
+  const r = await ctx.runner.run("launchctl", ["bootstrap", target(ctx, d), plistFile]);
+  return r.code === 0
+    ? { ok: true, message: `${spec.label} loaded` }
+    : { ok: false, message: `launchctl bootstrap ${spec.label} failed: ${r.stderr.trim() || `exit ${r.code}`}` };
+}
+
+/** Unload and remove. A job that is not there is fine. */
+export async function removeJob(ctx: CliContext, plistFile: string, label: string, d: Domain = "user"): Promise<boolean> {
+  const had = existsSync(plistFile);
+  await ctx.runner.run("launchctl", ["bootout", `${target(ctx, d)}/${label}`]);
+  rmSync(plistFile, { force: true });
+  return had;
+}
+
+// ---- the daemon's autostart (`oasis autostart`) ----
+
+export const autostartEnabled = (ctx: CliContext): boolean => existsSync(ctx.paths.plist);
+
+export function daemonPlistSpec(ctx: CliContext): PlistSpec {
+  const env = jobEnv(ctx);
+  for (const k of ["OASIS_PORT"]) if (ctx.env[k]) env[k] = ctx.env[k]!;
+  return {
+    label: LAUNCHD_LABEL,
+    args: [ctx.nodePath, cliEntry(ctx), "start", "--foreground"],
+    logFile: `${ctx.paths.logs}/daemon.log`,
+    env,
+    runAtLoad: true,
+    keepAlive: true,
+    throttleInterval: 10,
+  };
+}
 
 /** Write the plist and load it. launchd starts the daemon at load. */
 export async function autostartOn(ctx: CliContext): Promise<{ ok: boolean; message: string }> {
-  mkdirSync(dirname(ctx.paths.plist), { recursive: true });
-  mkdirSync(ctx.paths.logs, { recursive: true });
-  writeFileSync(ctx.paths.plist, plistContent(plistSpec(ctx)));
-  // Reload cleanly if an older copy is loaded.
-  await ctx.runner.run("launchctl", ["bootout", `${domain(ctx)}/${LAUNCHD_LABEL}`]);
-  const r = await ctx.runner.run("launchctl", ["bootstrap", domain(ctx), ctx.paths.plist]);
-  return r.code === 0
-    ? { ok: true, message: "autostart on" }
-    : { ok: false, message: `launchctl bootstrap failed: ${r.stderr.trim() || `exit ${r.code}`}` };
+  const r = await installJob(ctx, ctx.paths.plist, daemonPlistSpec(ctx));
+  return r.ok ? { ok: true, message: "autostart on" } : r;
 }
 
 export async function autostartOff(ctx: CliContext): Promise<{ ok: boolean; message: string }> {
-  await ctx.runner.run("launchctl", ["bootout", `${domain(ctx)}/${LAUNCHD_LABEL}`]);
-  rmSync(ctx.paths.plist, { force: true });
+  await removeJob(ctx, ctx.paths.plist, LAUNCHD_LABEL);
   return { ok: true, message: "autostart off" };
 }

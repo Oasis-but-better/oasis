@@ -23,21 +23,6 @@ describe("frame guards", () => {
     expect(parseServerFrame({ type: "state", entity: "bogus", id: "1", value: 1 }).ok).toBe(false);
   });
 
-  it("bounds terminal frames and never echoes input", () => {
-    const ok = (f: object) => parseClientFrame(f).ok;
-    expect(ok({ type: "terminal.open", id: "1", workspace: "w", cols: 80, rows: 24 })).toBe(true);
-    for (const [cols, rows] of [[1, 24], [501, 24], [80, 0], [80, 301], [80.5, 24], ["80", 24], [NaN, 24]]) {
-      expect(ok({ type: "terminal.open", id: "1", workspace: "w", cols, rows })).toBe(false);
-      expect(ok({ type: "terminal.resize", terminal: "t", cols, rows })).toBe(false);
-    }
-    expect(ok({ type: "terminal.input", terminal: "t", data: Buffer.alloc(64 * 1024).toString("base64") })).toBe(true);
-    expect(ok({ type: "terminal.input", terminal: "t", data: Buffer.alloc(64 * 1024 + 3).toString("base64") })).toBe(false);
-    const bad = parseClientFrame({ type: "terminal.input", terminal: "t", data: "hunter2!" });
-    expect(bad).toEqual({ ok: false, error: "invalid terminal.input frame" });
-    expect(parseServerFrame({ type: "terminal.denied", id: "1", reason: "off", message: "m" }).ok).toBe(true);
-    expect(parseServerFrame({ type: "terminal.exit", terminal: "t", reason: "nope" }).ok).toBe(false);
-  });
-
   it("parses paired and bad_code", () => {
     const machine = { id: "mac-mini", model: "Mac mini", version: "0.1.0" };
     expect(parseServerFrame({ type: "paired", token: "t", machine }).ok).toBe(true);
@@ -48,14 +33,6 @@ describe("frame guards", () => {
 
 describe("workspace and github commands", () => {
   const frame = (cmd: string, args: unknown) => parseClientFrame({ type: "command", id: "1", cmd, args });
-
-  it("inbox.threads takes an optional workspace", () => {
-    expect(frame("inbox.threads", { filter: "all" }).ok).toBe(true);
-    expect(frame("inbox.threads", { workspace: "w", filter: "done", cursor: "a|b" }).ok).toBe(true);
-    expect(frame("inbox.threads", { workspace: 5, filter: "all" }).ok).toBe(false);
-    expect(frame("inbox.threads", { workspace: "w" }).ok).toBe(false);
-    expect(frame("inbox.threads", { workspace: "w", filter: "bogus" }).ok).toBe(false);
-  });
 
   it("validates workspace.create, update, inspect, github.repos, fs.browse, repo.attach_github", () => {
     expect(COMMAND_NAMES).toContain("github.repos");
@@ -77,62 +54,29 @@ describe("workspace and github commands", () => {
     expect(frame("pr.close", { workspace: "w", repo: "me/app", number: 42 }).ok).toBe(true);
   });
 
-  it("validates workspace.open_app: a workspace and a provider that has a desktop app", () => {
-    expect(COMMAND_NAMES).toContain("workspace.open_app");
-    for (const provider of ["claude-code", "codex", "antigravity"]) expect(frame("workspace.open_app", { workspace: "w", provider }).ok).toBe(true);
-    expect(frame("workspace.open_app", { workspace: "w", provider: "kimi" }).ok).toBe(false);
-    expect(frame("workspace.open_app", { workspace: "w" }).ok).toBe(false);
-    expect(frame("workspace.open_app", { provider: "codex" }).ok).toBe(false);
+  it("workspace hosts, the empty source and keep_files", () => {
+    expect(frame("workspace.create", { name: "w", source: { kind: "empty" }, hosts: { claude: true, agy: false } }).ok).toBe(true);
+    expect(frame("workspace.create", { name: "w", source: { kind: "empty" }, hosts: { claude: "yes" } }).ok).toBe(false);
+    expect(frame("workspace.update", { workspace: "w", hosts: { agy: true } }).ok).toBe(true);
+    expect(frame("workspace.update", { workspace: "w", hosts: 1 }).ok).toBe(false);
+    expect(frame("workspace.delete", { workspace: "w", keep_files: true }).ok).toBe(true);
+    expect(frame("workspace.delete", { workspace: "w", keep_files: "x" }).ok).toBe(false);
+  });
+
+  it("the removed commands are unknown: inbox, handoff, blob, agent, open_app and terminal frames", () => {
+    for (const cmd of ["inbox.threads", "inbox.send", "handoff.save", "handoff.receive", "blob.read", "blob.put", "agent.reply", "workspace.open_app"]) {
+      expect(COMMAND_NAMES).not.toContain(cmd);
+      expect(frame(cmd, {}).ok).toBe(false);
+    }
+    expect(parseClientFrame({ type: "terminal.open", id: "1", workspace: "w", cols: 80, rows: 24 }).ok).toBe(false);
   });
 });
 
-describe("handover commands", () => {
+describe("workspace.status", () => {
   const frame = (cmd: string, args: unknown) => parseClientFrame({ type: "command", id: "1", cmd, args });
-  const sha = "a".repeat(40);
-  const repo = { repo: "acme/app", commit: sha, base: "b".repeat(40), source_branch: "feat/x", kind: "snapshot" };
 
-  it("workspace.status and handoff.save", () => {
+  it("takes a workspace", () => {
     expect(frame("workspace.status", { workspace: "w" }).ok).toBe(true);
     expect(frame("workspace.status", {}).ok).toBe(false);
-    expect(frame("handoff.save", { workspace: "w" }).ok).toBe(true);
-    expect(frame("handoff.save", { workspace: "w", repos: ["acme/app"] }).ok).toBe(true);
-    expect(frame("handoff.save", { workspace: "w", repos: [5] }).ok).toBe(false);
-  });
-
-  it("handoff.receive checks the branch, the commits and the kind", () => {
-    const args = { workspace: "w", branch: "oasis/handoff/w-20261204-101500Z", repos: [repo] };
-    expect(frame("handoff.receive", args).ok).toBe(true);
-    expect(frame("handoff.receive", { ...args, save_local: true }).ok).toBe(true);
-    expect(frame("handoff.receive", { ...args, repos: [{ repo: "acme/app", commit: sha, kind: "head" }] }).ok).toBe(true);
-    expect(frame("handoff.receive", { ...args, branch: "main" }).ok).toBe(false);
-    expect(frame("handoff.receive", { ...args, branch: "oasis/handoff/../x" }).ok).toBe(false);
-    expect(frame("handoff.receive", { ...args, repos: [] }).ok).toBe(false);
-    expect(frame("handoff.receive", { ...args, repos: [{ ...repo, commit: "nothex" }] }).ok).toBe(false);
-    expect(frame("handoff.receive", { ...args, repos: [{ ...repo, kind: "other" }] }).ok).toBe(false);
-    expect(frame("handoff.receive", { ...args, repos: [{ ...repo, source_branch: "-evil" }] }).ok).toBe(false);
-  });
-
-  it("inbox.handoff_note, inbox.handed_over and inbox.send handoff_from", () => {
-    expect(frame("inbox.handoff_note", { thread: "t", to: "Mac mini" }).ok).toBe(true);
-    expect(frame("inbox.handoff_note", { thread: "t", to: "" }).ok).toBe(false);
-    expect(frame("inbox.handed_over", { thread: "t", to: { machine: "mini", thread: "n" } }).ok).toBe(true);
-    expect(frame("inbox.handed_over", { thread: "t", to: { machine: "mini" } }).ok).toBe(false);
-    expect(frame("inbox.send", { workspace: "w", agent: "claude-code", text: "hi", handoff_from: { machine: "studio", thread: "s" } }).ok).toBe(true);
-    expect(frame("inbox.send", { workspace: "w", agent: "claude-code", text: "hi", handoff_from: { machine: "studio" } }).ok).toBe(false);
-    expect(frame("inbox.send", { workspace: "w", agent: "claude-code", text: "hi" }).ok).toBe(true);
-  });
-
-  it("blob.put and attachment names: rejects over-limit and bad names", () => {
-    const okData = Buffer.from("abc").toString("base64");
-    expect(frame("blob.put", { name: "photo.png", data: okData }).ok).toBe(true);
-    // Over 10 MiB raw limit.
-    const tooBig = Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64");
-    expect(frame("blob.put", { name: "big.bin", data: tooBig }).ok).toBe(false);
-    // Bad names: .., ., slash, backslash, empty.
-    for (const bad of ["..", ".", " .. ", "a/b", "a\\b", ""]) {
-      expect(frame("blob.put", { name: bad, data: okData }).ok).toBe(false);
-      expect(frame("inbox.send", { workspace: "w", agent: "claude-code", text: "hi", attachments: [{ sha256: "a".repeat(64), name: bad }] }).ok).toBe(false);
-      expect(frame("inbox.reply", { thread: "t", text: "hi", attachments: [{ sha256: "a".repeat(64), name: bad }] }).ok).toBe(false);
-    }
   });
 });

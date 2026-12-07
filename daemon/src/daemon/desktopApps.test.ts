@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Runner, RunResult } from "../cli/runner.ts";
-import { bundledCliPath, findDesktopApp, openAppArgv, readDesktopApp, resolveCli, type AppFs } from "./desktopApps.ts";
+import { bundledCliPath, findDesktopApp, readDesktopApp, resolveCli, type AppFs } from "./desktopApps.ts";
 
 /** A fake disk: every path in `files` exists; a folder lists the next path part of each file under it. */
 const disk = (...files: string[]): AppFs => ({
@@ -17,15 +17,12 @@ const runner = (table: Record<string, RunResult>, ran: string[] = []): Runner =>
 
 describe("findDesktopApp", () => {
   it("finds each vendor's app in /Applications, and in ~/Applications", () => {
-    const fs = disk("/Applications/Claude.app/Contents/Info.plist", "/Applications/ChatGPT.app/Contents/Info.plist", `${HOME}/Applications/Antigravity.app/Contents/Info.plist`);
+    const fs = disk("/Applications/Claude.app/Contents/Info.plist", `${HOME}/Applications/Antigravity.app/Contents/Info.plist`);
     expect(findDesktopApp("claude-code", fs, HOME)).toEqual({ name: "Claude", path: "/Applications/Claude.app" });
-    expect(findDesktopApp("codex", fs, HOME)).toEqual({ name: "ChatGPT", path: "/Applications/ChatGPT.app" });
     expect(findDesktopApp("antigravity", fs, HOME)).toEqual({ name: "Antigravity", path: `${HOME}/Applications/Antigravity.app` });
-    expect(findDesktopApp("kimi", fs, HOME)).toBeUndefined();
   });
 
-  it("accepts Codex.app, and never mistakes Antigravity IDE for Antigravity", () => {
-    expect(findDesktopApp("codex", disk("/Applications/Codex.app/Contents/Info.plist"), HOME)).toEqual({ name: "Codex", path: "/Applications/Codex.app" });
+  it("never mistakes Antigravity IDE for Antigravity", () => {
     expect(findDesktopApp("antigravity", disk("/Applications/Antigravity IDE.app/Contents/Info.plist"), HOME)).toBeUndefined();
   });
 
@@ -34,8 +31,8 @@ describe("findDesktopApp", () => {
     const run = runner({ "/usr/bin/plutil -extract CFBundleShortVersionString raw -o - /Applications/Claude.app/Contents/Info.plist": ok("6.28899.6\n") }, ran);
     expect(await readDesktopApp(run, "claude-code", disk("/Applications/Claude.app/Contents/Info.plist"), HOME)).toEqual({ name: "Claude", version: "6.28899.6" });
     expect(ran).toEqual(["/usr/bin/plutil -extract CFBundleShortVersionString raw -o - /Applications/Claude.app/Contents/Info.plist"]);
-    expect(await readDesktopApp(runner({}), "codex", disk("/Applications/ChatGPT.app/Contents/Info.plist"), HOME)).toEqual({ name: "ChatGPT" });
-    expect(await readDesktopApp(runner({}), "codex", disk(), HOME)).toBeUndefined();
+    expect(await readDesktopApp(runner({}), "antigravity", disk("/Applications/Antigravity.app/Contents/Info.plist"), HOME)).toEqual({ name: "Antigravity" });
+    expect(await readDesktopApp(runner({}), "claude-code", disk(), HOME)).toBeUndefined();
   });
 });
 
@@ -52,8 +49,7 @@ describe("bundled CLIs", () => {
     expect(bundledCliPath("claude-code", disk(old, `${CLAUDE_CODE}/2.1.330/x/other`), HOME)).toBe(old);
   });
 
-  it("finds Codex inside the ChatGPT app, and gives Antigravity none", () => {
-    expect(bundledCliPath("codex", disk("/Applications/ChatGPT.app/Contents/Resources/codex"), HOME)).toBe("/Applications/ChatGPT.app/Contents/Resources/codex");
+  it("gives Antigravity no bundled CLI", () => {
     expect(bundledCliPath("antigravity", disk("/Applications/Antigravity.app/Contents/Resources/agy"), HOME)).toBeUndefined();
   });
 
@@ -68,18 +64,5 @@ describe("bundled CLIs", () => {
     expect(via).toMatchObject({ bin: bundled, version: { code: 0 } });
     expect((await resolveCli(runner({}), "claude-code", "claude", disk(), HOME)).bin).toBe("claude");
     expect((await resolveCli(runner({}), "antigravity", "agy", disk("/Applications/Antigravity.app/Contents/Info.plist"), HOME)).version.notFound).toBe(true);
-  });
-});
-
-describe("openAppArgv", () => {
-  it("opens Claude and Codex at the folder, percent-encoded as one argument", () => {
-    const folder = "/Users/me/My Work & Co/ünï#1";
-    const enc = "%2FUsers%2Fme%2FMy%20Work%20%26%20Co%2F%C3%BCn%C3%AF%231";
-    expect(openAppArgv("claude-code", "/Applications/Claude.app", folder)).toEqual({ argv: ["-a", "/Applications/Claude.app", `claude://code/new?folder=${enc}`], with_folder: true });
-    expect(openAppArgv("codex", "/Applications/ChatGPT.app", folder)).toEqual({ argv: ["-a", "/Applications/ChatGPT.app", `codex://threads/new?path=${enc}`], with_folder: true });
-  });
-
-  it("opens Antigravity without a folder: its app takes none", () => {
-    expect(openAppArgv("antigravity", "/Applications/Antigravity.app", "/x")).toEqual({ argv: ["/Applications/Antigravity.app"], with_folder: false });
   });
 });

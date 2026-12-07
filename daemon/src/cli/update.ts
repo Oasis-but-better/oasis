@@ -67,7 +67,7 @@ function acquireLock(ctx: CliContext): boolean {
   return false;
 }
 
-export async function updateDaemon(ctx: CliContext, opts: UpdateOptions): Promise<UpdateResult> {
+export async function updateSelf(ctx: CliContext, opts: UpdateOptions): Promise<UpdateResult> {
   if (!acquireLock(ctx)) return fail(`another update is running (lock ${ctx.paths.app.lock})`);
   try {
     return await updateLocked(ctx, opts);
