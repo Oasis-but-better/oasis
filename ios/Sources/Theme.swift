@@ -41,9 +41,6 @@ enum T {
     static let merged = dyn(0x6A4BC4, 0xB9A3FF)
     /// Numbers in code and JSON: deeper amber than `warning`, so it reads at 4.5:1 on the light canvas (4.97:1; dark 9.75:1).
     static let synNumber = dyn(0x9A5B00, 0xF0B35A)
-    /// Brand tints for the agent glyphs only (declared deviation): Claude's orange, and Antigravity in ink.
-    static let claude = dyn(0xD97757, 0xD97757)
-    static let antigravity = ink
 }
 
 // MARK: - System red override

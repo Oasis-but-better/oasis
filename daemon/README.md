@@ -24,7 +24,8 @@ npx vitest run         # or: ../scripts/verify.sh --full
 | `src/daemon/`, `server/`, `contract/`, `store/` | The daemon: WebSocket server, Tailscale login, snapshot, SQLite store, readiness, keep-awake, machine status |
 | `cli/power.ts` | Power policy: pure `decide`, `pmset` settings, root LaunchDaemon `dev.oasis.power` running the root-owned script `/usr/local/libexec/oasis-power-tick` (bash and macOS built-ins, reads `power.json`) every 30 s; lid-open awake is static `sleep 0`, `disablesleep 1` only for lid-closed awake |
 | `cli/config.ts`, `paths.ts` | `~/.oasis/config.json`, all paths |
-| `cli/runner.ts` | The one way to run a program; tests inject a fake (`cli/testkit.ts`) |
+| `cli/runner.ts` | The one way to run a program; tests inject a fake (`cli/testkit.ts`). `binary` returns stdout as base64, `maxBytes` caps it |
+| `github/asset.ts` | `gh.asset`: GitHub images for the app's Markdown (PR bodies), read with the Mac's gh sign-in; GitHub hosts only, 10 MB cap, the token never leaves the daemon |
 
 ## State
 

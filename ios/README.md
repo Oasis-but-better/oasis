@@ -29,7 +29,7 @@ OASIS_DEV_HOME=~/.oasis-dev2 OASIS_DEV_PORT=7880 OASIS_DEV_WORKSPACES=~/Scratch/
 xcrun simctl launch <sim> dev.oasis.app -connectHost "127.0.0.1:7879,127.0.0.1:7880" -connectToken "$(cat ~/.oasis-dev/dev-token),$(cat ~/.oasis-dev2/dev-token)"
 ```
 
-Live dev daemons: `-connectHost "127.0.0.1:7879,127.0.0.1:7880" -connectToken "<token1>,<token2>"` pairs with one or more Macs at launch. Start screens: `-start lane:workspace|agents|settings` (Workspace is the default), `tab:<anything>` (opens the Workspace tab), `workspace:<mac>/<id>`, `repo:<mac>/<id>|<owner/repo>` (in a multi-repo workspace, pushes that repo's page), `workspaceSettings:<mac>/<id>`, `files:<mac>/<id>`, `commitGraph:<mac>/<id>|<repo>`, `repoPRs:<mac>/<id>|<repo>|<state>`. A bare `<id>` resolves to the first active workspace with that id, in paired-Mac order. Link: `oasis://workspace?mac=<machine id>&id=<id>[&repo=]`.
+Live dev daemons: `-connectHost "127.0.0.1:7879,127.0.0.1:7880" -connectToken "<token1>,<token2>"` pairs with one or more Macs at launch. Start screens: `-start lane:workspace|agents|settings` (Workspace is the default), `tab:<anything>` (opens the Workspace tab), `workspace:<mac>/<id>` (pushes the workspace page on the list), `repo:<mac>/<id>|<owner/repo>` (in a multi-repo workspace, then pushes that repo's page), `workspaceSettings:<mac>/<id>`, `files:<mac>/<id>`, `commitGraph:<mac>/<id>|<repo>`, `repoPRs:<mac>/<id>|<repo>|<state>`. A bare `<id>` resolves to the first active workspace with that id, in paired-Mac order. Link: `oasis://workspace?mac=<machine id>&id=<id>[&repo=]`.
 
 Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 
@@ -37,7 +37,8 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 
 - **Fonts:** Plus Jakarta Sans, DM Mono, and Bitter (display serif for greetings and empty states).
 - **Palette:** Warm paper light mode (`#F9F5E8` canvas, `#1565C0` marine accent) and neutral-cool charcoal dark mode (`#161614` canvas, `#FFF09E` butter accent). Pastel red destructive actions (`#BC5246` / `#E89A8F`).
-- **Brand glyphs:** Claude Code (`claudecode`, `T.claude` orange `#D97757`) and Antigravity (`antigravity`, `T.antigravity` ink) wherever the app names them; a declared deviation from the grey icon rule.
+- **Agent glyphs:** Claude Code (`claudecode`) and Antigravity (`antigravity`) wherever the app names them, drawn in `ink2` like every other row icon (no brand colour). The Agents tab uses the brain glyph.
+- **Workspaces:** names only, no letter avatars.
 - **Navigation:** Floating Liquid Glass header circles and a native bottom tab bar for Workspace, Agents and Settings, one navigation stack per tab; the selected tab fades in (no sidebar). Supports Dynamic Type `.xSmall ... .accessibility2`.
 - **Deep Link:** Registers the `oasis://` URL scheme (`oasis://connect?host=<MagicDNS>`) so scanning (in the app's Connect screen, or with the Camera) the QR code printed by `oasis pair` launches Oasis and pairs directly over Tailscale.
 
@@ -50,11 +51,11 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 | `Sources/Components.swift` | Floating glass header, cards, rows, buttons, sheets, segmented controls |
 | `Sources/Model.swift` | Observable `AppStore`, per-machine state maps, workspace/repo models, deep link handler |
 | `Sources/App.swift` | App entry, `Nav` (lane, workspace, pushed routes), navigation stack, toast banner |
-| `Sources/Lanes.swift` | Workspace, Agents and Settings tabs; header with workspace pill (offline dot); switcher sheet grouped by Mac with New workspace and Archived |
-| `Sources/WorkspaceLane.swift` | Workspace lane: one repo inline; several repos as rows that push each repo page (`Route.repo`), plus Browse files |
-| `Sources/AgentsTab.swift` | Agents tab: per Mac (header only with several), agent apps and CLIs (version, account, plan), then each active workspace with compact Claude and Antigravity switches; a tap opens it in the Workspace tab |
-| `Sources/MarkdownView.swift` | Markdown blocks as views, image resolver, PR link chip |
-| `Tests/` | `OasisTests`: Markdown parser, tab navigation, workspace refs |
+| `Sources/Lanes.swift` | Workspace, Agents and Settings tabs; the Workspace tab's root list (grouped by Mac only when several Macs have workspaces; offline dot), New workspace and Archived |
+| `Sources/WorkspaceLane.swift` | Workspace page (`Route.workspace`, pushed from the list): one repo inline; several repos as rows that push each repo page (`Route.repo`), plus Browse files |
+| `Sources/AgentsTab.swift` | Agents tab: one Workspaces list with compact Claude and Antigravity switches (Mac name only with several Macs; a tap opens the workspace page), then agent apps and CLIs (version, account, plan) per Mac that has workspaces, or every Mac reporting them when none has |
+| `Sources/MarkdownView.swift` | Markdown blocks as views; images inline (Markdown and HTML `<img>`, table cells too) with a Quick Look viewer on tap; GitHub images through the Mac's `gh.asset`, other https images directly, relative paths in a workspace file through `fs.read` (images only, 10 MB cap); PR link chip |
+| `Tests/` | `OasisTests`: Markdown parser (HTML, images, relative paths), tab navigation, workspace refs |
 | `Sources/Onboarding.swift` | Multi-step Mac setup & Tailscale connect flow |
 | `Sources/Home.swift` | `MacSetupCard`: one card per Mac with open setup checks, at the top of Settings |
 | `Sources/Greeting.swift` | Dynamic time/weekday greeting copy |
@@ -67,10 +68,10 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 | `Sources/Workspace.swift` | Workspace root view (`RepoView` + `AttachGitHubSheet` for linking local folders to GitHub) |
 | `Sources/Agents.swift` | Agent hosts: shared switch state (`HostSwitches`), `HostToggle`, Open in Claude / Antigravity (only while that host runs), and the workspace page's Agents section (switch only; a detail line for an error or "Starting…") over `workspace.update` `hosts` and `host_status` |
 | `Sources/WorkspaceManagement.swift` | Workspace settings (rename, folder path, check commands, `AddRepoSheet`, archive, safe `DeleteWorkspaceSheet` with `workspace.inspect`) |
-| `Sources/Repos.swift` | `RepoHub`, live repo overview, `repo.fetch`/`pull`/`checkout`, local Mac test runner (`repo.run_check`), PR list, & PR merge/close |
+| `Sources/Repos.swift` | `RepoHub`, live repo overview, `repo.fetch`/`pull`/`checkout`, local Mac test runner (`repo.run_check`), PR list, PR body as Markdown with images, & PR merge/close |
 | `Sources/Files.swift` | `FileHub`, live workspace file browser (`fs.list`) and chunked file download (`fs.read`), `FilePreviewView` (text panes, else Quick Look), quiet file icons |
 | `Sources/FilePreviewViews.swift` | Preview and Source panes: Markdown blocks, JSON tree, sandboxed HTML (`WKWebView`, scripts and network off), coloured source with find |
-| `Sources/FilePreviewMarkdown.swift` | Pure Markdown block parser and inline styling (Foundation only) |
+| `Sources/FilePreviewMarkdown.swift` | Pure Markdown block parser (GitHub HTML: `<img>` to images, other tags dropped) and inline styling (Foundation only) |
 | `Sources/FilePreviewJSON.swift` | Pure ordered JSON parser (key order and number text kept, depth limit) and lazy tree rows (Foundation only) |
 | `Sources/FilePreviewSyntax.swift` | Pure line-by-line syntax tokenizer with state across lines (Foundation only) |
 | `Sources/FilePreviewText.swift` | Pure helpers: file kind by extension, CRLF-safe line split, find (Foundation only) |

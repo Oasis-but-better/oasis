@@ -36,7 +36,103 @@ enum Markdown {
     static let maxBytes = 300_000
 
     static func parse(_ text: String) -> [MdBlock] {
-        blocks(normalize(text), depth: 0)
+        blocks(normalize(prepareHTML(text)), depth: 0)
+    }
+
+    // MARK: HTML
+
+    /// HTML as GitHub bodies use it: `<img src alt>` becomes `![alt](src)`, comments go, `<br>` becomes a space, and
+    /// every other tag is dropped with its text kept. Fenced code and inline code spans are left alone.
+    static func prepareHTML(_ text: String) -> String {
+        guard text.contains("<") else { return text }
+        var out: [String] = []
+        var fence: String?
+        var inComment = false
+        for line in Lines.split(text) {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if let f = fence {
+                if t.hasPrefix(f) { fence = nil }
+                out.append(line)
+                continue
+            }
+            if !inComment, t.hasPrefix("```") || t.hasPrefix("~~~") {
+                fence = String(t.prefix(3))
+                out.append(line)
+                continue
+            }
+            var rest = Substring(line)
+            var kept = ""
+            while !rest.isEmpty {
+                if inComment {
+                    guard let end = rest.range(of: "-->") else { rest = ""; break }
+                    rest = rest[end.upperBound...]
+                    inComment = false
+                    continue
+                }
+                guard let lt = rest.firstIndex(where: { $0 == "<" || $0 == "`" }) else { kept += rest; break }
+                kept += rest[..<lt]
+                rest = rest[lt...]
+                if rest.first == "`" {
+                    // An inline code span: copied as is, up to the matching run of backticks.
+                    let ticks = rest.prefix(while: { $0 == "`" })
+                    let after = rest[ticks.endIndex...]
+                    if let close = after.range(of: String(ticks)) {
+                        kept += rest[..<close.upperBound]
+                        rest = rest[close.upperBound...]
+                    } else {
+                        kept += ticks
+                        rest = after
+                    }
+                    continue
+                }
+                if rest.hasPrefix("<!--") { inComment = true; rest = rest.dropFirst(4); continue }
+                if let tag = htmlTag(rest) {
+                    let name = tag.name.lowercased()
+                    if name == "img", let src = attribute("src", in: tag.text) {
+                        kept += "![\(attribute("alt", in: tag.text) ?? "")](\(src.replacingOccurrences(of: " ", with: "%20")))"
+                    } else if name == "br" {
+                        kept += " "
+                    }
+                    rest = rest[tag.text.endIndex...]
+                    continue
+                }
+                kept += "<"
+                rest = rest.dropFirst()
+            }
+            out.append(kept)
+        }
+        return out.joined(separator: "\n")
+    }
+
+    /// A tag at the start of `s`: `<name ...>` or `</name>`. Autolinks such as `<https://...>` are not tags.
+    private static func htmlTag(_ s: Substring) -> (name: String, text: Substring)? {
+        var i = s.index(after: s.startIndex)
+        if i < s.endIndex, s[i] == "/" { i = s.index(after: i) }
+        let nameStart = i
+        while i < s.endIndex, s[i].isASCII, s[i].isLetter || s[i].isNumber || s[i] == "-" { i = s.index(after: i) }
+        guard i > nameStart, s[nameStart].isLetter, i < s.endIndex, s[i] == ">" || s[i] == "/" || s[i] == " " || s[i] == "\t" else { return nil }
+        let name = String(s[nameStart..<i])
+        var quote: Character?
+        var steps = 0
+        while i < s.endIndex, steps < 2000 {
+            let c = s[i]
+            if let q = quote { if c == q { quote = nil } } else if c == "\"" || c == "'" { quote = c } else if c == ">" { return (name, s[..<s.index(after: i)]) }
+            i = s.index(after: i)
+            steps += 1
+        }
+        return nil
+    }
+
+    /// An attribute's value in a tag: `name="v"`, `name='v'` or `name=v`.
+    static func attribute(_ name: String, in tag: Substring) -> String? {
+        let pattern = "(?i)(?:^|\\s)" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let str = String(tag)
+        guard let m = re.firstMatch(in: str, range: NSRange(str.startIndex..., in: str)) else { return nil }
+        for g in 1...3 {
+            if let r = Range(m.range(at: g), in: str) { return String(str[r]) }
+        }
+        return nil
     }
 
     // MARK: Inline
@@ -57,8 +153,19 @@ enum Markdown {
     }
 
     /// `![alt](url)` becomes `alt` (or "image" when the alt is empty). Bounded, so unclosed input stays linear enough.
-    static func stripImages(_ s: String) -> String {
-        guard s.contains("![") else { return s }
+    static func stripImages(_ s: String) -> String { scanImages(s, keepAlt: true).text }
+
+    /// The images in inline text, and the text without them. A link left empty by its image (a badge) goes too.
+    static func splitImages(_ s: String) -> (text: String, images: [MdImage]) {
+        let r = scanImages(s, keepAlt: false)
+        guard !r.images.isEmpty else { return r }
+        let text = r.text.replacingOccurrences(of: #"\[\s*\]\([^)]*\)"#, with: "", options: .regularExpression)
+        return (text.trimmingCharacters(in: .whitespaces), r.images)
+    }
+
+    private static func scanImages(_ s: String, keepAlt: Bool) -> (text: String, images: [MdImage]) {
+        guard s.contains("![") else { return (s, []) }
+        var images: [MdImage] = []
         let c = Array(s)
         var out = ""
         var i = 0
@@ -81,7 +188,10 @@ enum Markdown {
                         k += 1
                     }
                     if pd == 0, k <= c.count {
-                        out += alt.isEmpty ? "image" : alt
+                        if keepAlt { out += alt.isEmpty ? "image" : alt }
+                        let inner = String(c[(j + 1)..<(k - 1)]).trimmingCharacters(in: .whitespaces)
+                        let src = (inner.split(separator: " ", maxSplits: 1).first.map(String.init) ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
+                        if !src.isEmpty { images.append(MdImage(alt: alt, src: src)) }
                         i = k
                         continue
                     }
@@ -90,7 +200,7 @@ enum Markdown {
             out.append(c[i])
             i += 1
         }
-        return out
+        return (out, images)
     }
 
     /// A line that is only `![alt](src)` (an optional title after the source is dropped).
@@ -104,6 +214,15 @@ enum Markdown {
         let clean = src.trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
         guard !clean.isEmpty, !clean.contains(")") else { return nil }
         return MdImage(alt: alt, src: clean)
+    }
+
+    /// A line that is only images, each `![alt](src)`, with spaces between.
+    static func imagesLine(_ l: String) -> [MdImage]? {
+        let t = l.trimmingCharacters(in: .whitespaces)
+        guard t.hasPrefix("![") else { return nil }
+        if let one = imageLine(t) { return [one] }
+        let r = splitImages(t)
+        return !r.images.isEmpty && r.text.allSatisfy(\.isWhitespace) ? r.images : nil
     }
 
     // MARK: Lines
@@ -305,9 +424,9 @@ enum Markdown {
                 continue
             }
 
-            if indent(l) <= 3, imageLine(l) != nil {
+            if indent(l) <= 3, imagesLine(l) != nil {
                 var imgs: [MdImage] = []
-                while i < n, indent(lines[i]) <= 3, let im = imageLine(lines[i]) { imgs.append(im); i += 1 }
+                while i < n, indent(lines[i]) <= 3, let im = imagesLine(lines[i]) { imgs += im; i += 1 }
                 out.append(.images(imgs))
                 continue
             }
@@ -389,7 +508,14 @@ enum Markdown {
                 i += 1
             }
             let text = joinParagraph(para)
-            out.append(setext.map { .heading(level: $0, text: text) } ?? .paragraph(text))
+            if let level = setext {
+                out.append(.heading(level: level, text: text))
+            } else {
+                // Images inside a paragraph show under its text.
+                let (rest, imgs) = splitImages(text)
+                if !rest.trimmingCharacters(in: .whitespaces).isEmpty { out.append(.paragraph(imgs.isEmpty ? text : rest)) }
+                if !imgs.isEmpty { out.append(.images(imgs)) }
+            }
         }
         return out
     }

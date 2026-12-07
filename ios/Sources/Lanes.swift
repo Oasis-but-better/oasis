@@ -9,51 +9,22 @@ enum Lane: String, CaseIterable {
     var icon: String {
         switch self {
         case .workspace: "i-folder"
-        case .agents: "i-sparks"
+        case .agents: "i-brain"
         case .settings: "i-settings"
         }
-    }
-}
-
-/// A rounded square with the workspace's initial, in a colour taken from its name.
-struct WorkspaceAvatar: View {
-    let name: String
-    var size: CGFloat = 36
-    private static let palette: [Color] = [
-        Color(red: 0.56, green: 0.70, blue: 0.60), Color(red: 0.76, green: 0.70, blue: 0.42),
-        Color(red: 0.71, green: 0.56, blue: 0.72), Color(red: 0.49, green: 0.61, blue: 0.77), Color(red: 0.79, green: 0.53, blue: 0.42),
-    ]
-    var body: some View {
-        let hash = name.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xffff }
-        Text(String(name.first ?? "W").uppercased())
-            .font(.sans(size * 0.42, .semibold)).foregroundStyle(Color.white)
-            .frame(width: size, height: size)
-            .background(Self.palette[hash % Self.palette.count], in: RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
-            .accessibilityHidden(true)
     }
 }
 
 /// The root of one lane's navigation stack.
 struct LanesView: View {
     let lane: Lane
-    @Environment(AppStore.self) private var store
-    @Environment(Nav.self) private var nav
-    @Environment(\.push) private var push
-    @Environment(\.openURL) private var openURL
-    @State private var showSwitcher = false
-    @State private var wsSheet: WorkspaceSheet?
-
-    private var ws: Workspace? { nav.currentWorkspace.flatMap { store.workspace($0) } ?? store.activeWorkspaces.first }
 
     var body: some View {
         VStack(spacing: 0) {
             switch lane {
-            case .workspace:
-                if let ws { WorkspaceLane(ws: ws, sheet: $wsSheet) } else { noWorkspace }
-            case .agents:
-                AgentsTab()
-            case .settings:
-                SettingsTab()
+            case .workspace: WorkspaceList()
+            case .agents: AgentsTab()
+            case .settings: SettingsTab()
             }
         }
         .background(T.canvas.ignoresSafeArea())
@@ -63,157 +34,100 @@ struct LanesView: View {
             switch lane {
             case .settings: HeaderTitle(title: "Settings")
             case .agents: HeaderTitle(title: "Agents")
-            case .workspace: workspacePill
+            case .workspace: HeaderTitle(title: "Workspaces")
             }
         } trailing: {
-            trailing
-        }
-        .sheet(isPresented: $showSwitcher) { WorkspaceSwitcherSheet() }
-        .modifier(WorkspaceSheetsModifier(ws: ws, sheet: $wsSheet) { nav.show(.home) })
-    }
-
-    @ViewBuilder private var trailing: some View {
-        switch lane {
-        case .settings, .agents:
             HeaderSpacer()
-        case .workspace:
-            HStack(spacing: 8) {
-                if let ws {
-                    // A multi-repo workspace has no selected repo here; each pushed repo page has its own menu.
-                    CircleMenu(icon: "more-horiz", label: "Workspace actions",
-                               items: workspaceMenuItems(ws, store: store, push: push, openURL: openURL, repo: nil) { wsSheet = $0 })
-                }
-            }
         }
-    }
-
-    private var workspacePill: some View {
-        return Button { showSwitcher = true } label: {
-            HStack(spacing: 8) {
-                if let ws { WorkspaceAvatar(name: ws.name, size: 24) }
-                if let ws, store.link(of: ws.machine) != .live { StatusDot(color: store.link(of: ws.machine).color) }
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(ws?.name ?? "No workspace").font(.sans(15, .semibold)).foregroundStyle(T.ink)
-                    // The Mac goes under the name, so neither is cut short.
-                    if let ws, store.multiMac { Text(store.machineLabel(ws.machine)).font(.sans(11)).foregroundStyle(T.ink3) }
-                }
-                .lineLimit(1).minimumScaleFactor(0.75)
-                Icon("nav-arrow-down", size: 14, color: T.ink3)
-            }
-            .padding(.horizontal, 14).frame(height: 44)
-            .glass(22)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Workspace: \(ws?.name ?? "none")\(ws.map { store.link(of: $0.machine) != .live ? ", Mac not connected" : "" } ?? ""). Switch workspace")
-    }
-
-    private var noWorkspace: some View {
-        VStack(spacing: 14) {
-            EmptyState(icon: "folder", title: "No workspaces yet", detail: "Clone from GitHub, start a new repo, or add an existing Mac folder.")
-            Button("New workspace") { store.openNewWorkspace = true }.buttonStyle(.oasis(.primary, compact: true))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
-private struct WorkspaceSheetsModifier: ViewModifier {
-    let ws: Workspace?
-    @Binding var sheet: WorkspaceSheet?
-    var gone: () -> Void
-    func body(content: Content) -> some View {
-        if let ws { content.workspaceSheets(ws, sheet: $sheet, onGone: gone) } else { content }
-    }
-}
-
-/// Pick the workspace the Workspace lane shows, grouped by Mac.
-/// New workspace and Archived live here since the Machine tab is gone.
-struct WorkspaceSwitcherSheet: View {
+/// The Workspace tab's root: every active workspace, grouped by Mac only when several Macs have workspaces, then
+/// New workspace and Archived. A tap pushes the workspace page.
+struct WorkspaceList: View {
     @Environment(AppStore.self) private var store
-    @Environment(Nav.self) private var nav
-    @Environment(\.dismiss) private var dismiss
     @State private var showArchived = false
 
     var body: some View {
-        let current = nav.currentWorkspace ?? store.activeWorkspaces.first?.ref
-        let groups = store.machines.map { m in (m, store.activeWorkspaces.filter { $0.machine == m.id }) }
-        let orphans = store.activeWorkspaces.filter { w in !store.machines.contains { $0.id == w.machine } }
-        NavigationStack {
-            Page {
-                ForEach(groups, id: \.0.id) { m, all in
-                    let list = all
-                    if !list.isEmpty || all.isEmpty {
+        let groups = workspaceGroups(store.activeWorkspaces, macs: store.machines.map(\.id))
+        Group {
+            if groups.isEmpty && store.archivedWorkspaces.isEmpty {
+                VStack(spacing: 14) {
+                    EmptyState(icon: "folder", title: "No workspaces yet", detail: "Clone from GitHub, start a new repo, or add an existing Mac folder.")
+                    Button("New workspace") { store.openNewWorkspace = true }.buttonStyle(.oasis(.primary, compact: true))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Page {
+                    ForEach(groups, id: \.mac) { g in
                         VStack(alignment: .leading, spacing: 18) {
-                            if store.machines.count > 1 || orphans.count > 0 {
+                            if groups.count > 1 {
                                 HStack(spacing: 8) {
-                                    SectionLabel(text: m.label)
-                                    StatusDot(color: store.link(of: m.id).color)
+                                    SectionLabel(text: store.machineLabel(g.mac))
+                                    StatusDot(color: store.link(of: g.mac).color)
                                 }
                             }
-                            if list.isEmpty {
-                                Card { Row(icon: "folder", title: "No workspaces", detail: store.detail(of: m)) { EmptyView() } }
-                            } else {
-                                Card { rows(list, current: current) }
+                            Card {
+                                ForEach(Array(g.workspaces.enumerated()), id: \.element.ref) { i, w in
+                                    if i > 0 { Hairline(inset: 16) }
+                                    WorkspaceListRow(ws: w)
+                                }
                             }
                         }
                     }
-                }
-                if !orphans.isEmpty {
-                    VStack(alignment: .leading, spacing: 18) {
-                        SectionLabel(text: "Other Macs")
-                        Card { rows(orphans, current: current) }
-                    }
-                }
-                Card {
-                    Button {
-                        dismiss()
-                        store.openNewWorkspace = true
-                    } label: {
-                        Row(icon: "plus", title: "New workspace", detail: "Clone, new repository or folder", iconColor: T.accent) { EmptyView() }
-                    }
-                    .buttonStyle(.plain)
-                    if !store.archivedWorkspaces.isEmpty {
-                        Hairline()
-                        Button { showArchived = true } label: {
-                            Row(icon: "archive", title: "Archived workspaces", detail: "\(store.archivedWorkspaces.count) hidden") { Chevron() }
+                    Card {
+                        Button { store.openNewWorkspace = true } label: {
+                            Row(icon: "plus", title: "New workspace", detail: "Clone, new repository or folder", iconColor: T.accent) { EmptyView() }
                         }
                         .buttonStyle(.plain)
+                        if !store.archivedWorkspaces.isEmpty {
+                            Hairline()
+                            Button { showArchived = true } label: {
+                                Row(icon: "archive", title: "Archived workspaces", detail: "\(store.archivedWorkspaces.count) hidden") { Chevron() }
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
             }
-            .floatingHeader(inSheet: true) {
-                CircleButton(icon: "xmark", label: "Close") { dismiss() }
-            } center: {
-                HeaderTitle(title: "Workspaces")
-            } trailing: {
-                HeaderSpacer()
-            }
-            .sheet(isPresented: $showArchived) { ArchivedSheet() }
         }
-        .presentationDetents([.medium, .large])
-        .presentationBackground(T.canvas)
+        .sheet(isPresented: $showArchived) { ArchivedSheet() }
     }
+}
 
-    @ViewBuilder private func rows(_ list: [Workspace], current: WorkspaceRef?) -> some View {
-        ForEach(Array(list.enumerated()), id: \.element.ref) { i, w in
-            if i > 0 { Hairline(inset: 64) }
-            Button {
-                nav.currentWorkspace = w.ref
-                dismiss()
-            } label: {
-                HStack(spacing: 14) {
-                    WorkspaceAvatar(name: w.name, size: 36)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(w.name).font(.sans(16)).foregroundStyle(T.ink).lineLimit(1)
-                        Text(w.folder.abbreviatingHome)
-                            .font(.mono(11.5)).foregroundStyle(T.ink3).lineLimit(1).truncationMode(.middle)
-                    }
-                    Spacer(minLength: 8)
-                    if w.ref == current { Icon("check", size: 20, color: T.accent) }
+/// Workspaces by Mac, in paired order, skipping Macs with none; workspaces of an unpaired Mac come last.
+func workspaceGroups(_ list: [Workspace], macs: [String]) -> [(mac: String, workspaces: [Workspace])] {
+    var order = macs
+    for w in list where !order.contains(w.machine) { order.append(w.machine) }
+    return order.compactMap { m in
+        let ws = list.filter { $0.machine == m }
+        return ws.isEmpty ? nil : (m, ws)
+    }
+}
+
+/// One workspace in the list: its name, then its folder or repo count. Dimmed while its Mac is offline.
+private struct WorkspaceListRow: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.push) private var push
+    let ws: Workspace
+
+    var body: some View {
+        let live = store.link(of: ws.machine) == .live
+        Button { push(.workspace(ws.ref)) } label: {
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(ws.name).font(.sans(16, relativeTo: .body)).foregroundStyle(T.ink).lineLimit(2)
+                    Text(ws.isMultiRepo ? "\(ws.allRepos.count) repositories" : ws.folder.abbreviatingHome)
+                        .font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2).lineLimit(1).truncationMode(.middle)
                 }
-                .padding(.horizontal, 16).padding(.vertical, 12).contentShape(Rectangle())
-                .opacity(store.link(of: w.machine) == .live ? 1 : 0.5)
+                Spacer(minLength: 8)
+                if !live { StatusDot(color: store.link(of: ws.machine).color) }
+                Chevron()
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 16).padding(.vertical, 12).frame(minHeight: 44).contentShape(Rectangle())
+            .opacity(live ? 1 : 0.5)
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(ws.name)\(live ? "" : ", Mac not connected")")
     }
 }

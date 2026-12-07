@@ -19,6 +19,10 @@ export interface RunOptions {
   env?: NodeJS.ProcessEnv;
   /** Give the program the terminal (sign-in flows). Output is not captured. */
   inherit?: boolean;
+  /** Binary output: `stdout` comes back as base64 of the raw bytes. */
+  binary?: boolean;
+  /** Kill the program once stdout passes this many bytes; the result is `code: 1`, stderr "output too large". */
+  maxBytes?: number;
 }
 
 export interface Runner {
@@ -36,6 +40,8 @@ export const realRunner: Runner = {
       });
       let stdout = "";
       let stderr = "";
+      const chunks: Buffer[] = [];
+      let bytes = 0;
       let done = false;
       const timer = setTimeout(() => {
         child.kill("SIGKILL");
@@ -47,12 +53,21 @@ export const realRunner: Runner = {
         clearTimeout(timer);
         resolve(r);
       }
-      child.stdout?.on("data", (d: Buffer) => (stdout += d.toString()));
+      child.stdout?.on("data", (d: Buffer) => {
+        bytes += d.length;
+        if (opts.maxBytes !== undefined && bytes > opts.maxBytes) {
+          child.kill("SIGKILL");
+          finish({ code: 1, stdout: "", stderr: "output too large" });
+          return;
+        }
+        if (opts.binary) chunks.push(d);
+        else stdout += d.toString();
+      });
       child.stderr?.on("data", (d: Buffer) => (stderr += d.toString()));
       child.on("error", (e: NodeJS.ErrnoException) =>
         finish({ code: e.code === "ENOENT" ? 127 : 1, stdout, stderr: e.message, notFound: e.code === "ENOENT" }),
       );
-      child.on("close", (code) => finish({ code: code ?? 1, stdout, stderr }));
+      child.on("close", (code) => finish({ code: code ?? 1, stdout: opts.binary ? Buffer.concat(chunks).toString("base64") : stdout, stderr }));
       child.stdin?.on("error", () => {});
       child.stdin?.end(opts.input ?? "");
     });

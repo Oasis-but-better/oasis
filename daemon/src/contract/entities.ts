@@ -335,6 +335,15 @@ export interface FsChunk {
   next_offset?: number;
 }
 
+/** `gh.asset`: one image from GitHub, read with the Mac's gh sign-in. */
+export interface GhAsset {
+  url: string;
+  mime: string;
+  size: number;
+  /** Base64 of the image bytes (at most 10 MB). */
+  data: string;
+}
+
 export interface HostFsEntry {
   name: string;
   path: string;
@@ -441,6 +450,7 @@ export interface EntityMap {
   repo_check: RepoCheckResult;
   fs_dir: FsDir;
   fs_file: FsChunk;
+  gh_asset: GhAsset;
   host_dir: HostDir;
   workspace_inspect: WorkspaceInspect;
   workspace_status: WorkspaceStatus;
@@ -453,6 +463,6 @@ export type EntityName = keyof EntityMap;
 export const ENTITY_NAMES = [
   "workspace", "setting",
   "worker_cli", "tool", "readiness", "keep_awake", "machine_status", "github_login", "github_accounts", "github_repos",
-  "repo_overview", "repo_prs", "gh_pr", "repo_check", "fs_dir", "fs_file", "host_dir", "workspace_inspect", "workspace_status",
+  "repo_overview", "repo_prs", "gh_pr", "gh_asset", "repo_check", "fs_dir", "fs_file", "host_dir", "workspace_inspect", "workspace_status",
   "repo_graph", "repo_commit",
 ] as const satisfies readonly EntityName[];

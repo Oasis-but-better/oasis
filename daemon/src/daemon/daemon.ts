@@ -24,6 +24,7 @@ import { KeepAwake, realSpawner, type AwakeSpawner } from "./keepAwake.ts";
 import { readMachineStatus, STATUS_EVERY_MS } from "./machineStatus.ts";
 import { runReadiness, setupChecks } from "./readiness.ts";
 import { Refresher, createRefreshHandler, startEvery } from "./refresh.ts";
+import { AssetReader } from "../github/asset.ts";
 import { createGithubAuthHandlers, createMachineHandlers, createReader, createSettingsHandlers, wrapCreateReplies } from "./handlers.ts";
 import { probeTools } from "./toolStatus.ts";
 import { probeWorkerClis } from "./workerStatus.ts";
@@ -290,6 +291,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         clock,
         workspaces,
         files: new FileReader({ store, clock, userHome }),
+        ...(opts.cliRunner ? { assets: new AssetReader({ runner: opts.cliRunner }) } : {}),
         ...(githubLogin ? { githubLogin: githubLogin.get } : {}),
       }),
       workerClis: () => workerClis,

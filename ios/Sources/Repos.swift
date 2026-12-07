@@ -854,6 +854,27 @@ struct RepoPRsView: View {
 
 // MARK: - Pull request detail
 
+/// A PR description as Markdown blocks, images included (GitHub images through the Mac's sign-in).
+private struct PRBody: View {
+    @Environment(AppStore.self) private var store
+    let text: String
+    let machine: String
+    @State private var blocks: [MdBlock] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(blocks.indices, id: \.self) { MdBlockView(block: blocks[$0]) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .environment(\.mdImageResolver, .loading(store.prImageLoader(machine: machine)))
+        .environment(\.openURL, OpenURLAction { Markdown.isAllowed($0) ? .systemAction : .discarded })
+        .task(id: text) {
+            let t = text
+            blocks = await Task.detached(priority: .userInitiated) { Markdown.parse(t) }.value
+        }
+    }
+}
+
 struct GhPRDetailView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openURL) private var openURL
@@ -904,10 +925,7 @@ struct GhPRDetailView: View {
             }
         }
         if !d.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            Card(padding: 16) {
-                Text((try? AttributedString(markdown: d.body, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(d.body))
-                    .font(.sans(15)).foregroundStyle(T.ink).lineSpacing(3)
-            }
+            Card(padding: 16) { PRBody(text: d.body, machine: workspace.machine) }
         }
         SectionLabel(text: "Checks")
         Card {

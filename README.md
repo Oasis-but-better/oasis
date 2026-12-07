@@ -21,6 +21,8 @@ Oasis does not run agents. Claude (`claude remote-control`) and Antigravity (`ag
 | `oasis start [--foreground]`, `stop`, `restart`, `status`, `logs`, `autostart on\|off` | The daemon the iPhone app connects to. |
 | `oasis pair [--list] [--revoke <id>]` | Tailscale QR link for the iPhone app, paired devices. |
 
+The app renders PR descriptions and Markdown files with their images. Private GitHub images come through the daemon's `gh.asset` read, signed in as the Mac's `gh` account ([docs/protocol.md](docs/protocol.md)).
+
 `workspace new` and `add` ask per agent whether to run its host, or take `--claude`/`--no-claude` and `--agy`/`--no-agy`. The default answer comes from `hosts` in `~/.oasis/config.json`. A workspace with exactly one repo runs its Claude host in that repo with `--spawn worktree`; otherwise in the workspace folder with `--spawn same-dir`.
 
 ## Install

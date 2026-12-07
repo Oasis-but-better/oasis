@@ -38,9 +38,8 @@ enum Agent: String {
 
     var title: String { self == .claude ? "Claude Code" : "Antigravity" }
     var openTitle: String { self == .claude ? "Open in Claude" : "Open in Antigravity" }
-    /// Brand glyph and tint.
+    /// Brand glyph, drawn in ink like every other row icon.
     var icon: String { self == .claude ? "claudecode" : "antigravity" }
-    var tint: Color { self == .claude ? T.claude : T.antigravity }
     static let claudeFallback = URL(string: "https://claude.ai/code")!
     static let antigravity = URL(string: "https://antigravity.google.com")!
 }
@@ -133,7 +132,7 @@ struct OpenHostButtons: View {
     private func button(_ a: Agent) -> some View {
         Button { openURL(ws.openURL(a)) } label: {
             HStack(spacing: 7) {
-                Icon(a.icon, size: 16, color: a.tint)
+                Icon(a.icon, size: 16)
                 Text(a.openTitle).font(.sans(14, .semibold)).foregroundStyle(T.ink)
             }
             .frame(maxWidth: .infinity).frame(minHeight: 44)
@@ -162,7 +161,7 @@ struct AgentsSection: View {
     }
 
     private func agentRow(_ a: Agent) -> some View {
-        Row(icon: a.icon, title: a.title, detail: store.hostDetail(a, ws), detailLines: 2, iconColor: a.tint) {
+        Row(icon: a.icon, title: a.title, detail: store.hostDetail(a, ws), detailLines: 2) {
             HostToggle(agent: a, ws: ws)
         }
     }

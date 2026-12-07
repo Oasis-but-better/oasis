@@ -385,6 +385,7 @@ struct FilePreviewView: View {
         Group {
             if let text {
                 TextPreview(name: name, text: text, wrap: wrap, mode: showsSource ? .source : .preview, finding: $finding)
+                    .environment(\.mdImageResolver, .loading(store.fileImageLoader(workspace, file: path)))
             } else if let url {
                 QuickLookView(url: url).ignoresSafeArea(edges: .bottom)
             } else if let error {
@@ -445,7 +446,7 @@ struct FilePreviewView: View {
 }
 
 /// The system preview: images, PDF, video, audio, Office and iWork files, with its own zoom and markup.
-private struct QuickLookView: UIViewControllerRepresentable {
+struct QuickLookView: UIViewControllerRepresentable {
     let url: URL
 
     func makeCoordinator() -> Source { Source(url: url) }

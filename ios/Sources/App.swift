@@ -33,7 +33,7 @@ extension EnvironmentValues {
     }
 }
 
-/// Where `show` lands: the Workspace lane on its first workspace, or on a given one.
+/// Where `show` lands: the Workspace tab's list, or a workspace's page on it.
 enum Screen: Equatable { case home, workspace(WorkspaceRef) }
 
 /// Turns a bare id from an older build or a launch arg into a ref once the workspaces are known.
@@ -50,7 +50,7 @@ final class Nav {
     var lane: Lane = .workspace {
         didSet { if oldValue != lane { Haptics.play(.selection) } }
     }
-    /// The workspace the Workspace tab shows. Remembered between launches as `<mac>/<id>`.
+    /// The workspace page last opened (the default Mac for new workspaces). Remembered between launches as `<mac>/<id>`.
     var currentWorkspace: WorkspaceRef? {
         didSet { defaults.set(currentWorkspace?.key, forKey: Self.workspaceKey) }
     }
@@ -101,42 +101,32 @@ final class Nav {
             lane = .workspace
         case let s where s.hasPrefix("workspace:"):
             lane = .workspace
-            if let r = ws(String(s.dropFirst(10))) { currentWorkspace = r }
+            if let r = ws(String(s.dropFirst(10))) { open(r) }
         case let s where s.hasPrefix("repo:"):
             let parts = String(s.dropFirst(5)).split(separator: "|", maxSplits: 1).map(String.init)
             if parts.count == 2 {
                 lane = .workspace
-                if let r = ws(parts[0]) { currentWorkspace = r; initialRepos[r] = parts[1] }
+                if let r = ws(parts[0]) { open(r); initialRepos[r] = parts[1] }
             }
         case let s where s.hasPrefix("workspaceSettings:"):
             lane = .workspace
-            if let r = ws(String(s.dropFirst(18))) {
-                currentWorkspace = r
-                paths[.workspace] = [.workspaceSettings(r)]
-            }
+            if let r = ws(String(s.dropFirst(18))) { open(r, then: .workspaceSettings(r)) }
         case let s where s.hasPrefix("files:"):
             lane = .workspace
-            if let r = ws(String(s.dropFirst(6))) {
-                currentWorkspace = r
-                paths[.workspace] = [.files(workspace: r, path: "")]
-            }
+            if let r = ws(String(s.dropFirst(6))) { open(r, then: .files(workspace: r, path: "")) }
         case let s where s.hasPrefix("commitGraph:"):
             let parts = String(s.dropFirst(12)).split(separator: "|", maxSplits: 1).map(String.init)
             if parts.count == 2 {
                 lane = .workspace
-                if let r = ws(parts[0]) {
-                    currentWorkspace = r
-                    paths[.workspace] = [.commitGraph(workspace: r, repo: parts[1])]
-                }
+                if let r = ws(parts[0]) { open(r, then: .commitGraph(workspace: r, repo: parts[1])) }
             }
         case let s where s.hasPrefix("repoPRs:"):
             let parts = String(s.dropFirst(8)).split(separator: "|", maxSplits: 2).map(String.init)
             if parts.count >= 2 {
                 lane = .workspace
                 if let r = ws(parts[0]) {
-                    currentWorkspace = r
                     let st: PRState = parts.count > 2 && parts[2] == "merged" ? .merged : parts.count > 2 && parts[2] == "closed" ? .closed : .open
-                    paths[.workspace] = [.repoPRs(workspace: r, repo: parts[1])]
+                    open(r, then: .repoPRs(workspace: r, repo: parts[1]))
                     if st != .open { initialPRState = st }
                 }
             }
@@ -145,15 +135,21 @@ final class Nav {
         return complete
     }
 
+    /// The Workspace tab's stack becomes the workspace page, then `then` on top of it.
+    private func open(_ r: WorkspaceRef, then route: Route? = nil) {
+        currentWorkspace = r
+        paths[.workspace] = [.workspace(r)] + (route.map { [$0] } ?? [])
+    }
+
     func path(_ lane: Lane) -> Binding<[Route]> { Binding(get: { self.paths[lane] ?? [] }, set: { self.paths[lane] = $0 }) }
 
     func show(_ new: Screen) {
         withAnimation(.snappy(duration: 0.30, extraBounce: 0)) {
+            lane = .workspace
             switch new {
-            case .home: currentWorkspace = nil; lane = .workspace
-            case .workspace(let ref): currentWorkspace = ref; lane = .workspace
+            case .home: currentWorkspace = nil; paths[.workspace] = []
+            case .workspace(let ref): open(ref)
             }
-            paths[lane] = []
         }
     }
 
@@ -268,6 +264,7 @@ struct ScreenStack: View {
                         .containerBackground(T.canvas, for: .navigation)
                         .navigationDestination(for: Route.self) { route in
                                 switch route {
+                                case .workspace(let ref): WorkspacePageView(ref: ref)
                                 case .workspaceSettings(let ref): WorkspaceSettingsView(ref: ref)
                                 case .repo(let ws, let repo): RepoPageView(workspace: ws, repo: repo)
                                 case .repoPRs(let ws, let repo):RepoPRsView(workspace: ws, repo: repo, initialState: nav.initialPRState)

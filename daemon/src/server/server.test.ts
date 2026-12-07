@@ -387,6 +387,13 @@ describe("tailnet login", () => {
     expect((c.ofType("snapshot")[0] as { owner: unknown }).owner).toEqual(ident.owner);
   });
 
+  it("the dev daemon keeps (dev) on the tailnet name", async () => {
+    await start({ tailnet: fake, tailnetPort: 0, tailnetRetryMs: 50, tailnetListen: false });
+    const c = await hello(issueToken(store, "iPhone"));
+    await c.waitType("snapshot");
+    expect((c.ofType("snapshot")[0] as { machine: { name: string } }).machine.name).toBe("Mac-mini (dev)");
+  });
+
   it("waits while Tailscale is off, then binds when it comes up", async () => {
     selfNow = { ...SELF, running: false };
     await start({ tailnet: fake, tailnetPort: 0, tailnetRetryMs: 30 });

@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Markdown blocks as views, for the file preview.
+// Markdown blocks as views, for the file preview and PR bodies, with images loaded through `MdImageLoader`.
 
 enum MdStyle {
     /// Inline Markdown in the app fonts: bold and italic from the sans faces, code in mono on a chip.
@@ -26,9 +26,124 @@ enum MdStyle {
     }
 }
 
-/// How a view shows `![alt](src)` blocks. Nil (the default) draws the alt text, as the file preview does.
+/// How a view shows `![alt](src)` blocks. Nil (the default) draws the alt text.
 struct MdImageResolver {
     var make: ([MdImage]) -> AnyView
+    /// Smaller images, for table cells.
+    var compact: ([MdImage]) -> AnyView = { _ in AnyView(EmptyView()) }
+
+    /// Images drawn inline from `loader`; a tap opens them in a zoomable viewer.
+    static func loading(_ loader: MdImageLoader) -> MdImageResolver {
+        MdImageResolver(make: { AnyView(MdImageStack(images: $0, loader: loader)) },
+                        compact: { AnyView(MdImageStack(images: $0, loader: loader, compact: true)) })
+    }
+}
+
+/// Reads an image's bytes for a Markdown view. `scope` keeps the cache apart per Mac and file.
+struct MdImageLoader {
+    var scope: String
+    var load: @MainActor (String) async throws -> Data
+}
+
+/// Largest image a Markdown view draws.
+let mdImageMaxBytes = 10 * 1024 * 1024
+
+/// Decoded images by scope and source, kept while memory allows.
+@MainActor private let mdImageCache: NSCache<NSString, UIImage> = {
+    let c = NSCache<NSString, UIImage>()
+    c.totalCostLimit = 64 * 1024 * 1024
+    return c
+}()
+
+struct MdImageStack: View {
+    let images: [MdImage]
+    let loader: MdImageLoader
+    var compact = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(images.indices, id: \.self) { MdImageThumb(image: images[$0], loader: loader, compact: compact) }
+        }
+    }
+}
+
+/// One image: a placeholder while it loads, the alt text if it cannot, else the picture. A tap opens the viewer.
+private struct MdImageThumb: View {
+    let image: MdImage
+    let loader: MdImageLoader
+    let compact: Bool
+    @State private var loaded: UIImage?
+    @State private var failed = false
+    @State private var viewing: URL?
+
+    var body: some View {
+        Group {
+            if let ui = loaded {
+                Button { viewing = viewerFile(ui) } label: {
+                    Image(uiImage: ui).resizable().scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
+                        .frame(maxWidth: min(ui.size.width, compact ? 160 : .infinity), maxHeight: compact ? 320 : 480, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(image.alt.isEmpty ? "Image" : image.alt)
+                .accessibilityHint("Opens the image")
+            } else if failed {
+                HStack(spacing: 8) {
+                    Icon("media-image", size: 18, color: T.ink3)
+                    Text(image.alt.isEmpty ? "Image not loaded" : image.alt).font(.sans(14, relativeTo: .subheadline)).foregroundStyle(T.ink2)
+                }
+                .frame(minHeight: 32)
+            } else {
+                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(T.well)
+                    .frame(width: compact ? 140 : nil, height: compact ? 100 : 160).frame(maxWidth: compact ? nil : .infinity)
+                    .overlay(ProgressView().controlSize(.small))
+                    .accessibilityLabel("Loading image")
+            }
+        }
+        .task(id: image.src) { await load() }
+        .sheet(item: $viewing) { url in MdImageViewer(url: url, title: image.alt) }
+    }
+
+    private func load() async {
+        let key = "\(loader.scope)|\(image.src)" as NSString
+        if let hit = mdImageCache.object(forKey: key) { loaded = hit; return }
+        do {
+            let data = try await loader.load(image.src)
+            guard data.count <= mdImageMaxBytes, let ui = UIImage(data: data) else { failed = true; return }
+            mdImageCache.setObject(ui, forKey: key, cost: data.count)
+            loaded = ui
+        } catch {
+            failed = true
+        }
+    }
+
+    /// The viewer needs a file: the decoded image as PNG in the temp folder.
+    private func viewerFile(_ ui: UIImage) -> URL? {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("md-image-\(UInt(bitPattern: image.src.hashValue)).png")
+        guard let data = ui.pngData(), (try? data.write(to: url, options: .atomic)) != nil else { return nil }
+        return url
+    }
+}
+
+/// The system Quick Look viewer for one image: pinch to zoom, share, markup.
+private struct MdImageViewer: View {
+    let url: URL
+    let title: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        QuickLookView(url: url)
+            .ignoresSafeArea(edges: .bottom)
+            .floatingHeader(inSheet: true) {
+                CircleButton(icon: "xmark", label: "Close") { dismiss() }
+            } center: {
+                HeaderTitle(title: title.isEmpty ? "Image" : title)
+            } trailing: {
+                HeaderSpacer()
+            }
+            .presentationBackground(T.canvas)
+    }
 }
 
 extension EnvironmentValues {
@@ -115,6 +230,7 @@ struct MdTable: View {
     let header: [String]
     let aligns: [MdAlign]
     let rows: [[String]]
+    @Environment(\.mdImageResolver) private var resolver
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -131,15 +247,145 @@ struct MdTable: View {
         }
     }
 
+    /// A cell's text, and its images under it when the view can load them.
     private func cell(_ s: String, _ col: Int, bold: Bool) -> some View {
         let a = col < aligns.count ? aligns[col] : .left
-        return Text(MdStyle.text(s, size: 14, bold: bold, style: .subheadline)).font(.sans(14, bold ? .semibold : .regular, relativeTo: .subheadline)).foregroundStyle(T.ink)
-            .multilineTextAlignment(a == .center ? .center : a == .right ? .trailing : .leading)
-            .frame(minWidth: 60, maxWidth: 260, alignment: a == .center ? .center : a == .right ? .trailing : .leading)
-            .padding(.horizontal, 10).padding(.vertical, 8)
+        let split = resolver == nil ? (text: s, images: []) : Markdown.splitImages(s)
+        return VStack(alignment: a == .center ? .center : a == .right ? .trailing : .leading, spacing: 6) {
+            if !split.text.isEmpty || split.images.isEmpty {
+                Text(MdStyle.text(split.text, size: 14, bold: bold, style: .subheadline)).font(.sans(14, bold ? .semibold : .regular, relativeTo: .subheadline)).foregroundStyle(T.ink)
+                    .multilineTextAlignment(a == .center ? .center : a == .right ? .trailing : .leading)
+            }
+            if let resolver, !split.images.isEmpty {
+                resolver.compact(split.images)
+            }
+        }
+        .frame(minWidth: 60, maxWidth: 260, alignment: a == .center ? .center : a == .right ? .trailing : .leading)
+        .padding(.horizontal, 10).padding(.vertical, 8)
     }
 }
 
+
+// MARK: - Image sources
+
+/// `gh.asset` reads waiting for their reply, by Mac and URL.
+@MainActor
+final class AssetHub {
+    var waiters: [String: [CheckedContinuation<Data, Error>]] = [:]
+
+    func finish(_ key: String, _ result: Result<Data, Error>) {
+        for w in waiters.removeValue(forKey: key) ?? [] { w.resume(with: result) }
+    }
+}
+
+enum MdImageSource {
+    static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff"]
+
+    /// GitHub images go through the Mac's `gh.asset` (private repos and attachments need its sign-in).
+    static func isGitHub(_ url: URL) -> Bool {
+        guard let h = url.host?.lowercased() else { return false }
+        return h == "github.com" || h.hasSuffix(".githubusercontent.com")
+    }
+
+    /// A relative image path in a Markdown file, as a workspace path from the file's folder. Nil for a URL, an
+    /// anchor, a path that leaves the workspace, or a file that is not an image.
+    static func resolve(_ src: String, from file: String) -> String? {
+        var s = src
+        if let cut = s.firstIndex(where: { $0 == "?" || $0 == "#" }) { s = String(s[..<cut]) }
+        s = s.removingPercentEncoding ?? s
+        guard !s.isEmpty, !s.contains("://"), !s.hasPrefix("data:"), !s.hasPrefix("mailto:") else { return nil }
+        var parts: [String] = s.hasPrefix("/") ? [] : file.split(separator: "/").dropLast().map(String.init)
+        for p in s.split(separator: "/") {
+            switch p {
+            case ".": continue
+            case "..":
+                guard !parts.isEmpty else { return nil }
+                parts.removeLast()
+            default: parts.append(String(p))
+            }
+        }
+        guard let last = parts.last, imageExtensions.contains((last as NSString).pathExtension.lowercased()) else { return nil }
+        return parts.joined(separator: "/")
+    }
+
+    /// A public https image, read straight from its host with the size cap.
+    static func download(_ url: URL) async throws -> Data {
+        guard url.scheme?.lowercased() == "https" else { throw FileError(message: "Only https images load") }
+        let (bytes, response) = try await URLSession.shared.bytes(from: url)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw FileError(message: "Image not found") }
+        if response.expectedContentLength > Int64(mdImageMaxBytes) { throw FileError(message: "Image over 10 MB") }
+        var data = Data()
+        for try await b in bytes {
+            data.append(b)
+            if data.count > mdImageMaxBytes { throw FileError(message: "Image over 10 MB") }
+        }
+        return data
+    }
+}
+
+extension AppStore {
+    /// One image from GitHub through the Mac's gh sign-in (`gh.asset`).
+    func fetchGhAsset(_ url: String, machine m: String) async throws -> Data {
+        guard let live else { throw FileError(message: "Not connected to your Mac") }
+        let key = "\(m)|\(url)"
+        return try await withCheckedThrowingContinuation { c in
+            let first = assetHub.waiters[key] == nil
+            assetHub.waiters[key, default: []].append(c)
+            guard first else { return }
+            live.read("gh.asset", .obj(["url": .string(url)]), machine: m) { [weak self] err in
+                self?.assetHub.finish(key, .failure(FileError(message: err)))
+            }
+        }
+    }
+
+    func receiveGhAsset(_ v: JSON, machine m: String) {
+        guard let url = v["url"]?.string else { return }
+        let key = "\(m)|\(url)"
+        if let data = Data(base64Encoded: v["data"]?.string ?? ""), !data.isEmpty {
+            assetHub.finish(key, .success(data))
+        } else {
+            assetHub.finish(key, .failure(FileError(message: "Image not loaded")))
+        }
+    }
+
+    /// A URL image: GitHub hosts through the Mac, other https hosts directly.
+    func loadImageURL(_ src: String, machine m: String) async throws -> Data {
+        guard let url = URL(string: src), url.scheme?.lowercased() == "https" else { throw FileError(message: "Only https images load") }
+        return MdImageSource.isGitHub(url) ? try await fetchGhAsset(src, machine: m) : try await MdImageSource.download(url)
+    }
+
+    /// Images in a PR body: absolute URLs only.
+    func prImageLoader(machine m: String) -> MdImageLoader {
+        MdImageLoader(scope: m) { [weak self] src in
+            guard let self else { throw FileError(message: "Image not loaded") }
+            return try await self.loadImageURL(src, machine: m)
+        }
+    }
+
+    /// Images in a workspace Markdown file: a relative path loads the file from the Mac (`fs.read`), images only,
+    /// at most 10 MB; a URL loads as in a PR body.
+    func fileImageLoader(_ ws: WorkspaceRef, file: String) -> MdImageLoader {
+        MdImageLoader(scope: "\(ws.key)|\(file)") { [weak self] src in
+            guard let self else { throw FileError(message: "Image not loaded") }
+            if src.contains("://") { return try await self.loadImageURL(src, machine: ws.machine) }
+            guard let path = MdImageSource.resolve(src, from: file) else { throw FileError(message: "Not an image in this workspace") }
+            let dir = (path as NSString).deletingLastPathComponent
+            let name = (path as NSString).lastPathComponent
+            // No size yet: list the folder first, so the cap holds before any byte downloads.
+            if self.folder(ws, dir, hidden: false) == nil && self.folder(ws, dir, hidden: true) == nil {
+                self.loadFolder(ws, dir, hidden: false)
+                for _ in 0..<50 where self.folder(ws, dir, hidden: false) == nil { try await Task.sleep(nanoseconds: 100_000_000) }
+            }
+            let listed = (self.folder(ws, dir, hidden: false) ?? self.folder(ws, dir, hidden: true))?.entries.first { $0.name == name }
+            guard let listed else { throw FileError(message: "Image not found") }
+            if let size = listed.size, size > mdImageMaxBytes { throw FileError(message: "Image over 10 MB") }
+            let url = try await self.fetchFile(ws, path, size: listed.size, modified: listed.modified)
+            let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+            guard bytes <= mdImageMaxBytes else { throw FileError(message: "Image over 10 MB") }
+            return try Data(contentsOf: url)
+        }
+    }
+}
 
 // MARK: - Pull request link
 

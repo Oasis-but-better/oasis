@@ -12,6 +12,7 @@ import type { ReadCommandName, ReadCommandReader } from "../server/index.ts";
 import type { Store } from "../store/index.ts";
 import type { GithubAuth } from "./githubAuth.ts";
 import type { FileReader } from "../workspace/files.ts";
+import type { AssetReader } from "../github/asset.ts";
 import type { WorkspaceManager } from "../workspace/manager.ts";
 
 type Ctx = Omit<CommandContext, "tx">;
@@ -110,6 +111,7 @@ export function createReader(deps: {
   clock: Clock;
   workspaces?: WorkspaceManager;
   files?: FileReader;
+  assets?: AssetReader;
   githubLogin?: () => string | undefined;
 }): ReadCommandReader {
   const { store, gh, repos } = deps;
@@ -120,6 +122,10 @@ export function createReader(deps: {
         case "repo.prs": return repos.prs(args as CommandArgs<"repo.prs">);
         case "pr.view": return repos.view(args as CommandArgs<"pr.view">);
         case "github.repos": return repos.userRepos((args as CommandArgs<"github.repos">).fresh, deps.githubLogin?.());
+        case "gh.asset": {
+          if (!deps.assets) throw new Error("GitHub images are not available");
+          return deps.assets.read((args as CommandArgs<"gh.asset">).url);
+        }
         case "repo.graph": return repos.graph(args as CommandArgs<"repo.graph">);
         case "repo.commit": return repos.commit(args as CommandArgs<"repo.commit">);
         case "fs.browse": {

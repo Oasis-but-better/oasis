@@ -351,6 +351,9 @@ final class LiveSync {
         case "fs_file":
             store.receiveFileChunk(value, machine: m)
             return false
+        case "gh_asset":
+            store.receiveGhAsset(value, machine: m)
+            return false
         case "repo_graph":
             store.graphHub.apply(page: value, id: id, machine: m)
             return false
