@@ -83,7 +83,7 @@ export const jobLoaded = async (ctx: CliContext, label: string, d: Domain = "use
   (await ctx.runner.run("launchctl", ["print", `${target(ctx, d)}/${label}`])).code === 0;
 
 /** `bootout` returns before the job is gone; a `bootstrap` in that window fails with error 5. Wait up to ~10 s. */
-async function waitUnloaded(ctx: CliContext, label: string, d: Domain): Promise<void> {
+export async function waitUnloaded(ctx: CliContext, label: string, d: Domain): Promise<void> {
   for (let i = 0; i < 20 && (await jobLoaded(ctx, label, d)); i++) await ctx.sleep(500);
 }
 
@@ -199,16 +199,17 @@ export function stalePlists(ctx: CliContext): StalePlist[] {
 }
 
 /** Point every stale plist at `ctx.nodePath` and `cliEntry(ctx)` and reload the jobs that were loaded (bootout, bootstrap: RunAtLoad starts it on the new build).
+ *  `skipReload` names jobs whose plist is rewritten but not reloaded (the caller restarts them).
  *  The job this process runs in (XPC_SERVICE_NAME) is not booted out from inside: its plist is rewritten and a detached
  *  script reloads it once this process and its parent (the CLI that ran `update --finish`) have exited. */
-export async function healPlists(ctx: CliContext): Promise<string[]> {
+export async function healPlists(ctx: CliContext, opts: { skipReload?: string[] } = {}): Promise<string[]> {
   const out: string[] = [];
   for (const p of stalePlists(ctx)) {
     let xml = readFileSync(p.file, "utf8");
     if (p.nodeStale) xml = xml.replace(FIRST_ARG, (_m, a: string, _o: string, c: string) => `${a}${esc(ctx.nodePath)}${c}`);
     if (p.entry) xml = xml.replace(SECOND_ARG, (_m, a: string, _o: string, c: string) => `${a}${esc(cliEntry(ctx))}${c}`);
     writeFileSync(p.file, xml);
-    if (await jobLoaded(ctx, p.label)) {
+    if (!opts.skipReload?.includes(p.label) && (await jobLoaded(ctx, p.label))) {
       const dom = target(ctx, "user");
       if (ctx.env.XPC_SERVICE_NAME === p.label) {
         const q = (x: string) => `'${x.replace(/'/g, "'\\''")}'`;

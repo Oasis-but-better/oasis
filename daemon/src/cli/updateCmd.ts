@@ -10,7 +10,7 @@ import { daemonRunning, restartDaemon } from "./daemonctl.ts";
 import type { CliContext } from "./context.ts";
 import { GH_FIX, gitNet } from "./gitNet.ts";
 import { healPlists, installJob, jobEnv, removeJob } from "./launchd.ts";
-import { UPDATE_LABEL } from "./paths.ts";
+import { LAUNCHD_LABEL, UPDATE_LABEL } from "./paths.ts";
 import { runSkills } from "./skillsCmd.ts";
 import { cliEntry } from "./slots.ts";
 import { updateSelf } from "./update.ts";
@@ -101,7 +101,8 @@ export function updateSteps(ctx: CliContext, args: Args): [string, () => Promise
  *  with the new code, so a bug in heal or restart is fixed by the build that carries the fix. Ends with `finish: ok|failed <message>`. */
 async function runFinish(ctx: CliContext, args: Args): Promise<number> {
   try {
-    const healed = await healPlists(ctx);
+    // With --restart, restartDaemon reloads the daemon job from the healed plist: no reload here, no second one there.
+    const healed = await healPlists(ctx, args.flags.has("--restart") ? { skipReload: [LAUNCHD_LABEL] } : {});
     for (const l of healed) ctx.io.say(`job: repointed ${l}`);
     if (args.flags.has("--restart")) {
       const r = await restartDaemon(ctx);

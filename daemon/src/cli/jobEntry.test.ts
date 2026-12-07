@@ -5,19 +5,20 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseArgs } from "./args.ts";
 import type { CliContext } from "./context.ts";
+import { stopDaemon } from "./daemonctl.ts";
 import { runDoctor } from "./doctor.ts";
-import { healPlists, stalePlists } from "./launchd.ts";
+import { healPlists, plistContent, stalePlists } from "./launchd.ts";
 import { resolvePaths } from "./paths.ts";
 import { cliEntry } from "./slots.ts";
-import { fakeRunner, healthyMac, makeCtx, ok, scriptedIo, tmpRoot } from "./testkit.ts";
+import { bad, fakeRunner, healthyMac, makeCtx, ok, scriptedIo, tmpRoot } from "./testkit.ts";
 import { runUpdate } from "./updateCmd.ts";
 
 const root = tmpRoot();
 const SOURCE = "/Users/x/.oasis/source/daemon/dist/cli/main.js";
 const NODE = "/usr/local/bin/node";
-/** A job plist as `jobEnv` writes it: with the root's OASIS_HOME, or none for the default root. */
+/** A job plist as the installer writes it (plistContent): with the root's OASIS_HOME, or none for the default root. */
 const plist = (entry: string, home?: string, node = NODE) =>
-  `<plist><dict><key>ProgramArguments</key>\n<array>\n<string>${node}</string>\n<string>${entry}</string>\n<string>start</string></array>${home ? `<key>EnvironmentVariables</key><dict><key>OASIS_HOME</key><string>${home}</string></dict>` : ""}</dict></plist>`;
+  plistContent({ label: "com.oasis.daemon", args: [node, entry, "start", "--foreground"], logFile: "/l.log", runAtLoad: true, keepAlive: true, env: { PATH: "/usr/bin", ...(home ? { OASIS_HOME: home } : {}) } });
 
 /** A ctx with a live slot, so cliEntry is under app/current. */
 function slotted(over: Partial<CliContext> = {}, runner = fakeRunner((c, a, o) => (c === "launchctl" && a[0] === "print" ? ok() : healthyMac(c, a, o)))) {
@@ -103,6 +104,31 @@ describe("jobs on a stale entry", () => {
     expect(await runUpdate({ ...ctx, io }, parseArgs(["update", "--finish"]))).toBe(0);
     expect(readFileSync(d, "utf8")).toContain(`<string>${cliEntry(ctx)}</string>`);
     expect(io.out.some((l) => l.startsWith("job: repointed com.oasis.daemon: entry "))).toBe(true);
+  });
+
+  it("--finish --restart rewrites the daemon plist but leaves the reload to restartDaemon", async () => {
+    const { ctx, r } = slotted();
+    const d = join(ctx.paths.launchAgents, "com.oasis.daemon.plist");
+    writeFileSync(d, plist(SOURCE, ctx.paths.root));
+    await runUpdate({ ...ctx, io: scriptedIo() }, parseArgs(["update", "--finish", "--restart"]));
+    expect(readFileSync(d, "utf8")).toContain(`<string>${cliEntry(ctx)}</string>`);
+    // One bootout from restartDaemon's stop, not a second one from heal.
+    expect(r.lines().filter((x) => x === "launchctl bootout gui/501/com.oasis.daemon")).toHaveLength(1);
+  });
+
+  it("stopDaemon waits for the job to unload before start bootstraps", async () => {
+    let prints = 0;
+    let out = false;
+    const r = fakeRunner((c, a) => {
+      if (c !== "launchctl") return undefined;
+      if (a[0] === "bootout") return (out = true), ok();
+      if (a[0] === "print") return out && prints++ >= 3 ? bad("gone", 113) : ok();
+      return undefined;
+    });
+    const { ctx } = slotted({}, r);
+    writeFileSync(ctx.paths.plist, plist(cliEntry(ctx), ctx.paths.root));
+    await stopDaemon(ctx);
+    expect(prints).toBeGreaterThanOrEqual(4);
   });
 
   it("doctor fails on it and names the fix", async () => {
