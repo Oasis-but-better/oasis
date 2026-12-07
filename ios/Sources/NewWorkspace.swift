@@ -19,7 +19,13 @@ struct NewWorkspaceSheet: View {
     @Environment(\.dismiss) private var dismiss
     var onCreated: (WorkspaceRef) -> Void
 
-    @State private var machine = ""
+    @State private var machine: String
+
+    /// `preselect` is the Mac to target; nil picks the default Mac.
+    init(preselect: String? = nil, onCreated: @escaping (WorkspaceRef) -> Void) {
+        self.onCreated = onCreated
+        _machine = State(initialValue: preselect ?? "")
+    }
     @State private var name = ""
     @State private var source: Source = .repo
     @State private var picked: [String] = []
@@ -66,7 +72,7 @@ struct NewWorkspaceSheet: View {
 
     private var canCreate: Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !busy else { return false }
+        guard !trimmed.isEmpty, !busy, store.link(of: activeMachine) == .live else { return false }
         switch source {
         case .repo: return !picked.isEmpty
         case .new: return githubLogin != nil
@@ -138,6 +144,13 @@ struct NewWorkspaceSheet: View {
                         }
                     }
                     .buttonStyle(.plain)
+                }
+            }
+
+            if store.link(of: activeMachine) != .live {
+                Card {
+                    Row(icon: "warning-triangle", title: "\(activeMachineLabel) not connected",
+                        detail: "Creating a workspace needs it online", iconColor: T.warning) { EmptyView() }
                 }
             }
 

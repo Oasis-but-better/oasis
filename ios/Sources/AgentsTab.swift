@@ -12,6 +12,45 @@ struct AgentsTab: View {
         let withWorkspaces = store.machines.filter { m in groups.contains { $0.mac == m.id } }
         let macs = withWorkspaces.isEmpty ? store.machines.filter { !store.workerClis(for: $0.id).isEmpty } : withWorkspaces
         Page {
+            if store.multiMac {
+                ForEach(macSections(store.activeWorkspaces, macs: store.machines.map(\.id)), id: \.mac) { s in
+                    VStack(alignment: .leading, spacing: 12) {
+                        if s.paired {
+                            MacSectionHeader(mid: s.mac)
+                        } else {
+                            HStack(spacing: 8) {
+                                Text(s.mac).font(.sans(15, .semibold, relativeTo: .subheadline)).foregroundStyle(T.ink).lineLimit(1)
+                                Spacer(minLength: 8)
+                                StatusDot(color: store.link(of: s.mac).color)
+                                Text("Not paired").font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2)
+                            }
+                            .padding(.horizontal, 4)
+                        }
+                        Card {
+                            ForEach(Array(s.workspaces.enumerated()), id: \.element.ref) { i, w in
+                                if i > 0 { Hairline(inset: 16) }
+                                WorkspaceAgentsRow(ws: w, showMac: false)
+                            }
+                            if s.workspaces.isEmpty {
+                                Row(icon: nil, title: "No workspaces on \(store.machineLabel(s.mac))", titleColor: T.ink2) { EmptyView() }
+                            }
+                        }
+                    }
+                    if s.paired, !store.listedProviders(for: s.mac).isEmpty {
+                        VStack(alignment: .leading, spacing: 26) {
+                            SectionLabel(text: "Agent apps and CLIs")
+                            Card {
+                                ForEach(Array(store.listedProviders(for: s.mac).enumerated()), id: \.element) { i, p in
+                                    if i > 0 { Hairline() }
+                                    AgentSignInRow(provider: p, mid: s.mac)
+                                }
+                            }
+                        }
+                    }
+                }
+                Text("Oasis checks the Claude Code and Antigravity CLIs on each Mac.")
+                    .font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2).padding(.horizontal, 4)
+            } else {
             if store.machines.isEmpty {
                 EmptyState(icon: "brain", title: "No Mac yet", detail: "Pair a Mac to switch its agents.")
             }
@@ -38,8 +77,9 @@ struct AgentsTab: View {
                 }
             }
             if !macs.isEmpty {
-                Text("Oasis finds the agent apps on each Mac, then verifies their CLIs.")
+                Text("Oasis checks the Claude Code and Antigravity CLIs on each Mac.")
                     .font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2).padding(.horizontal, 4)
+            }
             }
         }
     }

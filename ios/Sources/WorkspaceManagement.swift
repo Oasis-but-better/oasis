@@ -76,7 +76,7 @@ struct WorkspaceSettingsView: View {
                 }
                 .padding(.top, 6)
             }
-            .floatingHeader { BackButton() } center: { HeaderTitle(title: "Workspace settings", subtitle: ws.name) } trailing: { HeaderSpacer() }
+            .floatingHeader { BackButton() } center: { HeaderTitle(title: "Workspace settings", subtitle: store.multiMac ? "\(ws.name) · \(store.machineLabel(ref.machine))" : ws.name) } trailing: { HeaderSpacer() }
             .sheet(isPresented: $addingRepo) { AddRepoSheet(ref: ref) }
             .sheet(isPresented: $attachingGitHub) { AttachGitHubSheet(workspaceRef: ref, path: nil) }
             .sheet(isPresented: $deleting) { DeleteWorkspaceSheet(ref: ref) { nav.show(.home) } }
@@ -297,7 +297,7 @@ struct DeleteWorkspaceSheet: View {
             .floatingHeader(inSheet: true) {
                 CircleButton(icon: "xmark", label: "Cancel") { dismiss() }
             } center: {
-                HeaderTitle(title: "Delete \(name)?")
+                HeaderTitle(title: "Delete \(name)?", subtitle: store.multiMac ? store.machineLabel(ref.machine) : nil)
             } trailing: {
                 RefreshButton { store.inspectWorkspace(ref) }
             }

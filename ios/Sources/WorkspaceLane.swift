@@ -25,7 +25,7 @@ struct WorkspacePageView: View {
         .background(T.canvas.ignoresSafeArea())
         .floatingHeader { BackButton() } center: {
             HeaderTitle(title: ws?.name ?? "Workspace",
-                        subtitle: link != .live ? "Mac not connected" : store.multiMac ? store.machineLabel(ref.machine) : nil,
+                        subtitle: link != .live ? (store.multiMac ? "\(store.machineLabel(ref.machine)) not connected" : "Mac not connected") : store.multiMac ? store.machineLabel(ref.machine) : nil,
                         tint: link != .live ? link.color : nil)
         } trailing: {
             if let ws {

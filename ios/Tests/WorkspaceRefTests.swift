@@ -44,3 +44,48 @@ final class WorkspaceRefTests: XCTestCase {
         XCTAssertEqual(AppStore.splitList("a, ,b"), ["a", "b"])
     }
 }
+
+@MainActor
+final class MacSectionTests: XCTestCase {
+    private func ws(_ machine: String, _ id: String) -> Workspace {
+        Workspace(id: id, name: id, repo: "local", folder: "/x", machine: machine, repos: [])
+    }
+
+    func testEveryPairedMacHasASectionEvenWithNoWorkspaces() {
+        let s = macSections([ws("book", "a"), ws("book", "b")], macs: ["book", "mini"])
+        XCTAssertEqual(s.map(\.mac), ["book", "mini"])
+        XCTAssertEqual(s[0].workspaces.map(\.id), ["a", "b"])
+        XCTAssertTrue(s[1].workspaces.isEmpty)
+        XCTAssertTrue(s.allSatisfy(\.paired))
+    }
+
+    func testPairedOrderWinsAndUnpairedMacsComeLast() {
+        let s = macSections([ws("ghost", "g"), ws("mini", "m"), ws("book", "b")], macs: ["mini", "book"])
+        XCTAssertEqual(s.map(\.mac), ["mini", "book", "ghost"])
+        XCTAssertEqual(s.map(\.paired), [true, true, false])
+    }
+
+    func testNoWorkspacesAnywhereStillListsEveryMac() {
+        XCTAssertEqual(macSections([], macs: ["book", "mini"]).map(\.mac), ["book", "mini"])
+    }
+}
+
+@MainActor
+final class NewWorkspaceRequestTests: XCTestCase {
+    func testPreselectHandsOverOnceThenResets() {
+        let store = AppStore()
+        store.requestNewWorkspace(on: "mini")
+        XCTAssertTrue(store.openNewWorkspace)
+        XCTAssertEqual(store.takeNewWorkspaceRequest(), "mini")
+        XCTAssertFalse(store.openNewWorkspace)
+        XCTAssertNil(store.newWorkspaceMachine)
+        XCTAssertNil(store.takeNewWorkspaceRequest())
+    }
+
+    func testPlainRequestHasNoPreselect() {
+        let store = AppStore()
+        store.requestNewWorkspace()
+        XCTAssertTrue(store.openNewWorkspace)
+        XCTAssertNil(store.takeNewWorkspaceRequest())
+    }
+}

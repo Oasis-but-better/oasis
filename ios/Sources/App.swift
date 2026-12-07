@@ -203,6 +203,7 @@ struct Shell: View {
     @Environment(AppStore.self) private var store
     @Environment(Nav.self) private var nav
     @State private var newWorkspace = false
+    @State private var newWorkspaceMac: String?
 
     var body: some View {
         ScreenStack()
@@ -216,10 +217,13 @@ struct Shell: View {
                 }
             }
             .sheet(isPresented: $newWorkspace) {
-                NewWorkspaceSheet { ref in nav.show(.workspace(ref)) }
+                NewWorkspaceSheet(preselect: newWorkspaceMac) { ref in nav.show(.workspace(ref)) }
             }
             .onChange(of: store.openNewWorkspace) { _, open in
-                if open { store.openNewWorkspace = false; newWorkspace = true }
+                if open {
+                    newWorkspaceMac = store.takeNewWorkspaceRequest()
+                    newWorkspace = true
+                }
             }
             .onAppear { nav.resolvePending(store.navResolver) }
             .onChange(of: store.workspaces) { nav.resolvePending(store.navResolver) }

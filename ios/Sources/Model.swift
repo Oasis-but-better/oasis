@@ -333,6 +333,22 @@ extension String {
 final class AppStore {
     var onboarded = false
     var openNewWorkspace = false
+    /// The Mac New workspace opens with; nil picks the default Mac.
+    var newWorkspaceMachine: String?
+
+    /// Opens New workspace, targeting `mac` (nil: the default Mac).
+    func requestNewWorkspace(on mac: String? = nil) {
+        newWorkspaceMachine = mac
+        openNewWorkspace = true
+    }
+
+    /// Consumes the request: returns the preselected Mac and resets both flags.
+    func takeNewWorkspaceRequest() -> String? {
+        let mac = newWorkspaceMachine
+        newWorkspaceMachine = nil
+        openNewWorkspace = false
+        return mac
+    }
 
     var live: LiveSync?
     let repoHub = RepoHub()

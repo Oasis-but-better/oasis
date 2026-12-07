@@ -228,6 +228,12 @@ struct FileBrowserView: View {
     @State private var shareError: String?
 
     private var key: String { FileHub.key(workspace.machine, workspace.id, path) }
+    /// The Mac (with several paired) and the folder's parent path.
+    private var folderSubtitle: String? {
+        let parts = [store.multiMac ? store.machineLabel(workspace.machine) : nil,
+                     path.contains("/") ? (path as NSString).deletingLastPathComponent : nil].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
     private var title: String { path.isEmpty ? (store.workspace(workspace)?.name ?? workspace.id) : (path as NSString).lastPathComponent }
 
     var body: some View {
@@ -267,7 +273,7 @@ struct FileBrowserView: View {
             Button("OK", role: .cancel) {}
         } message: { Text(shareError ?? "") }
         .floatingHeader { BackButton() } center: {
-            HeaderTitle(title: title, subtitle: path.contains("/") ? (path as NSString).deletingLastPathComponent : nil)
+            HeaderTitle(title: title, subtitle: folderSubtitle)
         } trailing: {
             HStack(spacing: 8) {
                 RefreshButton { store.loadFolder(workspace, path, hidden: hidden) }
