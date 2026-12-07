@@ -1,8 +1,8 @@
 // CLI tests. Every program runs through a fake Runner and every path sits under a temp dir:
 // no real launchctl, pmset, brew, gh or git clone, and nothing touches the real home.
 
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseArgs } from "./args.ts";
 import { agyUsageOk, blockingFailures, checkNode, fixesFor, runChecks } from "./checks.ts";
@@ -448,6 +448,42 @@ describe("oasis skills: old real folders and old markers", () => {
     expect(readFileSync(join(mine, "SKILL.md"), "utf8")).toBe("mine");
   });
 
+  it.each([
+    ["~/.claude/skills -> repo", ".claude/skills"],
+    ["~/.agents/skills -> repo", ".agents/skills"],
+  ])("a skills dir symlinked into the repo (%s): the repo stays intact", async (_n, rel) => {
+    const { home, ctx, run } = setupRepo();
+    const repo = join(root.dir(), "skills-repo");
+    mkdirSync(join(home, dirname(rel)), { recursive: true });
+    symlinkSync(repo, join(home, rel));
+    const before = readdirSync(repo).sort();
+    expect(await run("install")).toBe(0);
+    expect(readdirSync(repo).sort()).toEqual(before);
+    expect(readFileSync(join(repo, "delivery", "SKILL.md"), "utf8")).toBe("delivery SKILL.md\n");
+    expect(existsSync(join(home, ".agents", "skills-backup"))).toBe(false);
+    expect(readdirSync(repo, { recursive: true }).some((f) => lstatSync(join(repo, String(f))).isSymbolicLink())).toBe(false);
+    const io = scriptedIo();
+    await runCli(["skills", "--check", "--repo", repo], { ...ctx, io });
+    expect(io.out.join("\n")).not.toContain("shadows the repo skill");
+    expect(await run("--uninstall")).toBe(0);
+    expect(readdirSync(repo).sort()).toEqual(before);
+  });
+
+  it("uninstall restores the newest of two backups of the same path", async () => {
+    const { home, run } = setupRepo();
+    const f = join(home, ".agents", "skills", "delivery");
+    const put = (t: string) => (mkdirSync(f, { recursive: true }), writeFileSync(join(f, "SKILL.md"), t));
+    put("first");
+    await run("install");
+    rmSync(f);
+    await new Promise((r) => setTimeout(r, 1100));
+    put("second");
+    await run("install");
+    expect(readdirSync(join(home, ".agents", "skills-backup"))).toHaveLength(2);
+    await run("--uninstall");
+    expect(readFileSync(join(f, "SKILL.md"), "utf8")).toBe("second");
+  });
+
   it("recognises the old generated marker and restores old .pre-agent-kit backups on uninstall", async () => {
     const { home, run } = setupRepo();
     const claudeMd = join(home, ".claude", "CLAUDE.md");
@@ -555,6 +591,9 @@ describe("oasis update: node path, git, brew", () => {
     const ctx = makeCtx(root.dir(), r, io);
     await runCli(["update", "--no-fetch"], ctx);
     expect(r.lines()).toContain(`gh repo clone Oasis-but-better/skills ${skillsDir(ctx)}`);
+    const clone = r.calls.find((c) => c.args.includes("clone"))!;
+    expect(clone.opts.env?.GIT_TERMINAL_PROMPT).toBe("0");
+    expect(clone.opts.env?.GIT_SSH_COMMAND).toBe("ssh -o BatchMode=yes");
     expect(r.lines().some((l) => l.startsWith("bash ") && l.includes("skills-link.sh"))).toBe(true);
     expect(r.calls.some((c) => c.cmd === "git" && c.args.includes("pull"))).toBe(false);
     expect(io.out.join("\n")).toContain("skills: cloned and linked");

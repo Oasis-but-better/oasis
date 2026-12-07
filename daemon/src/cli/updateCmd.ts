@@ -8,7 +8,7 @@ import type { Args } from "./args.ts";
 import { readConfig, skillsRepoPath } from "./config.ts";
 import { daemonRunning, restartDaemon } from "./daemonctl.ts";
 import type { CliContext } from "./context.ts";
-import { GH_FIX, gitNet } from "./gitNet.ts";
+import { GH_FIX, gitNet, noPromptEnv } from "./gitNet.ts";
 import { healPlists, installJob, jobEnv, removeJob } from "./launchd.ts";
 import { LAUNCHD_LABEL, UPDATE_LABEL } from "./paths.ts";
 import { SKILLS_REPO_SLUG } from "./setup.ts";
@@ -67,7 +67,7 @@ async function skillsStep(ctx: CliContext): Promise<{ ok: boolean; message: stri
   let verb = "pulled";
   if (!existsSync(repo)) {
     if ((await ctx.runner.run("gh", ["auth", "status"], { timeoutMs: 15_000 })).code !== 0) return { ok: false, message: `skills: no repo at ${repo}. Run: gh auth login, then oasis update` };
-    const c = await ctx.runner.run("gh", ["repo", "clone", SKILLS_REPO_SLUG, repo], { timeoutMs: 5 * 60_000 });
+    const c = await ctx.runner.run("gh", ["repo", "clone", SKILLS_REPO_SLUG, repo], { timeoutMs: 5 * 60_000, env: noPromptEnv(ctx.env) });
     if (c.code !== 0) return { ok: false, message: `skills: clone of ${SKILLS_REPO_SLUG} to ${repo} failed: ${tail(c.stderr || c.stdout)}` };
     verb = "cloned";
   } else if (!existsSync(join(repo, ".git"))) {

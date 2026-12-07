@@ -54,6 +54,11 @@ AG_HOOKS="$HOME/.gemini/config/hooks.json"
 CLAUDE_PARTS=("$KIT"/*/claude/settings.json)
 AG_PARTS=("$KIT"/*/antigravity/hooks.json)
 
+in_kit() { # in_kit <path>: its folder resolves into the repo (a skills dir that is a symlink to the repo). Never touch these.
+  local d; d="$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)" || return 1
+  [[ "$d" == "$KIT" || "$d" == "$KIT"/* ]]
+}
+
 is_repo_skill() { [[ -f "$KIT/$(basename "$1")/SKILL.md" ]]; }
 
 stash_skill() { # stash_skill <real folder>: move it out of the skills folders, record where it came from
@@ -67,6 +72,7 @@ stash_skill() { # stash_skill <real folder>: move it out of the skills folders, 
 }
 
 link() { # link <source> <target>: skills; a real folder that shadows a repo skill is backed up, any other is left alone
+  if in_kit "$2"; then return 0; fi
   if [[ -d "$2" && ! -L "$2" ]] && is_repo_skill "$2"; then stash_skill "$2"; fi
   if [[ -L "$2" || ! -e "$2" ]]; then ln -sfn "$1" "$2"; else echo "skip $2: a real folder is there"; fi
 }
@@ -78,6 +84,7 @@ backup() { # backup <path>: move a real file aside, never delete
 }
 
 link_file() { # link_file <source> <target>: back up a real file first
+  if in_kit "$2"; then return 0; fi
   if [[ -e "$2" && ! -L "$2" ]]; then backup "$2"; fi
   ln -sfn "$1" "$2"
 }
@@ -130,11 +137,15 @@ restore_backup() { # a .pre-oasis backup, else an old .pre-agent-kit one
 }
 
 restore_skill_folders() { # put back every folder stash_skill moved, unless something is there now
-  local m orig bak
-  for m in "$SKILL_BAK"/*/MANIFEST; do
-    while IFS='|' read -r orig bak; do
+  # Newest first: when a path was backed up twice, the newest copy is restored and the older one stays in the backup.
+  local ms=("$SKILL_BAK"/*/MANIFEST) lines=() i j orig bak
+  for ((i = ${#ms[@]} - 1; i >= 0; i--)); do
+    lines=()
+    while IFS= read -r l; do lines+=("$l"); done < "${ms[i]}"
+    for ((j = ${#lines[@]} - 1; j >= 0; j--)); do
+      IFS='|' read -r orig bak <<< "${lines[j]}"
       [[ -n "$orig" && -e "$bak" && ! -e "$orig" && ! -L "$orig" ]] && mv "$bak" "$orig" && echo "restored $orig"
-    done < "$m"
+    done
   done
   return 0
 }
@@ -212,6 +223,7 @@ if [[ "${1:-}" == "--check" ]]; then
   drift=0
   bad() { echo "DRIFT $*"; drift=$((drift + 1)); }
   chk_link() { # chk_link <expected-target> <link>
+    if in_kit "$2"; then return 0; fi
     if [[ ! -L "$2" ]]; then
       if [[ -d "$2" ]] && is_repo_skill "$2"; then bad "$2: old real folder shadows the repo skill. Fix: oasis skills (backs it up, then links)"
       elif [[ -e "$2" ]]; then bad "$2: real file, not a link"; else bad "$2: missing"; fi
