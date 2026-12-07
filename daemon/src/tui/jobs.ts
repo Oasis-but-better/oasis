@@ -14,13 +14,19 @@ export interface JobState {
   prompt?: Prompt;
   /** Counts finished jobs, so screens reload after one. */
   seq: number;
+  /** The screen the job was started from. */
+  source?: string;
+  /** Set when an action was refused because a job runs; cleared by the next job or `clear`. */
+  refused?: string;
 }
 
 export interface Jobs {
   get(): JobState;
   subscribe(fn: () => void): () => void;
   /** Run `fn` with a prompting Io. A second job while one runs is refused (returns false). */
-  run(title: string, fn: (io: Io) => Promise<number | boolean | void>): Promise<boolean>;
+  run(title: string, fn: (io: Io) => Promise<number | boolean | void>, source?: string): Promise<boolean>;
+  /** Hide a finished job (a screen switch). A running job stays. */
+  clear(): void;
   /** Show a line in the output pane outside a job (a refused action, a note). */
   note(title: string, line: string, ok?: boolean): void;
 }
@@ -59,9 +65,12 @@ export function createJobs(): Jobs {
       subs.add(fn);
       return () => void subs.delete(fn);
     },
-    async run(title, fn) {
-      if (state.status === "running") return false;
-      set({ title, status: "running", lines: [], prompt: undefined });
+    async run(title, fn, source) {
+      if (state.status === "running") {
+        set({ refused: `A job is already running: ${state.title}. "${title}" did not start.` });
+        return false;
+      }
+      set({ title, status: "running", lines: [], prompt: undefined, source, refused: undefined });
       let ok = false;
       try {
         const r = await fn(io);
@@ -71,6 +80,10 @@ export function createJobs(): Jobs {
       }
       set({ status: ok ? "ok" : "failed", prompt: undefined, seq: state.seq + 1 });
       return ok;
+    },
+    clear() {
+      if (state.status === "running") return set({ refused: undefined });
+      set({ title: "", status: "idle", lines: [], prompt: undefined, source: undefined, refused: undefined });
     },
     note(title, line, ok = true) {
       if (state.status === "running") return;

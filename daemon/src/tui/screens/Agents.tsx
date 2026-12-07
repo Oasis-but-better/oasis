@@ -54,7 +54,7 @@ export function Agents() {
           return (
             <Box key={w.id} flexDirection="column">
               <Text>
-                {w.name.padEnd(20).slice(0, 20)}
+                {w.name.padEnd(16).slice(0, 15).padEnd(16)}
                 <Text {...(h.color ? { color: h.color } : {})} dimColor={h.dim === true}>{h.text}</Text>
               </Text>
               {w.host_status?.claude.url ? <Dim>{`  ${w.host_status.claude.url}`}</Dim> : null}
@@ -67,9 +67,7 @@ export function Agents() {
         </Text>
         <Dim>{a.source === "daemon" ? "Host state from the daemon." : "Host state read locally (daemon stopped)."} Switch a workspace's hosts on the Workspaces screen.</Dim>
       </Box>
-      <Box marginTop={1}>
-        <Legend keys={[["c", "Claude default"], ["g", "Antigravity default"], ["u", "refresh"]]} />
-      </Box>
+      <Legend keys={[["c", "Claude default"], ["g", "Antigravity default"], ["u", "refresh"]]} />
     </Box>
   );
 }

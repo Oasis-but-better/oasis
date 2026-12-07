@@ -56,11 +56,33 @@ export const Mark = ({ s }: { s: Status }) => {
 /** On or off, for host switches. */
 export const Switch = ({ on }: { on: boolean | undefined }) => (on ? <Text color={ACCENT}>on </Text> : <Text dimColor>off</Text>);
 
-/** The key legend: `[["s", "start"], ...]`. */
-export const Legend = ({ keys }: { keys: readonly (readonly [string, string])[] }) => (
+export type Keys = readonly (readonly [string, string])[];
+
+/** The shell's legend line and the rows a screen may use; screens publish their keys into it. */
+export const ShellContext = createContext<{ setKeys: (keys: Keys) => void; rows: number; cols: number }>({ setKeys: () => undefined, rows: 40, cols: 100 });
+
+/** The rows and columns the current screen has (the shell keeps its header, nav and legend outside them). */
+export const useScreenSize = (): { rows: number; cols: number } => {
+  const { rows, cols } = useContext(ShellContext);
+  return { rows, cols };
+};
+
+/** A screen's keys: shown in the legend at the bottom of the shell, which never scrolls away. */
+export function Legend({ keys }: { keys: Keys }): null {
+  const { setKeys } = useContext(ShellContext);
+  const sig = JSON.stringify(keys);
+  useEffect(() => (setKeys(keys), () => setKeys([])), [sig]); // eslint-disable-line react-hooks/exhaustive-deps
+  return null;
+}
+
+/** Characters the legend takes, to know how many rows it wraps to. */
+export const legendWidth = (keys: Keys): number => keys.reduce((n, [k, l], i) => n + (i > 0 ? 3 : 0) + k.length + 1 + l.length, 0);
+
+/** The legend line itself (the shell draws it). */
+export const KeyLegend = ({ keys }: { keys: Keys }) => (
   <Text wrap="wrap">
     {keys.map(([k, label], i) => (
-      <Text key={k}>
+      <Text key={`${k}-${i}`}>
         {i > 0 ? "   " : ""}
         <Text bold>{k}</Text>
         <Text dimColor> {label}</Text>
@@ -112,17 +134,23 @@ export function useSelection(count: number): [number, (i: number) => void] {
   return [at, setIndex];
 }
 
-/** Rows with a selection marker. */
-export function Rows<T>({ items, at, render, empty }: { items: readonly T[]; at: number; render: (item: T, selected: boolean) => ReactNode; empty: string }) {
+/** Rows with a selection marker. With `height`, only a window around the selection shows. */
+export function Rows<T>({ items, at, render, empty, height }: { items: readonly T[]; at: number; render: (item: T, selected: boolean) => ReactNode; empty: string; height?: number }) {
   if (items.length === 0) return <Dim>{empty}</Dim>;
+  const h = Math.max(1, height ?? items.length);
+  const fits = items.length <= h;
+  const room = fits ? h : Math.max(1, h - 1);
+  const top = fits ? 0 : Math.max(0, Math.min(at - Math.floor(room / 2), items.length - room));
+  const shown = items.slice(top, top + room);
   return (
     <Box flexDirection="column">
-      {items.map((item, i) => (
-        <Box key={i}>
-          <Text color={ACCENT}>{i === at ? "> " : "  "}</Text>
-          {render(item, i === at)}
+      {shown.map((item, i) => (
+        <Box key={top + i}>
+          <Text color={ACCENT}>{top + i === at ? "> " : "  "}</Text>
+          {render(item, top + i === at)}
         </Box>
       ))}
+      {fits ? null : <Dim>{`  ${top + 1}-${top + shown.length} of ${items.length}`}</Dim>}
     </Box>
   );
 }
@@ -167,19 +195,22 @@ function AskPrompt({ question, answer }: { question: string; answer: (text: stri
 
 const STATUS_WORD = { idle: "", running: "running", ok: "done", failed: "failed" } as const;
 
-/** The last job: title, state, its newest lines, and its question when it asks one. */
-export function Output({ height = 8 }: { height?: number }) {
+/** The last job: title, state (and the screen it came from when that is another), its newest lines, and its question. `height` counts every row, border included. */
+export function Output({ height, screen }: { height: number; screen: string }) {
   const job = useJob();
   if (job.status === "idle") return null;
-  const shown = job.lines.slice(-height);
+  const room = Math.max(1, height - 3 - (job.prompt ? 2 : 0));
+  const shown = job.lines.slice(-room);
+  const from = job.source && job.source !== screen ? `  from ${job.source}` : "";
   return (
-    <Box flexDirection="column" borderStyle="single" borderColor="gray" paddingX={1} marginTop={1}>
-      <Text>
+    <Box flexDirection="column" borderStyle="single" borderColor="gray" paddingX={1} height={height} overflow="hidden" flexShrink={0}>
+      <Text wrap="truncate">
         <Text bold>{job.title}</Text>
         <Text {...(job.status === "failed" ? { color: "red" } : job.status === "running" ? { color: ACCENT } : { dimColor: true })}>  {STATUS_WORD[job.status]}</Text>
+        <Text dimColor>{from}</Text>
       </Text>
       {shown.map((l, i) => (
-        <Text key={i} wrap="wrap">
+        <Text key={i} wrap="truncate">
           {l === "" ? " " : l}
         </Text>
       ))}

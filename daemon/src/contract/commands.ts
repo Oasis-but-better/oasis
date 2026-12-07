@@ -62,7 +62,7 @@ export type Command =
   | { cmd: "workspace.status"; args: { workspace: string } }
   | { cmd: "machine.display_off"; args: Record<string, never> }
   | { cmd: "github.switch"; args: { login: string } }
-  | { cmd: "device.revoke"; args: { device: string } }
+  | { cmd: "device.revoke"; args: { device: string; token?: string } }
   | { cmd: "refresh"; args: { what?: RefreshKind[] } };
 
 export type CommandName = Command["cmd"];

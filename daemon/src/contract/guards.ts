@@ -83,7 +83,7 @@ const commandArgs: Record<Command["cmd"], V> = {
   "fs.read": shape({ workspace: str, path: str, offset: opt(num) }),
   "repo.graph": shape({ workspace: str, repo: str, cursor: opt(str), fresh: opt(bool) }),
   "repo.commit": shape({ workspace: str, repo: str, sha: str }),
-  "device.revoke": shape({ device: str }),
+  "device.revoke": shape({ device: str, token: opt(str) }),
   "workspace.status": shape({ workspace: idText }),
   "machine.display_off": isObj,
   "github.switch": shape({ login: githubLogin }),

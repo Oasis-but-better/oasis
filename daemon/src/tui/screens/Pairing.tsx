@@ -1,15 +1,17 @@
 // Pairing: the Tailscale link and its QR code for the iPhone app, and the paired devices (revoke one).
 
 import { Box, Text } from "ink";
-import { portOf } from "../../cli/daemonctl.ts";
+import { daemonRunning, portOf } from "../../cli/daemonctl.ts";
 import { pairRevoke } from "../../cli/pair.ts";
 import { tailnetStep } from "../../cli/tailnetStep.ts";
+import { workspaceCommand } from "../../cli/wsStore.ts";
 import { pairedDevices, useLoad } from "../data.ts";
 import { runJob, useServices } from "../services.ts";
-import { Dim, Legend, Rows, Title, useKeys, useSelection } from "../ui.tsx";
+import { Dim, Legend, Rows, Title, useKeys, useScreenSize, useSelection } from "../ui.tsx";
 
 export function Pairing() {
   const svc = useServices();
+  const size = useScreenSize();
   const link = useLoad(() => tailnetStep(svc.ctx.runner, portOf(svc.ctx)));
   const devices = useLoad(async () => pairedDevices(svc.ctx));
   const rows = devices.data ?? [];
@@ -21,6 +23,12 @@ export function Pairing() {
     if (input === "x" && d)
       void runJob(svc, `Revoke ${d.device}`, async (ctx) => {
         if (!(await ctx.io.confirm(`Revoke ${d.device} (${d.id})? It must pair again to connect.`, false))) return (ctx.io.say("nothing revoked"), true);
+        // The daemon owns the store while it runs: revoke through it, so it also drops that device's connections.
+        if (daemonRunning(ctx)) {
+          const r = await workspaceCommand(ctx, "device.revoke", { device: "oasis tui", token: d.id });
+          ctx.io.say(r.ok ? `revoked ${d.id}` : (r.error ?? "device.revoke failed"));
+          return r.ok;
+        }
         const r = pairRevoke(ctx, d.id);
         ctx.io.say(r.message);
         return r.ok;
@@ -52,6 +60,7 @@ export function Pairing() {
         <Rows
           items={rows}
           at={at}
+          height={Math.max(3, size.rows - 4)}
           empty="No paired devices."
           render={(d, sel) => (
             <Text bold={sel}>
@@ -61,9 +70,7 @@ export function Pairing() {
           )}
         />
       </Box>
-      <Box marginTop={1}>
-        <Legend keys={[["x", "revoke"], ["u", "refresh"]]} />
-      </Box>
+      <Legend keys={[["x", "revoke"], ["u", "refresh"]]} />
     </Box>
   );
 }

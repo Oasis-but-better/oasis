@@ -10,9 +10,10 @@ import { fakeRunner, healthyMac, makeCtx, tmpRoot, type FakeRunner } from "../cl
 import { listWorkspaces } from "../cli/wsStore.ts";
 import { issueToken, listDevices } from "../server/pairing.ts";
 import { Store } from "../store/index.ts";
-import { App, type ScreenId } from "./App.tsx";
+import { App, type ScreenId, type Size } from "./App.tsx";
 import { createJobs } from "./jobs.ts";
-import { jobContext, makeServices, type Services } from "./services.ts";
+import { jobContext, makeServices, runJob, type Services } from "./services.ts";
+import { realRunner, stopChildren } from "../cli/runner.ts";
 
 const root = tmpRoot();
 const ENTER = "\r";
@@ -49,7 +50,7 @@ interface Harness {
   press: (keys: string) => Promise<void>;
 }
 
-function start(screen: ScreenId = "overview", prepare: (ctx: CliContext) => void = () => undefined): Harness {
+function start(screen: ScreenId = "overview", prepare: (ctx: CliContext) => void = () => undefined, size?: Size): Harness {
   const runner = fakeRunner(healthyMac);
   const ctx = makeCtx(root.dir(), runner);
   prepare(ctx);
@@ -60,7 +61,7 @@ function start(screen: ScreenId = "overview", prepare: (ctx: CliContext) => void
     suspend: async (cmd, args) => (suspended.push([cmd, ...args]), { ok: true, message: `${cmd} finished` }),
     exit: () => void (exited = true),
   });
-  const ui = render(<App services={svc} initial={screen} />);
+  const ui = render(<App services={svc} initial={screen} {...(size ? { size } : {})} />);
   const frame = () => ui.lastFrame() ?? "";
   // Each key on its own, as a person types.
   const press = async (keys: string) => {
@@ -84,7 +85,7 @@ describe("navigation", () => {
     const h = start("overview", (ctx) => seed(ctx, "pebble", join(root.dir(), "user", "Workspaces", "pebble")));
     await until(() => h.frame().includes("Doctor"));
     expect(h.frame()).toContain("1-9 screen");
-    expect(h.frame()).toContain("s start");
+    await until(() => h.frame().includes("s start"));
     await h.press("3");
     await until(() => h.frame().includes("pebble"));
     expect(h.frame()).toContain("From the store (daemon stopped)");
@@ -224,5 +225,138 @@ describe("setup, skills, power, pairing", () => {
       store.close();
     }
     h.ui.unmount();
+  });
+});
+
+/** A job that waits until `release` is called. */
+function blockingJob(h: Harness, title = "Long job"): () => void {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  void runJob(h.svc, title, async (ctx) => {
+    ctx.io.say("working");
+    await gate;
+    return true;
+  });
+  return release;
+}
+
+describe("80x24", () => {
+  const SMALL = { rows: 24, cols: 80 };
+  const fits = (frame: string) => {
+    const lines = frame.split("\n");
+    expect(lines.length).toBeLessThanOrEqual(24);
+    for (const l of lines) expect(l.length).toBeLessThanOrEqual(80);
+    expect(lines[0]).toContain("oasis");
+    expect(frame).toContain("9 Logs");
+    expect(lines.at(-1)).toMatch(/q quit/);
+  };
+
+  it("overview keeps the header, nav and legend, and scrolls the doctor list", async () => {
+    const h = start("overview", () => undefined, SMALL);
+    await until(() => h.frame().includes("PgUp/PgDn"));
+    fits(h.frame());
+    expect(h.frame()).not.toContain("Disk");
+    for (let i = 0; i < 20; i++) await h.press("\x1B[6~");
+    await until(() => h.frame().includes("Disk"));
+    fits(h.frame());
+    h.ui.unmount();
+  });
+
+  it("workspaces with many rows show a window around the selection", async () => {
+    const h = start(
+      "workspaces",
+      (ctx) => {
+        for (let i = 0; i < 30; i++) seed(ctx, `ws-${String(i).padStart(2, "0")}`, join(root.dir(), "user", "Workspaces", `ws-${i}`));
+      },
+      SMALL,
+    );
+    await until(() => h.frame().includes("ws-00"));
+    fits(h.frame());
+    expect(h.frame()).toMatch(/1-\d+ of 30/);
+    for (let i = 0; i < 29; i++) await h.press(DOWN);
+    await until(() => h.frame().includes("ws-29"));
+    expect(h.frame()).not.toContain("ws-00");
+    fits(h.frame());
+    h.ui.unmount();
+  });
+
+  it("follows a resize", async () => {
+    const runner = fakeRunner(healthyMac);
+    const svc = makeServices(makeCtx(root.dir(), runner));
+    const ui = render(<App services={svc} initial="setup" size={{ rows: 40, cols: 100 }} />);
+    await sleep(100);
+    ui.rerender(<App services={svc} initial="setup" size={SMALL} />);
+    await sleep(100);
+    fits(ui.lastFrame() ?? "");
+    ui.unmount();
+  });
+});
+
+describe("jobs and quitting", () => {
+  it("q while a job runs asks first; no keeps the TUI, yes quits", async () => {
+    const h = start("skills");
+    const release = blockingJob(h);
+    await until(() => h.frame().includes("running: Long job"));
+    await h.press("q");
+    await until(() => h.frame().includes("Quit and stop it? [y/N]"));
+    expect(h.exited()).toBe(false);
+    await h.press("n");
+    await until(() => h.frame().includes("Skills"));
+    expect(h.exited()).toBe(false);
+    await h.press("q");
+    await until(() => h.frame().includes("[y/N]"));
+    await h.press("y");
+    expect(h.exited()).toBe(true);
+    release();
+    h.ui.unmount();
+  });
+
+  it("Ctrl+C while a job runs asks too; a second Ctrl+C quits", async () => {
+    const h = start("skills");
+    const release = blockingJob(h);
+    await until(() => h.frame().includes("running: Long job"));
+    await h.press("\x03");
+    await until(() => h.frame().includes("[y/N]"));
+    expect(h.exited()).toBe(false);
+    await h.press("\x03");
+    expect(h.exited()).toBe(true);
+    release();
+    h.ui.unmount();
+  });
+
+  it("a second job while one runs is refused, and says so", async () => {
+    const h = start("skills");
+    const release = blockingJob(h);
+    await until(() => h.frame().includes("running: Long job"));
+    await h.press("c");
+    await until(() => h.frame().includes("A job is already running: Long job"));
+    expect(h.runner.calls.some((c) => c.cmd === "bash")).toBe(false);
+    release();
+    h.ui.unmount();
+  });
+
+  it("a finished job leaves the pane on a screen switch; a running one stays, labelled with its screen", async () => {
+    const h = start("skills");
+    await h.press("c");
+    await until(() => h.frame().includes("Skills: check"));
+    await h.press("2");
+    await until(() => h.frame().includes("Agent hosts"));
+    expect(h.frame()).not.toContain("Skills: check");
+    await h.press("6");
+    const release = blockingJob(h);
+    await until(() => h.frame().includes("Long job"));
+    await h.press("2");
+    await until(() => h.frame().includes("from Skills"));
+    release();
+    h.ui.unmount();
+  });
+
+  it("stopChildren ends what the real runner started", async () => {
+    const run = realRunner.run("sleep", ["30"]);
+    await sleep(100);
+    expect(stopChildren()).toBe(1);
+    const r = await run;
+    expect(r.code).not.toBe(0);
+    expect(stopChildren()).toBe(0);
   });
 });

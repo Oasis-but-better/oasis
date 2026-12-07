@@ -226,8 +226,10 @@ export function createServer(opts: ServerOptions): OasisServer {
 
   function onRevoke(c: Conn, f: TypedCommandFrame) {
     if (!c.tokenHash) return send(c, { type: "ack", id: f.id, ok: false, error: "remove the device from your tailnet" });
+    // `token` (a hash prefix, as `oasis pair --list` shows it) revokes that device; without it the caller unpairs itself.
+    const target = (f.args as { token?: string }).token;
     try {
-      const hash = revokeDevice(store, c.tokenHash);
+      const hash = revokeDevice(store, target ?? c.tokenHash);
       send(c, { type: "ack", id: f.id, ok: true });
       for (const o of [...conns]) if (o.tokenHash === hash) o.ws.close(4401, "unpaired");
       pushSnapshot();

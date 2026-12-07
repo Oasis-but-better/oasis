@@ -68,9 +68,7 @@ export function Setup() {
           ))}
         </Box>
       ) : null}
-      <Box marginTop={1}>
-        <Legend keys={[["Enter", "run step"], ["a", "run all"]]} />
-      </Box>
+      <Legend keys={[["Enter", "run step"], ["a", "run all"]]} />
     </Box>
   );
 }

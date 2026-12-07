@@ -19,8 +19,11 @@ import { realRunner } from "./runner.ts";
 import { runSetup } from "./setup.ts";
 import { BACKUP_SUFFIX, trustAgyWorkspace, trustClaudeWorkspace } from "./trust.ts";
 import { absent, bad, fakeRunner, healthyMac, makeCtx, ok, scriptedIo, tmpRoot } from "./testkit.ts";
+import { claudeLabel } from "./paths.ts";
 
 const root = tmpRoot();
+/** The Claude host label in this test's temp home. */
+const label = (workspace: string) => claudeLabel(makeCtx(root.dir(), fakeRunner()).paths, workspace);
 /** A workspace in the daemon's store, as the daemon would have written it. */
 function seed(ctx: CliContext, id: string, folder: string, hosts: { claude?: boolean; agy?: boolean } = {}, repos: string[] = []): void {
   const store = new Store({ dataDir: ctx.paths.data, clock: ctx.clock });
@@ -151,7 +154,7 @@ describe("oasis workspace", () => {
     expect(listWorkspaces(ctx).map((w) => [w.id, w.folder, w.hosts])).toEqual([["my-demo", folder, { claude: true, agy: true }]]);
     expect(read(ctx.paths.claudeJson)).toMatchObject({ projects: { [folder]: { hasTrustDialogAccepted: true } } });
     expect(read(ctx.paths.agySettings)).toEqual({ trustedWorkspaces: [folder] });
-    const plist = readFileSync(join(ctx.paths.launchAgents, "dev.oasis.claude.my-demo.plist"), "utf8");
+    const plist = readFileSync(join(ctx.paths.launchAgents, `${label("my-demo")}.plist`), "utf8");
     expect(plist).toContain("<string>--spawn</string>\n    <string>same-dir</string>");
     expect(plist).toContain("<string>acceptEdits</string>");
     expect(ghWorld.lines().some((l) => l.startsWith("launchctl bootstrap"))).toBe(true);
@@ -211,7 +214,7 @@ describe("oasis workspace", () => {
 
 describe("workspace host choice: flag, prompt, config default", () => {
   const world = () => fakeRunner((cmd, args) => (cmd === "agy" && args[1] === "status" ? ok("not running") : healthyMac(cmd, args, {})));
-  const plist = (ctx: ReturnType<typeof makeCtx>, n: string) => existsSync(join(ctx.paths.launchAgents, `dev.oasis.claude.${n}.plist`));
+  const plist = (ctx: ReturnType<typeof makeCtx>, n: string) => existsSync(join(ctx.paths.launchAgents, `${claudeLabel(ctx.paths, n)}.plist`));
 
   it("flags win and nothing is asked", async () => {
     const io = scriptedIo({ confirms: [true, true] });
@@ -287,7 +290,7 @@ describe("oasis hosts", () => {
     writeConfig(ctx.paths, { ...defaultConfig(), claudePermissionMode: "plan" });
     seed(ctx, "repo", join(root.dir(), "ws"), {}, [dir]);
     expect(await runCli(["hosts", "enable", "claude", "--workspace", "repo"], ctx)).toBe(0);
-    const file = join(ctx.paths.launchAgents, "dev.oasis.claude.repo.plist");
+    const file = join(ctx.paths.launchAgents, `${label("repo")}.plist`);
     const text = readFileSync(file, "utf8");
     expect(text).toContain("<string>worktree</string>");
     expect(text).toContain(`<key>WorkingDirectory</key>\n  <string>${dir}</string>`);
@@ -348,7 +351,7 @@ describe("oasis hosts", () => {
     expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ claude: true, agy: true });
     expect(await runCli(["hosts", "enable", "claude"], ctx)).toBe(0);
     expect(readConfig(ctx.paths).hosts.claude).toBe(true);
-    expect(existsSync(join(ctx.paths.launchAgents, "dev.oasis.claude.repo.plist"))).toBe(false);
+    expect(existsSync(join(ctx.paths.launchAgents, `${label("repo")}.plist`))).toBe(false);
     expect(r.lines().filter((l) => l.startsWith("agy remote-control start") || l.startsWith("agy remote-control stop") || l.startsWith("launchctl bootstrap"))).toEqual([]);
   });
 
@@ -457,7 +460,7 @@ describe("oasis setup", () => {
     expect(r.lines()).toContain(`launchctl bootstrap gui/501 ${ctx.paths.plist}`);
     expect(readConfig(ctx.paths)).toMatchObject({ hosts: { claude: true, agy: true } });
     expect(existsSync(ctx.paths.powerFile)).toBe(true);
-    expect(existsSync(join(ctx.paths.launchAgents, "dev.oasis.claude.ws.plist"))).toBe(true);
+    expect(existsSync(join(ctx.paths.launchAgents, `${label("ws")}.plist`))).toBe(true);
     expect(r.lines()).toContain("agy remote-control start --name mac-mini");
     expect(r.calls.some((c) => c.cmd === "bash")).toBe(true);
     expect(io.out.join("\n")).toContain("sudo oasis power install");
@@ -473,7 +476,7 @@ describe("oasis setup", () => {
     expect(io.out.join("\n")).toContain("Sign in yourself: claude auth login");
     expect(r.calls.some((c) => c.cmd === "claude" && c.args[0] === "auth" && c.opts.inherit)).toBe(false);
     expect(readConfig(ctx.paths).hosts.claude).toBe(true);
-    expect(r.lines().some((l) => l.includes("dev.oasis.claude"))).toBe(false);
+    expect(r.lines().some((l) => l.includes(".claude."))).toBe(false);
   });
 
   it("stops when node or git is missing", async () => {

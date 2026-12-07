@@ -15,6 +15,8 @@ export interface Suspended {
 export interface Services {
   ctx: CliContext;
   jobs: Jobs;
+  /** The screen on view (its name); jobs record it as their source. */
+  screen: { current: string };
   /** Run a program in the plain terminal: the TUI steps aside and comes back after it exits. */
   suspend(cmd: string, args: readonly string[]): Promise<Suspended>;
   exit(): void;
@@ -35,18 +37,19 @@ export function jobContext(svc: Pick<Services, "ctx" | "suspend">, io: Io): CliC
 
 /** Run `oasis <argv>` as a job: the same code the one-off command runs. */
 export function runCommand(svc: Services, title: string, argv: readonly string[]): Promise<boolean> {
-  return svc.jobs.run(title, (io) => runCli(argv, jobContext(svc, io)));
+  return svc.jobs.run(title, (io) => runCli(argv, jobContext(svc, io)), svc.screen.current);
 }
 
 /** Run any CLI function as a job. */
 export function runJob(svc: Services, title: string, fn: (ctx: CliContext) => Promise<number | boolean | void>): Promise<boolean> {
-  return svc.jobs.run(title, (io) => fn(jobContext(svc, io)));
+  return svc.jobs.run(title, (io) => fn(jobContext(svc, io)), svc.screen.current);
 }
 
 export function makeServices(ctx: CliContext, over: Partial<Omit<Services, "ctx">> = {}): Services {
   return {
     ctx,
     jobs: over.jobs ?? createJobs(),
+    screen: over.screen ?? { current: "" },
     suspend: over.suspend ?? (async () => ({ ok: false, message: "no terminal" })),
     exit: over.exit ?? (() => undefined),
   };

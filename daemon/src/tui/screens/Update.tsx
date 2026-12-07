@@ -17,8 +17,9 @@ export function Update() {
 
   useKeys((input) => {
     if (input === "u") {
-      setSteps({});
       void runJob(svc, "Update", async (ctx) => {
+        // Reset only once this job runs: a refused second `u` keeps the marks of the first.
+        setSteps({});
         let ok = true;
         for (const [name, run] of updateSteps(ctx, parseArgs(["update"]))) {
           setSteps((x) => ({ ...x, [name]: { s: "run" } }));
@@ -65,9 +66,7 @@ export function Update() {
           </Text>
         ))}
       </Box>
-      <Box marginTop={1}>
-        <Legend keys={[["u", "run update"], ["s", info?.scheduled ? "schedule off" : "schedule on"]]} />
-      </Box>
+      <Legend keys={[["u", "run update"], ["s", info?.scheduled ? "schedule off" : "schedule on"]]} />
     </Box>
   );
 }

@@ -7,8 +7,11 @@ import type { Workspace } from "../contract/index.ts";
 import { claudeHostUrl, claudePlacement, createHostsControl } from "./hosts.ts";
 import type { Runner } from "./runner.ts";
 import { bad, fakeRunner, makeCtx, ok, tmpRoot } from "./testkit.ts";
+import { claudeLabel, hostLabelPrefix, resolvePaths } from "./paths.ts";
 
 const root = tmpRoot();
+/** The Claude host label in this test's temp home. */
+const label = (workspace: string) => claudeLabel(makeCtx(root.dir(), fakeRunner()).paths, workspace);
 const ws = (id: string, over: Partial<Workspace> = {}): Workspace => ({ id, name: id, folder: `/w/${id}`, repos: [], archived: false, ...over });
 const repo = (path: string) => ({ id: "me/x", workspace: "w", path, check: null, default_branch: "main" });
 
@@ -31,10 +34,25 @@ describe("claudeHostUrl", () => {
   });
 });
 
+describe("host labels", () => {
+  it("keep dev.oasis under ~/.oasis and add a stable hash of any other root", () => {
+    expect(hostLabelPrefix("/Users/me/.oasis", "/Users/me")).toBe("dev.oasis");
+    const other = hostLabelPrefix("/tmp/x/oasis", "/Users/me");
+    expect(other).toMatch(/^dev\.oasis\.[0-9a-f]{8}$/);
+    expect(hostLabelPrefix("/tmp/x/oasis", "/Users/me")).toBe(other);
+    expect(hostLabelPrefix("/tmp/y/oasis", "/Users/me")).not.toBe(other);
+    const ctx = makeCtx(root.dir(), fakeRunner());
+    expect(claudeLabel(ctx.paths, "w")).toBe(`${ctx.paths.hostLabels}.claude.w`);
+    expect(ctx.paths.hostLabels).not.toBe("dev.oasis");
+    expect(resolvePaths({}).hostLabels).toBe("dev.oasis");
+    expect(claudeLabel(resolvePaths({}), "pebble")).toBe("dev.oasis.claude.pebble");
+  });
+});
+
 describe("hosts status", () => {
   it("one launchctl list and one agy status for all workspaces; links and errors from logs", async () => {
     const r = fakeRunner((cmd, args) => {
-      if (cmd === "launchctl" && args[0] === "list") return ok("PID\tStatus\tLabel\n123\t0\tdev.oasis.claude.up\n-\t1\tdev.oasis.claude.down\n456\t0\tother.job\n");
+      if (cmd === "launchctl" && args[0] === "list") return ok(`PID\tStatus\tLabel\n123\t0\t${label("up")}\n-\t1\t${label("down")}\n456\t0\tother.job\n`);
       if (cmd === "agy") return ok("Daemon status: running\nInstance name: MacBook-Pro-1 (find it at https://antigravity.google.com)\n");
       return undefined;
     });
@@ -57,7 +75,7 @@ describe("hosts status", () => {
   });
 
   it("returns no link while the host is not running", async () => {
-    const r = fakeRunner((cmd, args) => (cmd === "launchctl" && args[0] === "list" ? ok("PID\tStatus\tLabel\n-\t1\tdev.oasis.claude.stale\n") : undefined));
+    const r = fakeRunner((cmd, args) => (cmd === "launchctl" && args[0] === "list" ? ok(`PID\tStatus\tLabel\n-\t1\t${label("stale")}\n`) : undefined));
     const ctx = makeCtx(root.dir(), r);
     mkdirSync(ctx.paths.logs, { recursive: true });
     writeFileSync(join(ctx.paths.logs, "claude-stale.log"), "https://claude.ai/code?environment=env_old\n");
@@ -105,12 +123,12 @@ describe("hosts apply and remove", () => {
     const w = ws("w", { hosts: { claude: true, agy: true } });
     await expect(createHostsControl(ctx).apply(w, { claude: true, agy: true }, [])).rejects.toThrow("agy is not installed");
     expect(r.lines().some((l) => l.startsWith("launchctl bootout"))).toBe(true);
-    expect(existsSync(join(ctx.paths.launchAgents, "dev.oasis.claude.w.plist"))).toBe(false);
+    expect(existsSync(join(ctx.paths.launchAgents, `${label("w")}.plist`))).toBe(false);
 
     const boot = fakeRunner((cmd, args) => (cmd === "launchctl" && args[0] === "print" ? bad("not loaded", 113) : cmd === "launchctl" && args[0] === "bootstrap" ? bad("nope", 5) : undefined));
     const ctx2 = makeCtx(root.dir(), boot);
     await expect(createHostsControl(ctx2).apply(w, { claude: true }, [])).rejects.toThrow("launchctl bootstrap");
-    expect(existsSync(join(ctx2.paths.launchAgents, "dev.oasis.claude.w.plist"))).toBe(false);
+    expect(existsSync(join(ctx2.paths.launchAgents, `${label("w")}.plist`))).toBe(false);
   });
 
   it("rollback restores a Claude host that was on before", async () => {

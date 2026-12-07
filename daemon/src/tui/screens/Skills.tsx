@@ -29,9 +29,7 @@ export function Skills() {
         {there ? null : <Text color="yellow">  not found</Text>}
       </Text>
       <Dim>Check reports drift and changes nothing. Install links the repo into the agents. Results show below.</Dim>
-      <Box marginTop={1}>
-        <Legend keys={[["c", "check"], ["i", "install"], ["x", "uninstall"]]} />
-      </Box>
+      <Legend keys={[["c", "check"], ["i", "install"], ["x", "uninstall"]]} />
     </Box>
   );
 }

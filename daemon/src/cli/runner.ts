@@ -1,7 +1,7 @@
 // Every external program (git, gh, launchctl, pmset, brew, claude, agy, npm) goes through a Runner,
 // so tests inject a fake and never run the real tool.
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 
 export interface RunResult {
   code: number;
@@ -30,6 +30,16 @@ export interface Runner {
   run(cmd: string, args: readonly string[], opts?: RunOptions): Promise<RunResult>;
 }
 
+/** Programs the real runner started that have not exited yet. */
+const live = new Set<ChildProcess>();
+
+/** Stop every program the real runner still runs (SIGTERM). The TUI calls it when the owner quits during a job. Returns how many. */
+export function stopChildren(): number {
+  const n = live.size;
+  for (const c of live) c.kill("SIGTERM");
+  return n;
+}
+
 export const realRunner: Runner = {
   run(cmd, args, opts = {}) {
     return new Promise((resolve) => {
@@ -38,6 +48,8 @@ export const realRunner: Runner = {
         env: opts.env ?? process.env,
         stdio: opts.inherit ? "inherit" : ["pipe", "pipe", "pipe"],
       });
+      live.add(child);
+      child.on("exit", () => live.delete(child));
       let stdout = "";
       let stderr = "";
       const chunks: Buffer[] = [];
@@ -65,7 +77,7 @@ export const realRunner: Runner = {
       });
       child.stderr?.on("data", (d: Buffer) => (stderr += d.toString()));
       child.on("error", (e: NodeJS.ErrnoException) =>
-        finish({ code: e.code === "ENOENT" ? 127 : 1, stdout, stderr: e.message, notFound: e.code === "ENOENT" }),
+        (live.delete(child), finish({ code: e.code === "ENOENT" ? 127 : 1, stdout, stderr: e.message, notFound: e.code === "ENOENT" })),
       );
       child.on("close", (code) => finish({ code: code ?? 1, stdout: opts.binary ? Buffer.concat(chunks).toString("base64") : stdout, stderr }));
       child.stdin?.on("error", () => {});

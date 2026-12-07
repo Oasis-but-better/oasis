@@ -57,9 +57,7 @@ export function Overview() {
         {doctor.data && !doctor.loading ? <DoctorTotal findings={doctor.data} /> : null}
         {doctor.error ? <Text color="red">{doctor.error}</Text> : null}
       </Box>
-      <Box marginTop={1}>
-        <Legend keys={[["s", "start"], ["x", "stop"], ["r", "restart"], ["a", d?.autostart ? "autostart off" : "autostart on"], ["d", "run doctor again"]]} />
-      </Box>
+      <Legend keys={[["s", "start"], ["x", "stop"], ["r", "restart"], ["a", d?.autostart ? "autostart off" : "autostart on"], ["d", "run doctor again"]]} />
     </Box>
   );
 }

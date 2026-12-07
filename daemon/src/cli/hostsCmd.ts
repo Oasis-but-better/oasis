@@ -43,7 +43,7 @@ export async function runHosts(ctx: CliContext, sub: string | undefined, which: 
     if (!which || which === "claude") {
       io.say(`claude host default: ${config.hosts.claude ? "on" : "off"}`);
       for (const w of targets) {
-        const loaded = await jobLoaded(ctx, claudeLabel(w.id));
+        const loaded = await jobLoaded(ctx, claudeLabel(ctx.paths, w.id));
         io.say(`  ${w.id}: ${w.hosts?.claude ? "on" : "off"}, ${loaded ? "loaded" : "not loaded"}${notTrusted(ctx, w.id) ? " (exited: Workspace not trusted)" : ""}`);
       }
     }

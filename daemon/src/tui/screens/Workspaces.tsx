@@ -8,9 +8,12 @@ import { workspaceCommand } from "../../cli/wsStore.ts";
 import type { WorkspaceHostStatus } from "../../contract/index.ts";
 import { useLoad, workspaceRows, type WorkspaceRow } from "../data.ts";
 import { runCommand, runJob, useServices } from "../services.ts";
-import { Choose, Dim, Legend, Rows, TextField, Title, useKeys, useSelection } from "../ui.tsx";
+import { Choose, Dim, Legend, Rows, TextField, Title, useKeys, useScreenSize, useSelection } from "../ui.tsx";
 
 type Kind = "github" | "create" | "folder";
+/** Width of a host column: fits an 80-column terminal beside the nav. */
+const COL = 18;
+const NAME = 16;
 const KINDS: { kind: Kind; label: string }[] = [
   { kind: "github", label: "Clone GitHub repos into a new folder" },
   { kind: "create", label: "Create a new GitHub repo" },
@@ -29,20 +32,22 @@ export function hostWord(s: WorkspaceHostStatus["claude"] | WorkspaceHostStatus[
   if (!on) return { text: "off", dim: true };
   if (s?.running) return { text: "running", color: "green" };
   const err = s && "error" in s ? s.error : undefined;
-  return { text: err ? `on, ${err.toLowerCase()}` : "on, not running", color: "yellow" };
+  const short = err === "Workspace not trusted" ? "not trusted" : err === "Host not loaded" ? "not loaded" : err?.toLowerCase();
+  return { text: short ? `on, ${short}` : "on, not running", color: "yellow" };
 }
 
 const HostCell = ({ s, on }: { s: Parameters<typeof hostWord>[0]; on: boolean | undefined }) => {
   const w = hostWord(s, on);
   return (
     <Text {...(w.color ? { color: w.color } : {})} dimColor={w.dim === true}>
-      {w.text.padEnd(24)}
+      {w.text.padEnd(COL).slice(0, COL)}
     </Text>
   );
 };
 
 export function Workspaces() {
   const svc = useServices();
+  const size = useScreenSize();
   const load = useLoad(() => workspaceRows(svc.ctx));
   const rows = load.data?.rows ?? [];
   const [at] = useSelection(rows.length);
@@ -95,21 +100,22 @@ export function Workspaces() {
       <Title>Workspaces</Title>
       <Dim>{load.data ? (load.data.source === "daemon" ? "From the daemon" : "From the store (daemon stopped)") : "Reading"}</Dim>
       <Box marginTop={1} flexDirection="column">
-        <Text dimColor>{"  " + "Name".padEnd(20) + "Claude".padEnd(24) + "Antigravity".padEnd(24) + "Repos"}</Text>
+        <Text dimColor wrap="truncate">{"  " + "Name".padEnd(NAME) + "Claude".padEnd(COL) + "Antigravity".padEnd(COL) + "Repos"}</Text>
         <Rows
           items={rows}
           at={at}
+          height={Math.max(2, size.rows - 6 - (mode.k === "list" ? 0 : 6))}
           empty="No workspaces. Press n to make one."
           render={(w, sel) => (
-            <Text bold={sel} dimColor={w.archived}>
-              {(w.name + (w.archived ? " (archived)" : "")).padEnd(20).slice(0, 20)}
+            <Text bold={sel} dimColor={w.archived} wrap="truncate">
+              {(w.name + (w.archived ? " (archived)" : "")).padEnd(NAME).slice(0, NAME - 1).padEnd(NAME)}
               <HostCell s={w.host_status?.claude} on={w.hosts?.claude} />
               <HostCell s={w.host_status?.agy} on={w.hosts?.agy} />
               {w.repos.length}
             </Text>
           )}
         />
-        {ws ? <Dim>{`  ${ws.folder}${ws.repos.length > 0 ? `  [${ws.repos.map((r) => r.id).join(", ")}]` : ""}`}</Dim> : null}
+        {ws ? <Text dimColor wrap="truncate">{`  ${ws.folder}${ws.repos.length > 0 ? `  [${ws.repos.map((r) => r.id).join(", ")}]` : ""}`}</Text> : null}
       </Box>
       <Box marginTop={1} flexDirection="column">
         {mode.k === "kind" ? <Choose title="New workspace" items={KINDS} label={(k) => k.label} onPick={(k) => setMode({ k: "name", kind: k.kind })} onCancel={list} /> : null}

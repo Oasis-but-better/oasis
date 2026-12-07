@@ -3,6 +3,7 @@
 
 import { render } from "ink";
 import type { CliContext } from "../cli/context.ts";
+import { stopChildren } from "../cli/runner.ts";
 import { App, type ScreenId } from "./App.tsx";
 import { createJobs } from "./jobs.ts";
 import { makeServices, type Services, type Suspended } from "./services.ts";
@@ -18,8 +19,7 @@ export async function runTui(ctx: CliContext): Promise<number> {
   let services: Services;
 
   const mount = () => {
-    app = render(<App services={services} initial={screen} onScreen={(s) => (screen = s)} />, { exitOnCtrlC: true, alternateScreen: true });
-    // Ctrl+C unmounts on its own: treat it as quit.
+    app = render(<App services={services} initial={screen} onScreen={(s) => (screen = s)} />, { exitOnCtrlC: false, alternateScreen: true });
     void app.waitUntilExit().then(() => {
       if (!suspended) quit();
     });
@@ -33,14 +33,20 @@ export async function runTui(ctx: CliContext): Promise<number> {
     // Hand the terminal over: cooked mode, and this process stops reading so the program gets every key.
     if (process.stdin.isTTY) process.stdin.setRawMode(false);
     process.stdin.pause();
-    process.stdout.write(`\n$ ${[cmd, ...args].join(" ")}\n`);
+    process.stdout.write(`\n$ ${[cmd, ...args].join(" ")}\n(Ctrl+C cancels and returns to oasis)\n`);
+    // Ctrl+C goes to the whole foreground group: the program stops, this process stays and brings the TUI back.
+    let interrupted = false;
+    const onInt = () => void (interrupted = true);
+    process.on("SIGINT", onInt);
     const r = await ctx.runner.run("/bin/sh", ["-c", PAUSE, "sh", cmd, ...args], { inherit: true, timeoutMs: 60 * 60_000 });
+    process.off("SIGINT", onInt);
     suspended = false;
     mount();
+    if (interrupted) return { ok: false, message: `${cmd} cancelled` };
     return r.code === 0 ? { ok: true, message: `${cmd} finished` } : { ok: false, message: r.notFound ? `${cmd} not found` : `${cmd} exited ${r.code}` };
   };
 
-  services = makeServices(ctx, { jobs: createJobs(), suspend, exit: () => (app?.unmount(), quit()) });
+  services = makeServices(ctx, { jobs: createJobs(), suspend, exit: () => (stopChildren(), app?.unmount(), quit()) });
   mount();
   await done;
   return 0;
