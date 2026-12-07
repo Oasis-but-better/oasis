@@ -1,12 +1,12 @@
 // TUI tests: ink-testing-library over a temp home and a fake runner. No real launchctl, brew, sudo or ~.
 
-import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { render } from "ink-testing-library";
 import { describe, expect, it } from "vitest";
 import type { CliContext } from "../cli/context.ts";
 import { runCli, wantsTui } from "../cli/main.ts";
-import { fakeRunner, healthyMac, makeCtx, tmpRoot, type FakeRunner } from "../cli/testkit.ts";
+import { absent, bad, fakeRunner, healthyMac, ok, makeCtx, tmpRoot, type FakeRunner } from "../cli/testkit.ts";
 import { listWorkspaces } from "../cli/wsStore.ts";
 import { issueToken, listDevices } from "../server/pairing.ts";
 import { Store } from "../store/index.ts";
@@ -229,7 +229,7 @@ describe("focus, scrolling and remounts", () => {
     await runJob(h.svc, "remove a", (ctx) => runCli(["workspace", "remove", "a"], ctx));
     await until(() => !h.frame().includes("Up/Down choose"));
     expect(h.frame()).not.toMatch(/\ba\s+off/);
-    expect(h.frame()).toContain("Esc back");
+    await until(() => h.frame().includes("Esc back"));
     h.ui.unmount();
   });
 
@@ -293,6 +293,143 @@ describe("workspaces", () => {
     await h.press("n");
     await until(() => h.svc.jobs.get().status === "ok");
     expect(listWorkspaces(h.ctx).map((w) => w.folder)).toEqual([folder]);
+    h.ui.unmount();
+  });
+});
+
+describe("new workspace: repo picker", () => {
+  const REPOS = [
+    { id: "me/old", name: "old", owner: "me", private: false, default_branch: "main", updated_at: "2026-12-05T00:00:00Z", pushed_at: "2026-01-01T00:00:00Z" },
+    { id: "me/pebble-app", name: "pebble-app", owner: "me", private: true, default_branch: "main", updated_at: "2026-12-01T00:00:00Z", pushed_at: "2026-12-01T00:00:00Z" },
+    { id: "org/tools", name: "tools", owner: "org", owner_type: "Organization", private: false, default_branch: "main", updated_at: "2026-06-01T00:00:00Z", pushed_at: "2026-06-01T00:00:00Z" },
+  ];
+  const world = (over: (cmd: string, args: readonly string[]) => ReturnType<typeof ok> | undefined = () => undefined) =>
+    fakeRunner((cmd, args) => {
+      const o = over(cmd, args);
+      if (o) return o;
+      if (cmd === "gh" && args[0] === "api" && args[1] === "user") return ok("me\n");
+      if (cmd === "gh" && args[0] === "api" && args.some((a) => a.startsWith("user/repos"))) return ok(REPOS.map((r) => JSON.stringify(r)).join("\n"));
+      return healthyMac(cmd, args, {});
+    });
+  const open = async (runner: ReturnType<typeof world>, size?: Size) => {
+    const root0 = root.dir();
+    const h = (() => {
+      const ctx = makeCtx(root0, runner);
+      const suspended: string[][] = [];
+      const svc = makeServices(ctx, { jobs: createJobs(), suspend: async (cmd, args) => (suspended.push([cmd, ...args]), { ok: true, message: "" }), exit: () => undefined });
+      const ui = render(<App services={svc} initial="workspaces" {...(size ? { size } : {})} focus="screen" />);
+      const frame = () => ui.lastFrame() ?? "";
+      const press = async (keys: string): Promise<void> => {
+        ui.stdin.write(keys);
+        await sleep(60);
+      };
+      return { ctx, svc, ui, frame, press, runner };
+    })();
+    await until(() => h.frame().includes("No workspaces"));
+    await h.press("n");
+    await h.press(ENTER);
+    await until(() => h.frame().includes("Filter:"));
+    return h;
+  };
+  /** Answer "no" to each host question until the job ends. */
+  const finish = async (h: { svc: Services; press: (k: string) => Promise<void> }) => {
+    for (let i = 0; i < 100 && ["idle", "running"].includes(h.svc.jobs.get().status); i++) {
+      if (h.svc.jobs.get().prompt) await h.press("n");
+      else await sleep(25);
+    }
+  };
+  const save = (name: string, text: string) => {
+    const dir = process.env["OASIS_TUI_FRAMES_DIR"];
+    if (!dir) return;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, name), text + "\n");
+  };
+
+  it("lists newest-pushed first, filters as you type, picks with Enter, names the workspace after the repo", async () => {
+    const h = await open(world(), { rows: 24, cols: 80 });
+    await until(() => h.frame().includes("me/pebble-app"));
+    const f = h.frame();
+    expect(f.indexOf("me/pebble-app")).toBeLessThan(f.indexOf("org/tools"));
+    expect(f.indexOf("org/tools")).toBeLessThan(f.indexOf("me/old"));
+    expect(f).toContain("Type owner/name");
+    await h.press("too");
+    await until(() => !h.frame().includes("me/old"));
+    expect(h.frame()).toContain("org/tools");
+    expect(h.frame()).not.toContain("me/pebble-app");
+    save("picker-filter.txt", h.frame());
+    await h.press(ENTER);
+    await until(() => h.frame().includes("Name: tools"));
+    await h.press(ENTER);
+    await finish(h);
+    expect(h.runner.lines()).toContain("gh repo fork org/tools --clone");
+    h.ui.unmount();
+  });
+
+  it("Space marks several repos; Enter takes the marked ones", async () => {
+    const h = await open(world());
+    await until(() => h.frame().includes("me/pebble-app"));
+    await h.press(" ");
+    await h.press(DOWN);
+    await h.press(DOWN);
+    await h.press(" ");
+    expect(h.frame()).toContain("[x] me/pebble-app");
+    await h.press(ENTER);
+    await until(() => h.frame().includes("Name: pebble-app"));
+    await h.press(ENTER);
+    await finish(h);
+    const clones = h.runner.lines().filter((l) => l.startsWith("gh repo clone"));
+    expect(clones).toEqual(["gh repo clone me/pebble-app pebble-app", "gh repo clone me/old old"]);
+    h.ui.unmount();
+  });
+
+  it("Type owner/name keeps the manual path", async () => {
+    const h = await open(world());
+    await until(() => h.frame().includes("Type owner/name"));
+    await h.press(DOWN);
+    await h.press(DOWN);
+    await h.press(DOWN);
+    await h.press(ENTER);
+    await until(() => h.frame().includes("Repos (owner/name"));
+    await h.press("x/y");
+    await h.press(ENTER);
+    await until(() => h.frame().includes("Name: y"));
+    h.ui.unmount();
+  });
+
+  it("says when gh is not signed in", async () => {
+    const h = await open(world((cmd, args) => (cmd === "gh" ? bad("not logged in", 1) : undefined)));
+    await until(() => h.frame().includes("gh is not signed in"));
+    expect(h.frame()).toContain("Type owner/name");
+    h.ui.unmount();
+  });
+
+  it("shows Loading repos until gh answers, then the list", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const base = world();
+    const held = { ...base, run: async (cmd: string, args: readonly string[], opts?: Parameters<typeof base.run>[2]) => (cmd === "gh" && (await gate), base.run(cmd, args, opts)) };
+    const h = await open(held);
+    await until(() => h.frame().includes("Loading repos…"));
+    expect(h.frame()).not.toContain("me/pebble-app");
+    release();
+    await until(() => h.frame().includes("me/pebble-app"));
+    expect(h.frame()).not.toContain("Loading repos…");
+    h.ui.unmount();
+  });
+
+  it("a finished create with agy missing: the question is skipped, the warning shows, the job is ok", async () => {
+    const h = await open(world((cmd) => (cmd === "agy" ? absent : undefined)), { rows: 24, cols: 80 });
+    await until(() => h.frame().includes("me/pebble-app"));
+    await h.press(ENTER);
+    await until(() => h.frame().includes("Name: pebble-app"));
+    await h.press(ENTER);
+    await until(() => h.frame().includes("Claude Code remote-control host"));
+    await h.press("n");
+    await until(() => h.svc.jobs.get().status === "ok");
+    await until(() => h.frame().includes("Antigravity host skipped"));
+    expect(h.frame()).not.toContain("Offer this workspace to Antigravity");
+    expect(listWorkspaces(h.ctx).map((w) => w.id)).toEqual(["pebble-app"]);
+    save("create-agy-skipped.txt", h.frame());
     h.ui.unmount();
   });
 });

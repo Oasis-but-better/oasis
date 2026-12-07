@@ -42,7 +42,7 @@ Every command is `{"type":"command","id":"<uuid>","cmd":"…","args":{…}}`. Re
 | `repo.pull` | No | `{ workspace, repo }` -> `git pull --ff-only` (requires clean tracked working tree), emits updated `repo_overview` |
 | `repo.checkout` | No | `{ workspace, repo, branch }` -> switches checked-out branch (requires clean tracked tree), emits updated `repo_overview` |
 | `repo.run_check` | No | `{ workspace, repo }` -> runs the repo's configured local test/check command inside the Mac checkout (saving GitHub Actions minutes), emits `state` entity `repo_check`, id `<workspace>\|<repo>` |
-| `github.repos` | No (read) | `{ fresh? }` -> `state` entity `github_repos`, id `"global"`: `{ repos: [{ id, name, owner, private, description?, default_branch, updated_at, role }], read_at }` (owner, collaborator, and org repos via `gh`) |
+| `github.repos` | No (read) | `{ fresh? }` -> `state` entity `github_repos`, id `"global"`: `{ repos: [{ id, name, owner, private, description?, default_branch, updated_at, pushed_at?, role }], read_at }` (owner, collaborator, and org repos via `gh`) |
 | `repo.overview` | No (read) | `{ workspace, repo, fresh? }` -> `state` entity `repo_overview`, id `<workspace>\|<repo>`: git status, open PRs, counts, branches, recent commits, `default_behind`, `github_error?`, `url?` |
 | `repo.prs` | No (read) | `{ workspace, repo, state, cursor?, fresh? }` -> `state` entity `repo_prs`, id `<workspace>\|<repo>\|<state>\|<cursor or 0>` |
 | `pr.view` | No (read) | `{ workspace, repo, number, fresh? }` -> `state` entity `gh_pr`, id `<workspace>\|<repo>\|<number>`; `body` is the PR description as Markdown (the app renders it, images included) |

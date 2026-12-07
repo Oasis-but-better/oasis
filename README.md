@@ -26,7 +26,7 @@ Run `oasis` with no arguments in a terminal to open the TUI: nine screens (Overv
 
 The app renders PR descriptions and Markdown files with their images. Private GitHub images come through the daemon's `gh.asset` read, signed in as the Mac's `gh` account ([docs/protocol.md](docs/protocol.md)).
 
-`workspace new` and `add` ask per agent whether to run its host, or take `--claude`/`--no-claude` and `--agy`/`--no-agy`. The default answer comes from `hosts` in `~/.oasis/config.json`. A workspace with exactly one repo runs its Claude host in that repo with `--spawn worktree`; otherwise in the workspace folder with `--spawn same-dir`.
+`workspace new` and `add` ask per agent whether to run its host, or take `--claude`/`--no-claude` and `--agy`/`--no-agy`. The default answer comes from `hosts` in `~/.oasis/config.json`. A workspace with exactly one repo runs its Claude host in that repo with `--spawn worktree`; otherwise in the workspace folder with `--spawn same-dir`. An agent whose CLI is not installed is not asked about. Hosts are set up after the workspace exists; a host that fails is a warning line (`Antigravity host skipped: ...`) and never undoes the workspace. In the TUI, New workspace > Clone GitHub repos opens a picker of your GitHub repos (newest first, type to filter, Space marks several, `Type owner/name` for others).
 
 ## Install
 

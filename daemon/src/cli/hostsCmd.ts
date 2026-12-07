@@ -15,17 +15,52 @@ export interface HostChoice {
   agy: boolean;
 }
 
-/** Per agent: the flag when given (`--claude`/`--no-claude`), else ask, with `config.hosts` as the default answer. */
-export async function resolveHostChoice(ctx: CliContext, args: Args, config: Config): Promise<HostChoice> {
-  const pick = async (name: "claude" | "agy", question: string): Promise<boolean> => {
+const HOST_NAMES = { claude: "Claude", agy: "Antigravity" } as const;
+const QUESTIONS = { claude: "Run a Claude Code remote-control host for this workspace?", agy: "Offer this workspace to Antigravity remote control?" } as const;
+
+/** Is the agent's CLI on this Mac? `--version` has no side effects. */
+async function installed(ctx: CliContext, name: "claude" | "agy"): Promise<boolean> {
+  return !(await ctx.runner.run(name, ["--version"], { timeoutMs: 20_000 })).notFound;
+}
+
+export interface HostPlan extends HostChoice {
+  /** Hosts left out before any question, each with its reason. */
+  skipped: string[];
+}
+
+/**
+ * Per agent: the flag when given (`--claude`/`--no-claude`), else ask, with `config.hosts` as the default answer.
+ * An agent whose CLI is not installed is not asked about: it is skipped, with the reason in `skipped`.
+ */
+export async function resolveHostChoice(ctx: CliContext, args: Args, config: Config): Promise<HostPlan> {
+  const skipped: string[] = [];
+  const pick = async (name: "claude" | "agy"): Promise<boolean> => {
     if (args.flags.has(`--no-${name}`)) return false;
     if (args.flags.has(`--${name}`)) return true;
-    return ctx.io.confirm(question, config.hosts[name]);
+    if (!(await installed(ctx, name))) {
+      skipped.push(`${HOST_NAMES[name]} host skipped: ${name} not installed (see Agents)`);
+      return false;
+    }
+    return ctx.io.confirm(QUESTIONS[name], config.hosts[name]);
   };
-  return {
-    claude: await pick("claude", "Run a Claude Code remote-control host for this workspace?"),
-    agy: await pick("agy", "Offer this workspace to Antigravity remote control?"),
-  };
+  const claude = await pick("claude");
+  const agy = await pick("agy");
+  return { claude, agy, skipped };
+}
+
+/**
+ * Turn the chosen hosts on for a workspace that already exists, one at a time.
+ * A host that fails never undoes the workspace: it is a warning line.
+ */
+export async function applyHostChoice(ctx: CliContext, workspace: string, plan: HostPlan): Promise<void> {
+  const { io } = ctx;
+  for (const line of plan.skipped) io.say(line);
+  for (const name of ["claude", "agy"] as const) {
+    if (!plan[name]) continue;
+    const r = await workspaceCommand(ctx, "workspace.update", { workspace, hosts: { [name]: true } });
+    if (r.ok) io.say(`${name} host on`);
+    else io.say(`${HOST_NAMES[name]} host skipped: ${r.error ?? "workspace.update failed"}`);
+  }
 }
 
 const USAGE = "usage: oasis hosts [status|enable|disable] [claude|agy] [--workspace <name>]\n  enable|disable without --workspace changes only the machine default in config";

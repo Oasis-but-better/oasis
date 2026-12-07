@@ -246,7 +246,7 @@ describe("workspace host choice: flag, prompt, config default", () => {
     expect(await runCli(["workspace", "new", "a", "--no-claude", "--agy"], ctx)).toBe(0);
     expect(plist(ctx, "a")).toBe(false);
     expect(read(ctx.paths.agySettings)).toEqual({ trustedWorkspaces: [join(ctx.paths.workspaces, "a")] });
-    expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ claude: false, agy: true });
+    expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ agy: true });
     expect(r.lines()).toContain("agy remote-control start --name mac-mini");
     expect(io.out.join("\n")).not.toContain("?");
   });
@@ -271,6 +271,47 @@ describe("workspace host choice: flag, prompt, config default", () => {
     expect(plist(ctx, "existing")).toBe(false);
     expect(read(ctx.paths.agySettings)).toEqual({ trustedWorkspaces: [dir] });
     expect(r.lines().some((l) => l.startsWith("agy remote-control start"))).toBe(false);
+  });
+});
+
+describe("workspace hosts never fail the creation", () => {
+  const folderOf = (ctx: ReturnType<typeof makeCtx>, n: string) => join(ctx.paths.workspaces, n);
+
+  it("agy not installed: its question is skipped, the workspace is made, the reason is said", async () => {
+    const asked: string[] = [];
+    const io = { ...scriptedIo(), confirm: async (q: string, d?: boolean) => (asked.push(q), d ?? true) };
+    const r = fakeRunner((cmd, args) => (cmd === "agy" ? absent : healthyMac(cmd, args, {})));
+    const ctx = makeCtx(root.dir(), r, io);
+    writeConfig(ctx.paths, { ...defaultConfig(), hosts: { claude: true, agy: true } });
+    expect(await runCli(["workspace", "new", "pebble"], ctx)).toBe(0);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain("Claude");
+    expect(io.out).toContain("Antigravity host skipped: agy not installed (see Agents)");
+    expect(listWorkspaces(ctx).map((w) => w.id)).toEqual(["pebble"]);
+    expect(existsSync(folderOf(ctx, "pebble"))).toBe(true);
+  });
+
+  it("--agy with agy missing: the host fails, the workspace stays, exit 0 with a warning", async () => {
+    const r = fakeRunner((cmd, args) => (cmd === "agy" ? absent : healthyMac(cmd, args, {})));
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), r, io);
+    expect(await runCli(["workspace", "new", "pebble", "--no-claude", "--agy"], ctx)).toBe(0);
+    expect(io.out.some((l) => l.startsWith("Antigravity host skipped:") && l.includes("agy is not installed"))).toBe(true);
+    const ws = listWorkspaces(ctx);
+    expect(ws.map((w) => w.id)).toEqual(["pebble"]);
+    expect(ws[0]!.hosts?.agy).toBeFalsy();
+    expect(existsSync(folderOf(ctx, "pebble"))).toBe(true);
+  });
+
+  it("add: a failing host does not undo the registration", async () => {
+    const r = fakeRunner((cmd, args) => (cmd === "agy" ? absent : healthyMac(cmd, args, {})));
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), r, io);
+    const dir = join(root.dir(), "existing");
+    mkdirSync(dir);
+    expect(await runCli(["workspace", "add", dir, "--agy", "--no-claude"], ctx)).toBe(0);
+    expect(listWorkspaces(ctx).map((w) => w.folder)).toEqual([dir]);
+    expect(io.out.some((l) => l.startsWith("Antigravity host skipped:"))).toBe(true);
   });
 });
 

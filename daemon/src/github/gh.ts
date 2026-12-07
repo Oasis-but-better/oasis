@@ -152,7 +152,7 @@ export class GitHub {
 
   /** All public & private repos the signed-in user owns, collaborates on, or belongs to via orgs. */
   async listUserRepos(login?: string): Promise<GithubRepo[]> {
-    const jq = '.[] | {id: .full_name, name, owner: .owner.login, private, description: (.description // ""), default_branch: (.default_branch // "main"), updated_at, owner_type: .owner.type}';
+    const jq = '.[] | {id: .full_name, name, owner: .owner.login, private, description: (.description // ""), default_branch: (.default_branch // "main"), updated_at, pushed_at, owner_type: .owner.type}';
     const { stdout } = await this.gh([
       "api", "--paginate", "user/repos?affiliation=owner,collaborator,organization_member&sort=updated&per_page=100", "--jq", jq,
     ]);
@@ -164,6 +164,7 @@ export class GitHub {
       description?: string;
       default_branch?: string;
       updated_at: string;
+      pushed_at?: string;
       owner_type?: string;
     };
     const raw: Raw[] = [];
@@ -197,6 +198,7 @@ export class GitHub {
         ...(r.description ? { description: r.description } : {}),
         default_branch: r.default_branch || "main",
         updated_at: r.updated_at || "",
+        ...(r.pushed_at ? { pushed_at: r.pushed_at } : {}),
         role,
       });
     }

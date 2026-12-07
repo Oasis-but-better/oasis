@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
-import type { CommandArgs, CommandName, SnapshotFrame, Workspace } from "../contract/index.ts";
+import type { CommandArgs, CommandName, GithubRepo, SnapshotFrame, Workspace } from "../contract/index.ts";
 import { createBus } from "../core/index.ts";
 import { CommandError } from "../github/exec.ts";
 import type { Runner as GhRunner } from "../github/exec.ts";
@@ -46,6 +46,20 @@ function ghRunner(ctx: CliContext): GhRunner {
     if (r.code !== 0) throw new CommandError("gh", args, r.code, r.stderr, r.stdout);
     return { stdout: r.stdout, stderr: r.stderr };
   };
+}
+
+/** The owner's GitHub repos, newest first, through `gh` (never prompts). `error` says why there is no list. */
+export async function listGithubRepos(ctx: CliContext): Promise<{ repos: GithubRepo[]; error?: string }> {
+  try {
+    const login = (await ghRunner(ctx)(["api", "user", "--jq", ".login"]).catch(() => ({ stdout: "" }))).stdout.trim();
+    const repos = await new GitHub(ghRunner(ctx)).listUserRepos(login || undefined);
+    return { repos: repos.sort((a, b) => (b.pushed_at || b.updated_at).localeCompare(a.pushed_at || a.updated_at)) };
+  } catch (e) {
+    const probe = await ctx.runner.run("gh", ["auth", "status"], { timeoutMs: 20_000 });
+    if (probe.notFound) return { repos: [], error: "gh is not installed. Install it on the Setup screen" };
+    if (probe.code !== 0) return { repos: [], error: "gh is not signed in. Run: gh auth login" };
+    return { repos: [], error: `Could not list repos: ${(e instanceof CommandError ? e.stderr : (e as Error).message).trim().split("\n")[0] ?? "unknown error"}` };
+  }
 }
 
 async function direct<C extends CommandName>(ctx: CliContext, cmd: C, args: CommandArgs<C>): Promise<Ack> {

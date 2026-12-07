@@ -211,6 +211,8 @@ export interface GithubRepo {
   description?: string;
   default_branch: string;
   updated_at: string;
+  /** Last push; absent when GitHub gives none. */
+  pushed_at?: string;
   role: "owner" | "collaborator" | "org";
 }
 

@@ -218,6 +218,81 @@ export function Choose<T>({ title, items, label, onPick, onCancel }: { title: st
   );
 }
 
+/**
+ * A pick list with type-to-filter. Typing narrows the rows, Up/Down move, Space marks (when `multi`), Enter picks the marked rows
+ * or else the one under the cursor. `extra` rows end the list whatever the filter says. Owns the keyboard until Enter or Esc.
+ */
+export function FilterList<T>({ title, items, label, keyOf, onPick, onCancel, multi = false, extra = [], note, height = 8 }: {
+  title: string;
+  items: readonly T[];
+  label: (t: T) => string;
+  keyOf: (t: T) => string;
+  onPick: (t: T[]) => void;
+  onCancel: () => void;
+  multi?: boolean;
+  extra?: readonly Action[];
+  /** A line under the filter: loading, or why there is nothing to pick. */
+  note?: string;
+  height?: number;
+}) {
+  const [filter, setFilter] = useState("");
+  const [at, setAt] = useState(0);
+  const [marked, setMarked] = useState<readonly string[]>([]);
+  useModal();
+  const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = items.filter((t) => words.every((w) => label(t).toLowerCase().includes(w)));
+  const rows: readonly (T | Action)[] = [...shown, ...extra];
+  const cur = Math.min(at, rows.length - 1);
+  const isExtra = (r: T | Action | undefined): r is Action => r !== undefined && extra.includes(r as Action);
+  useInput((input, key) => {
+    if (key.escape) return onCancel();
+    if (key.upArrow) return setAt(Math.max(0, cur - 1));
+    if (key.downArrow) return setAt(Math.min(rows.length - 1, cur + 1));
+    if (key.return) {
+      const r = rows[cur];
+      if (isExtra(r)) return r.run();
+      const chosen = items.filter((t) => marked.includes(keyOf(t)));
+      if (chosen.length > 0) return onPick(chosen);
+      return r === undefined ? undefined : onPick([r]);
+    }
+    if (key.backspace || key.delete) return (setFilter((f) => f.slice(0, -1)), setAt(0));
+    if (key.ctrl && input === "u") return (setFilter(""), setAt(0));
+    if (key.ctrl || key.meta || key.leftArrow || key.rightArrow || key.tab) return;
+    if (multi && input === " ") {
+      const r = rows[cur];
+      if (r === undefined || isExtra(r)) return;
+      const k = keyOf(r);
+      return setMarked((m) => (m.includes(k) ? m.filter((x) => x !== k) : [...m, k]));
+    }
+    if (input) (setFilter((f) => f + input.replace(/[\r\n]/g, "")), setAt(0));
+  });
+  return (
+    <Box flexDirection="column">
+      <Text bold>{title}</Text>
+      <Box>
+        <Text>Filter: </Text>
+        <Text>{filter}</Text>
+        <Text inverse> </Text>
+        {note ? <Text dimColor>  {note}</Text> : null}
+      </Box>
+      <Rows
+        items={rows}
+        at={cur}
+        height={height}
+        empty=""
+        render={(r, sel) =>
+          isExtra(r) ? (
+            <Text bold={sel} color={ACCENT}>{r.label}</Text>
+          ) : (
+            <Text bold={sel} wrap="truncate">{multi ? (marked.includes(keyOf(r)) ? "[x] " : "[ ] ") : ""}{label(r)}</Text>
+          )
+        }
+      />
+      <Dim>{`Type to filter  Up/Down  ${multi ? "Space mark  " : ""}Enter pick  Esc cancel`}</Dim>
+    </Box>
+  );
+}
+
 function ConfirmPrompt({ question, defaultYes, answer }: { question: string; defaultYes: boolean; answer: (yes: boolean) => void }) {
   useModal();
   useInput((input, key) => {
