@@ -10,7 +10,7 @@ import { Store } from "../store/index.ts";
 import type { CliContext } from "./context.ts";
 import { realRunner } from "./runner.ts";
 import { createHostsControl } from "./hosts.ts";
-import { autostartEnabled, jobLoaded, stalePlists } from "./launchd.ts";
+import { autostartEnabled, jobLoaded, stalePlists, waitUnloaded } from "./launchd.ts";
 import { DEFAULT_PORT, LAUNCHD_LABEL } from "./paths.ts";
 import { cliEntry, liveSlot, readState } from "./slots.ts";
 
@@ -169,7 +169,10 @@ export async function startDaemon(ctx: CliContext): Promise<{ ok: boolean; messa
 }
 
 export async function stopDaemon(ctx: CliContext): Promise<{ ok: boolean; message: string }> {
-  if (autostartEnabled(ctx)) await ctx.runner.run("launchctl", ["bootout", `gui/${ctx.uid}/${LAUNCHD_LABEL}`]);
+  if (autostartEnabled(ctx)) {
+    await ctx.runner.run("launchctl", ["bootout", `gui/${ctx.uid}/${LAUNCHD_LABEL}`]);
+    await waitUnloaded(ctx, LAUNCHD_LABEL, "user");
+  }
   const pid = readPid(ctx);
   if (pid === null || !alive(pid)) {
     rmSync(ctx.paths.pidFile, { force: true });

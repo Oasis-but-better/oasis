@@ -10,7 +10,7 @@ import { notTrusted } from "./hosts.ts";
 import { jobLoaded, stalePlists } from "./launchd.ts";
 import { daemonRunning } from "./daemonctl.ts";
 import { autostartEnabled } from "./launchd.ts";
-import { claudeLabel, POWER_LABEL, UPDATE_LABEL } from "./paths.ts";
+import { claudeLabel, LAUNCHD_LABEL, POWER_LABEL, UPDATE_LABEL } from "./paths.ts";
 import { decide, defaultProfile, profilePolicy, readPolicy, readState, sleepDisabled } from "./power.ts";
 import { runSkills } from "./skillsCmd.ts";
 
@@ -79,11 +79,14 @@ export async function gatherFindings(ctx: CliContext): Promise<Finding[]> {
     out.push((await jobLoaded(ctx, UPDATE_LABEL)) ? { status: "ok", label: "update job", detail: "daily update loaded" } : { status: "fail", label: "update job", detail: "plist present, not loaded", hint: "Run: oasis update --schedule on" });
   }
   for (const p of stalePlists(ctx)) {
-    out.push(
-      p.missing
-        ? { status: "fail", label: "job node", detail: `${p.label} runs ${p.node}, which is gone`, hint: "Run: oasis update" }
-        : { status: "warn", label: "job node", detail: `${p.label} is pinned to a Homebrew Cellar path (${p.node})`, hint: "Run: oasis update" },
-    );
+    if (p.nodeStale) {
+      out.push(
+        p.missing
+          ? { status: "fail", label: "job node", detail: `${p.label} runs ${p.node}, which is gone`, hint: "Run: oasis update" }
+          : { status: "warn", label: "job node", detail: `${p.label} is pinned to a Homebrew Cellar path (${p.node})`, hint: "Run: oasis update" },
+      );
+    }
+    if (p.entry) out.push({ status: "fail", label: "job entry", detail: `${p.label === LAUNCHD_LABEL ? "daemon" : p.label} job runs ${p.entry}, not the installed build`, hint: "Run: oasis update" });
   }
   out.push(
     daemonRunning(ctx)

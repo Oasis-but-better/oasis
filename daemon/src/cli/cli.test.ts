@@ -1,8 +1,8 @@
 // CLI tests. Every program runs through a fake Runner and every path sits under a temp dir:
 // no real launchctl, pmset, brew, gh or git clone, and nothing touches the real home.
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseArgs } from "./args.ts";
 import { agyUsageOk, blockingFailures, checkNode, fixesFor, runChecks } from "./checks.ts";
@@ -406,6 +406,109 @@ describe("oasis skills", () => {
   });
 });
 
+describe("oasis skills: old real folders and old markers", () => {
+  const setupRepo = () => {
+    const home = join(root.dir(), "home");
+    const repo = join(root.dir(), "skills-repo");
+    for (const [d, files] of [["brain", ["SKILL.md", "AGENTS.md", "claude.md", "gemini.md", "codex.md"]], ["delivery", ["SKILL.md"]]] as const) {
+      mkdirSync(join(repo, d), { recursive: true });
+      for (const f of files) writeFileSync(join(repo, d, f), `${d} ${f}\n`);
+    }
+    mkdirSync(home);
+    const ctx = makeCtx(root.dir(), realRunner, scriptedIo(), { paths: { ...makeCtx(root.dir(), realRunner).paths, userHome: home } });
+    return { home, ctx, run: (mode: string) => runCli(["skills", mode, "--repo", repo], ctx) };
+  };
+
+  it("backs up a real folder that shadows a repo skill, outside the skills folders; uninstall restores it", async () => {
+    const { home, ctx, run } = setupRepo();
+    const oldHome = join(home, ".agents", "skills", "delivery");
+    const oldClaude = join(home, ".claude", "skills", "delivery");
+    const mine = join(home, ".agents", "skills", "mine");
+    for (const [d, t] of [[oldHome, "old home"], [oldClaude, "old claude"], [mine, "mine"]] as const) {
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, "SKILL.md"), t);
+    }
+    const io = scriptedIo();
+    expect(await runCli(["skills", "--check", "--repo", join(root.dir(), "skills-repo")], { ...ctx, io })).toBe(1);
+    expect(io.out.join("\n")).toContain(`${oldHome}: old real folder shadows the repo skill. Fix: oasis skills`);
+    expect(await run("install")).toBe(0);
+    expect(lstatSync(oldHome).isSymbolicLink()).toBe(true);
+    expect(lstatSync(oldClaude).isSymbolicLink()).toBe(true);
+    expect(lstatSync(mine).isSymbolicLink()).toBe(false);
+    const backups = join(home, ".agents", "skills-backup");
+    const stamp = readdirSync(backups)[0]!;
+    expect(readFileSync(join(backups, stamp, ".agents_skills", "delivery", "SKILL.md"), "utf8")).toBe("old home");
+    expect(readFileSync(join(backups, stamp, ".claude_skills", "delivery", "SKILL.md"), "utf8")).toBe("old claude");
+    expect(await run("--check")).toBe(0);
+    expect(await run("install")).toBe(0);
+    expect(readdirSync(backups)).toHaveLength(1);
+    expect(await run("--uninstall")).toBe(0);
+    expect(readFileSync(join(oldHome, "SKILL.md"), "utf8")).toBe("old home");
+    expect(readFileSync(join(oldClaude, "SKILL.md"), "utf8")).toBe("old claude");
+    expect(readFileSync(join(mine, "SKILL.md"), "utf8")).toBe("mine");
+  });
+
+  it.each([
+    ["~/.claude/skills -> repo", ".claude/skills"],
+    ["~/.agents/skills -> repo", ".agents/skills"],
+  ])("a skills dir symlinked into the repo (%s): the repo stays intact", async (_n, rel) => {
+    const { home, ctx, run } = setupRepo();
+    const repo = join(root.dir(), "skills-repo");
+    mkdirSync(join(home, dirname(rel)), { recursive: true });
+    symlinkSync(repo, join(home, rel));
+    const before = readdirSync(repo).sort();
+    expect(await run("install")).toBe(0);
+    expect(readdirSync(repo).sort()).toEqual(before);
+    expect(readFileSync(join(repo, "delivery", "SKILL.md"), "utf8")).toBe("delivery SKILL.md\n");
+    expect(existsSync(join(home, ".agents", "skills-backup"))).toBe(false);
+    expect(readdirSync(repo, { recursive: true }).some((f) => lstatSync(join(repo, String(f))).isSymbolicLink())).toBe(false);
+    const io = scriptedIo();
+    await runCli(["skills", "--check", "--repo", repo], { ...ctx, io });
+    expect(io.out.join("\n")).not.toContain("shadows the repo skill");
+    expect(await run("--uninstall")).toBe(0);
+    expect(readdirSync(repo).sort()).toEqual(before);
+  });
+
+  it("uninstall restores the newest of two backups of the same path", async () => {
+    const { home, run } = setupRepo();
+    const f = join(home, ".agents", "skills", "delivery");
+    const put = (t: string) => (mkdirSync(f, { recursive: true }), writeFileSync(join(f, "SKILL.md"), t));
+    put("first");
+    await run("install");
+    rmSync(f);
+    await new Promise((r) => setTimeout(r, 1100));
+    put("second");
+    await run("install");
+    expect(readdirSync(join(home, ".agents", "skills-backup"))).toHaveLength(2);
+    await run("--uninstall");
+    expect(readFileSync(join(f, "SKILL.md"), "utf8")).toBe("second");
+  });
+
+  it("recognises the old generated marker and restores old .pre-agent-kit backups on uninstall", async () => {
+    const { home, run } = setupRepo();
+    const claudeMd = join(home, ".claude", "CLAUDE.md");
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    writeFileSync(claudeMd, "<!-- agent-kit: generated, edit ~/x -->\n");
+    writeFileSync(`${claudeMd}.pre-agent-kit`, "mine\n");
+    expect(await run("install")).toBe(0);
+    expect(readFileSync(claudeMd, "utf8")).toContain("oasis skills: generated");
+    expect(readFileSync(`${claudeMd}.pre-agent-kit`, "utf8")).toBe("mine\n");
+    expect(await run("--uninstall")).toBe(0);
+    expect(readFileSync(claudeMd, "utf8")).toBe("mine\n");
+  });
+
+  it("a real CLAUDE.md is backed up as .pre-oasis and restored", async () => {
+    const { home, run } = setupRepo();
+    const claudeMd = join(home, ".claude", "CLAUDE.md");
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    writeFileSync(claudeMd, "mine\n");
+    await run("install");
+    expect(readFileSync(`${claudeMd}.pre-oasis`, "utf8")).toBe("mine\n");
+    await run("--uninstall");
+    expect(readFileSync(claudeMd, "utf8")).toBe("mine\n");
+  });
+});
+
 describe("oasis update", () => {
   it("--schedule on writes the daily LaunchAgent, off removes it", async () => {
     const r = fakeRunner();
@@ -430,7 +533,7 @@ describe("oasis update", () => {
     });
     const io = scriptedIo();
     const ctx = makeCtx(root.dir(), r, io);
-    mkdirSync(join(ctx.paths.userHome, "skills"), { recursive: true });
+    mkdirSync(join(ctx.paths.userHome, "skills", ".git"), { recursive: true });
     expect(await runCli(["update", "--no-fetch"], ctx)).toBe(1);
     const lines = r.lines();
     expect(lines).toContain("brew upgrade --formula node");
@@ -462,7 +565,7 @@ describe("oasis update: node path, git, brew", () => {
     const r = fakeRunner((cmd) => (cmd === "git" ? bad("remote: Invalid username or token") : undefined));
     const io = scriptedIo();
     const ctx = makeCtx(root.dir(), r, io);
-    mkdirSync(skillsDir(ctx), { recursive: true });
+    mkdirSync(join(skillsDir(ctx), ".git"), { recursive: true });
     await runCli(["update", "--no-fetch"], ctx);
     const pull = r.calls.find((c) => c.cmd === "git" && c.args.includes("pull"))!;
     expect(pull.opts.env?.GIT_TERMINAL_PROMPT).toBe("0");
@@ -471,10 +574,56 @@ describe("oasis update: node path, git, brew", () => {
     expect(io.out.join("\n")).toMatch(/skills: git pull failed: .*Invalid username or token\. Fix: run gh auth login/);
   });
 
+  it("a pull failure that is not about credentials gets no gh hint", async () => {
+    const r = fakeRunner((cmd) => (cmd === "git" ? bad("fatal: Not possible to fast-forward, aborting.") : undefined));
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), r, io);
+    mkdirSync(join(skillsDir(ctx), ".git"), { recursive: true });
+    await runCli(["update", "--no-fetch"], ctx);
+    const text = io.out.join("\n");
+    expect(text).toContain("skills: git pull failed: fatal: Not possible to fast-forward");
+    expect(text).not.toContain("gh auth login");
+  });
+
+  it("a missing skills repo is cloned with gh, then linked", async () => {
+    const r = fakeRunner();
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), r, io);
+    await runCli(["update", "--no-fetch"], ctx);
+    expect(r.lines()).toContain(`gh repo clone Oasis-but-better/skills ${skillsDir(ctx)}`);
+    const clone = r.calls.find((c) => c.args.includes("clone"))!;
+    expect(clone.opts.env?.GIT_TERMINAL_PROMPT).toBe("0");
+    expect(clone.opts.env?.GIT_SSH_COMMAND).toBe("ssh -o BatchMode=yes");
+    expect(r.lines().some((l) => l.startsWith("bash ") && l.includes("skills-link.sh"))).toBe(true);
+    expect(r.calls.some((c) => c.cmd === "git" && c.args.includes("pull"))).toBe(false);
+    expect(io.out.join("\n")).toContain("skills: cloned and linked");
+  });
+
+  it("a missing skills repo without gh sign-in fails with the fix, cloning nothing", async () => {
+    const r = fakeRunner((cmd, a) => (cmd === "gh" && a[0] === "auth" ? bad("not logged in") : undefined));
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), r, io);
+    expect(await runCli(["update", "--no-fetch"], ctx)).toBe(1);
+    expect(io.out.join("\n")).toContain(`skills: no repo at ${skillsDir(ctx)}. Run: gh auth login, then oasis update`);
+    expect(r.calls.some((c) => c.args.includes("clone"))).toBe(false);
+  });
+
+  it("a skills folder that is not a git repo is reported and left alone", async () => {
+    const r = fakeRunner();
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), r, io);
+    mkdirSync(skillsDir(ctx), { recursive: true });
+    writeFileSync(join(skillsDir(ctx), "keep.txt"), "x");
+    await runCli(["update", "--no-fetch"], ctx);
+    expect(io.out.join("\n")).toContain(`${skillsDir(ctx)} exists but is not a git repo`);
+    expect(existsSync(join(skillsDir(ctx), "keep.txt"))).toBe(true);
+    expect(r.calls.some((c) => c.args.includes("clone") || c.args.includes("pull"))).toBe(false);
+  });
+
   it("without gh sign-in, git keeps the user's helper but still never prompts", async () => {
     const r = fakeRunner((cmd, a) => (cmd === "gh" && a[0] === "auth" ? bad("not logged in") : undefined));
     const ctx = makeCtx(root.dir(), r);
-    mkdirSync(skillsDir(ctx), { recursive: true });
+    mkdirSync(join(skillsDir(ctx), ".git"), { recursive: true });
     await runCli(["update", "--no-fetch"], ctx);
     const pull = r.calls.find((c) => c.cmd === "git" && c.args.includes("pull"))!;
     expect(pull.args).toEqual(["-C", skillsDir(ctx), "pull", "--ff-only"]);
