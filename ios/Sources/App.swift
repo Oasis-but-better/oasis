@@ -221,9 +221,7 @@ struct Shell: View {
             }
             .onChange(of: store.openNewWorkspace) { _, open in
                 if open {
-                    store.openNewWorkspace = false
-                    newWorkspaceMac = store.newWorkspaceMachine
-                    store.newWorkspaceMachine = nil
+                    newWorkspaceMac = store.takeNewWorkspaceRequest()
                     newWorkspace = true
                 }
             }

@@ -15,19 +15,30 @@ struct AgentsTab: View {
             if store.multiMac {
                 ForEach(macSections(store.activeWorkspaces, macs: store.machines.map(\.id)), id: \.mac) { s in
                     VStack(alignment: .leading, spacing: 12) {
-                        MacSectionHeader(mid: s.mac)
+                        if s.paired {
+                            MacSectionHeader(mid: s.mac)
+                        } else {
+                            HStack(spacing: 8) {
+                                Text(s.mac).font(.sans(15, .semibold, relativeTo: .subheadline)).foregroundStyle(T.ink).lineLimit(1)
+                                Spacer(minLength: 8)
+                                StatusDot(color: store.link(of: s.mac).color)
+                                Text("Not paired").font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2)
+                            }
+                            .padding(.horizontal, 4)
+                        }
                         Card {
                             ForEach(Array(s.workspaces.enumerated()), id: \.element.ref) { i, w in
                                 if i > 0 { Hairline(inset: 16) }
                                 WorkspaceAgentsRow(ws: w, showMac: false)
                             }
                             if s.workspaces.isEmpty {
-                                Row(icon: nil, title: "No workspaces on \(store.machineLabel(s.mac))") { EmptyView() }
-                                    .foregroundStyle(T.ink2)
+                                Row(icon: nil, title: "No workspaces on \(store.machineLabel(s.mac))", titleColor: T.ink2) { EmptyView() }
                             }
                         }
-                        if !store.listedProviders(for: s.mac).isEmpty {
-                            SectionLabel(text: "Agent apps and CLIs")
+                    }
+                    if s.paired, !store.listedProviders(for: s.mac).isEmpty {
+                        VStack(alignment: .leading, spacing: 26) {
+                            SectionLabel(text: "Agent apps and CLIs on \(store.machineLabel(s.mac))")
                             Card {
                                 ForEach(Array(store.listedProviders(for: s.mac).enumerated()), id: \.element) { i, p in
                                     if i > 0 { Hairline() }

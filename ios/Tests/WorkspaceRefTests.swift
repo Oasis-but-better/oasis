@@ -69,3 +69,23 @@ final class MacSectionTests: XCTestCase {
         XCTAssertEqual(macSections([], macs: ["book", "mini"]).map(\.mac), ["book", "mini"])
     }
 }
+
+@MainActor
+final class NewWorkspaceRequestTests: XCTestCase {
+    func testPreselectHandsOverOnceThenResets() {
+        let store = AppStore()
+        store.requestNewWorkspace(on: "mini")
+        XCTAssertTrue(store.openNewWorkspace)
+        XCTAssertEqual(store.takeNewWorkspaceRequest(), "mini")
+        XCTAssertFalse(store.openNewWorkspace)
+        XCTAssertNil(store.newWorkspaceMachine)
+        XCTAssertNil(store.takeNewWorkspaceRequest())
+    }
+
+    func testPlainRequestHasNoPreselect() {
+        let store = AppStore()
+        store.requestNewWorkspace()
+        XCTAssertTrue(store.openNewWorkspace)
+        XCTAssertNil(store.takeNewWorkspaceRequest())
+    }
+}

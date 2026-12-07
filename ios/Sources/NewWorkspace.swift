@@ -72,7 +72,7 @@ struct NewWorkspaceSheet: View {
 
     private var canCreate: Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !busy else { return false }
+        guard !trimmed.isEmpty, !busy, store.link(of: activeMachine) == .live else { return false }
         switch source {
         case .repo: return !picked.isEmpty
         case .new: return githubLogin != nil
@@ -144,6 +144,13 @@ struct NewWorkspaceSheet: View {
                         }
                     }
                     .buttonStyle(.plain)
+                }
+            }
+
+            if store.link(of: activeMachine) != .live {
+                Card {
+                    Row(icon: "warning-triangle", title: "\(activeMachineLabel) not connected",
+                        detail: "Creating a workspace needs it online", iconColor: T.warning) { EmptyView() }
                 }
             }
 

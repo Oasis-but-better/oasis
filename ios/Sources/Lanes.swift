@@ -105,9 +105,12 @@ struct WorkspaceList: View {
                         MacSectionHeader(mid: s.mac)
                     } else {
                         HStack(spacing: 8) {
-                            SectionLabel(text: s.mac)
+                            Text(s.mac).font(.sans(15, .semibold, relativeTo: .subheadline)).foregroundStyle(T.ink).lineLimit(1)
+                            Spacer(minLength: 8)
                             StatusDot(color: store.link(of: s.mac).color)
+                            Text("Not paired").font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2)
                         }
+                        .padding(.horizontal, 4)
                     }
                     Card {
                         ForEach(Array(s.workspaces.enumerated()), id: \.element.ref) { i, w in
@@ -115,14 +118,12 @@ struct WorkspaceList: View {
                             WorkspaceListRow(ws: w)
                         }
                         if s.workspaces.isEmpty {
-                            Row(icon: nil, title: "No workspaces on \(store.machineLabel(s.mac))") { EmptyView() }
-                                .foregroundStyle(T.ink2)
+                            Row(icon: nil, title: "No workspaces on \(store.machineLabel(s.mac))", titleColor: T.ink2) { EmptyView() }
                         }
                         if s.paired {
                             if !s.workspaces.isEmpty { Hairline(inset: 16) }
                             Button {
-                                store.newWorkspaceMachine = s.mac
-                                store.openNewWorkspace = true
+                                store.requestNewWorkspace(on: s.mac)
                             } label: {
                                 Row(icon: "plus", title: "New workspace on \(store.machineLabel(s.mac))", iconColor: T.accent, titleColor: T.accent) { EmptyView() }
                             }

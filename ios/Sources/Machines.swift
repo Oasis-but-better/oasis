@@ -55,7 +55,7 @@ extension LinkState {
     }
 }
 
-/// A Mac's header over its workspaces: icon, name, link state and model. Shown only with several Macs paired.
+/// A Mac's header over its workspaces: icon, name and link state. Shown only with several Macs paired.
 struct MacSectionHeader: View {
     @Environment(AppStore.self) private var store
     let mid: String
