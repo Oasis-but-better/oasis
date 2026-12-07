@@ -53,7 +53,7 @@ export async function listGithubRepos(ctx: CliContext): Promise<{ repos: GithubR
   try {
     const login = (await ghRunner(ctx)(["api", "user", "--jq", ".login"]).catch(() => ({ stdout: "" }))).stdout.trim();
     const repos = await new GitHub(ghRunner(ctx)).listUserRepos(login || undefined);
-    return { repos: repos.sort((a, b) => b.updated_at.localeCompare(a.updated_at)) };
+    return { repos: repos.sort((a, b) => (b.pushed_at || b.updated_at).localeCompare(a.pushed_at || a.updated_at)) };
   } catch (e) {
     const probe = await ctx.runner.run("gh", ["auth", "status"], { timeoutMs: 20_000 });
     if (probe.notFound) return { repos: [], error: "gh is not installed. Install it on the Setup screen" };

@@ -229,7 +229,7 @@ describe("focus, scrolling and remounts", () => {
     await runJob(h.svc, "remove a", (ctx) => runCli(["workspace", "remove", "a"], ctx));
     await until(() => !h.frame().includes("Up/Down choose"));
     expect(h.frame()).not.toMatch(/\ba\s+off/);
-    expect(h.frame()).toContain("Esc back");
+    await until(() => h.frame().includes("Esc back"));
     h.ui.unmount();
   });
 
@@ -299,9 +299,9 @@ describe("workspaces", () => {
 
 describe("new workspace: repo picker", () => {
   const REPOS = [
-    { id: "me/old", name: "old", owner: "me", private: false, default_branch: "main", updated_at: "2026-01-01T00:00:00Z" },
-    { id: "me/pebble-app", name: "pebble-app", owner: "me", private: true, default_branch: "main", updated_at: "2026-12-01T00:00:00Z" },
-    { id: "org/tools", name: "tools", owner: "org", owner_type: "Organization", private: false, default_branch: "main", updated_at: "2026-06-01T00:00:00Z" },
+    { id: "me/old", name: "old", owner: "me", private: false, default_branch: "main", updated_at: "2026-12-05T00:00:00Z", pushed_at: "2026-01-01T00:00:00Z" },
+    { id: "me/pebble-app", name: "pebble-app", owner: "me", private: true, default_branch: "main", updated_at: "2026-12-01T00:00:00Z", pushed_at: "2026-12-01T00:00:00Z" },
+    { id: "org/tools", name: "tools", owner: "org", owner_type: "Organization", private: false, default_branch: "main", updated_at: "2026-06-01T00:00:00Z", pushed_at: "2026-06-01T00:00:00Z" },
   ];
   const world = (over: (cmd: string, args: readonly string[]) => ReturnType<typeof ok> | undefined = () => undefined) =>
     fakeRunner((cmd, args) => {
@@ -339,7 +339,8 @@ describe("new workspace: repo picker", () => {
     }
   };
   const save = (name: string, text: string) => {
-    const dir = "/Users/hiten/Scratch/oasis/tui-newws";
+    const dir = process.env["OASIS_TUI_FRAMES_DIR"];
+    if (!dir) return;
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, name), text + "\n");
   };
@@ -402,10 +403,17 @@ describe("new workspace: repo picker", () => {
     h.ui.unmount();
   });
 
-  it("shows Loading repos while gh answers", async () => {
-    const h = await open(world());
-    // The first frame after the picker opens is the loading one or, on a fast fake, the list.
-    expect(h.frame().includes("Loading repos") || h.frame().includes("me/pebble-app")).toBe(true);
+  it("shows Loading repos until gh answers, then the list", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const base = world();
+    const held = { ...base, run: async (cmd: string, args: readonly string[], opts?: Parameters<typeof base.run>[2]) => (cmd === "gh" && (await gate), base.run(cmd, args, opts)) };
+    const h = await open(held);
+    await until(() => h.frame().includes("Loading repos…"));
+    expect(h.frame()).not.toContain("me/pebble-app");
+    release();
+    await until(() => h.frame().includes("me/pebble-app"));
+    expect(h.frame()).not.toContain("Loading repos…");
     h.ui.unmount();
   });
 
