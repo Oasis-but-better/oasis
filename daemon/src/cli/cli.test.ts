@@ -299,6 +299,42 @@ describe("oasis hosts", () => {
     expect(existsSync(file)).toBe(false);
   });
 
+  it("enable again on a running host with the same plist leaves it running", async () => {
+    let loaded = false;
+    const r = fakeRunner((cmd, args) => {
+      if (cmd === "launchctl" && args[0] === "print") return loaded ? ok() : bad("not loaded", 113);
+      if (cmd === "launchctl" && args[0] === "bootstrap") return void (loaded = true), ok();
+      return healthyMac(cmd, args, {});
+    });
+    const ctx = makeCtx(root.dir(), r);
+    const dir = join(root.dir(), "repo");
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    seed(ctx, "repo", dir);
+    expect(await runCli(["hosts", "enable", "claude", "--workspace", "repo"], ctx)).toBe(0);
+    r.calls.length = 0;
+    expect(await runCli(["hosts", "enable", "claude", "--workspace", "repo"], ctx)).toBe(0);
+    expect(r.lines().filter((l) => l.startsWith("launchctl bootout") || l.startsWith("launchctl bootstrap"))).toEqual([]);
+  });
+
+  it("a changed plist waits for bootout to finish before bootstrap", async () => {
+    let printsLeft = 0; // loaded until bootout, then stays loaded for 3 more prints
+    let booted = false;
+    const r = fakeRunner((cmd, args) => {
+      if (cmd !== "launchctl") return healthyMac(cmd, args, {});
+      if (args[0] === "bootout") return void (booted = true), ok();
+      if (args[0] === "print") return !booted || printsLeft-- > 0 ? ok() : bad("not loaded", 113);
+      if (args[0] === "bootstrap") return printsLeft > 0 ? bad("Bootstrap failed: 5: Input/output error", 5) : ok();
+      return undefined;
+    });
+    printsLeft = 3;
+    const ctx = makeCtx(root.dir(), r);
+    const dir = join(root.dir(), "repo");
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    seed(ctx, "repo", dir);
+    // bootstrap fails while the old job is still loaded, so exit 0 means it waited.
+    expect(await runCli(["hosts", "enable", "claude", "--workspace", "repo"], ctx)).toBe(0);
+  });
+
   it("without --workspace only the machine default changes", async () => {
     const r = fakeRunner(healthyMac);
     const ctx = makeCtx(root.dir(), r);
