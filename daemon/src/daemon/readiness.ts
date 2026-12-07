@@ -1,6 +1,7 @@
 // Readiness checks for a Mac managed by Oasis: tools, CLI sign-ins, power settings, Tailscale, skills, autostart.
 
 import type { ReadinessCheck, ToolStatus, WorkerCliStatus, WorkerProvider } from "../contract/index.ts";
+import { AGY_INSTALL, CLAUDE_INSTALL } from "../cli/checks.ts";
 import type { Runner } from "../cli/runner.ts";
 import { createTailnet } from "../server/tailnet.ts";
 import { SKILLS_SETUP_HINT } from "../skills/skills.ts";
@@ -20,14 +21,14 @@ export interface ReadinessDeps {
 const VENDOR_SETUP: Partial<Record<WorkerProvider, { title: string; app: string; install: string; appOnly: string; signIn: string }>> = {
   "claude-code": {
     title: "Claude Code", app: "Claude app",
-    install: "Install the Claude app from claude.ai/download, or the CLI: npm i -g @anthropic-ai/claude-code",
-    appOnly: "Install the claude CLI: npm i -g @anthropic-ai/claude-code",
+    install: `Install the Claude Code CLI: ${CLAUDE_INSTALL}`,
+    appOnly: `Install the Claude Code CLI: ${CLAUDE_INSTALL}`,
     signIn: "Run: claude auth login",
   },
   antigravity: {
     title: "Antigravity", app: "Antigravity app",
-    install: "Install the Antigravity app from antigravity.google, and the agy CLI",
-    appOnly: "Install the agy CLI. Oasis needs it for sign-in and usage",
+    install: `Install the Antigravity CLI: ${AGY_INSTALL}`,
+    appOnly: `Install the Antigravity CLI: ${AGY_INSTALL}`,
     signIn: "Run agy on the Mac and sign in",
   },
 };

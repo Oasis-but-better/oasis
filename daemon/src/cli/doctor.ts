@@ -13,6 +13,7 @@ import { autostartEnabled } from "./launchd.ts";
 import { claudeLabel, LAUNCHD_LABEL, POWER_LABEL, UPDATE_LABEL } from "./paths.ts";
 import { decide, defaultProfile, profilePolicy, readPolicy, readState, sleepDisabled } from "./power.ts";
 import { runSkills } from "./skillsCmd.ts";
+import { runTool } from "./runner.ts";
 
 export interface Finding {
   status: "ok" | "warn" | "fail";
@@ -39,7 +40,7 @@ export async function gatherFindings(ctx: CliContext): Promise<Finding[]> {
   const config = readConfig(paths);
   const out: Finding[] = [];
 
-  for (const r of await runChecks(runner)) {
+  for (const r of await runChecks(runner, undefined, paths.userHome)) {
     out.push({ status: r.status === "ok" ? "ok" : "fail", label: r.label, detail: r.detail, ...(r.hint ? { hint: r.hint } : {}) });
   }
 
@@ -72,7 +73,7 @@ export async function gatherFindings(ctx: CliContext): Promise<Finding[]> {
     }
   }
   if (agyOn) {
-    const r = await runner.run("agy", ["remote-control", "status"], { timeoutMs: 20_000 });
+    const r = await runTool(runner, paths.userHome, "agy", ["remote-control", "status"], { timeoutMs: 20_000 });
     out.push(r.code === 0 ? { status: "ok", label: "agy host", detail: r.stdout.trim().split("\n")[0] || "running" } : { status: "fail", label: "agy host", detail: r.notFound ? "agy not installed" : "not running", hint: "Run: oasis hosts enable agy" });
   }
   if (existsSync(join(paths.launchAgents, `${UPDATE_LABEL}.plist`))) {

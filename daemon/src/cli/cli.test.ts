@@ -12,12 +12,12 @@ import { Store } from "../store/index.ts";
 import type { CliContext } from "./context.ts";
 import { startDaemon } from "../daemon/daemon.ts";
 import { runDoctor } from "./doctor.ts";
-import { healPlists, plistContent } from "./launchd.ts";
+import { healPlists, jobEnv, plistContent } from "./launchd.ts";
 import { COMMAND_HELP } from "./help.ts";
 import { runCli } from "./main.ts";
 import { realRunner } from "./runner.ts";
 import { stableNodePath } from "./stableNode.ts";
-import { runSetup } from "./setup.ts";
+import { runSetup, SETUP_STEPS } from "./setup.ts";
 import { BACKUP_SUFFIX, trustAgyWorkspace, trustClaudeWorkspace } from "./trust.ts";
 import { absent, bad, fakeRunner, healthyMac, makeCtx, ok, scriptedIo, tmpRoot } from "./testkit.ts";
 import { claudeLabel } from "./paths.ts";
@@ -56,7 +56,7 @@ describe("checks", () => {
     expect(agyUsageOk("{}")).toBe(false);
   });
   it("a healthy Mac passes", async () => {
-    const r = await runChecks(fakeRunner(healthyMac), "v25.0.0");
+    const r = await runChecks(fakeRunner(healthyMac), "v25.0.0", root.dir());
     expect(r.map((c) => c.status)).toEqual(r.map(() => "ok"));
     expect(blockingFailures(r)).toEqual([]);
   });
@@ -64,10 +64,31 @@ describe("checks", () => {
     const r = await runChecks(
       fakeRunner((cmd, a) => (["gh", "tailscale", "claude", "agy"].includes(cmd) || cmd.endsWith("/Tailscale") ? absent : healthyMac(cmd, a, {}))),
       "v25.0.0",
+      root.dir(),
     );
     expect(fixesFor(r).map((f) => f.id)).toEqual(["install-gh", "install-tailscale", "install-claude", "install-agy"]);
-    const noBrew = await runChecks(fakeRunner((cmd, a) => (cmd === "brew" || cmd === "gh" ? absent : healthyMac(cmd, a, {}))), "v25.0.0");
+    const noBrew = await runChecks(fakeRunner((cmd, a) => (cmd === "brew" || cmd === "gh" ? absent : healthyMac(cmd, a, {}))), "v25.0.0", root.dir());
     expect(fixesFor(noBrew)).toEqual([]);
+  });
+  it("Claude and Antigravity install as CLIs with the native installers, no brew needed, no app", async () => {
+    const r = await runChecks(fakeRunner((cmd, a) => (cmd === "brew" || cmd === "claude" || cmd === "agy" ? absent : healthyMac(cmd, a, {}))), "v25.0.0", root.dir());
+    const fixes = fixesFor(r);
+    expect(fixes.map((f) => [f.id, f.cmd, f.args.join(" "), f.timeoutMs])).toEqual([
+      ["install-claude", "bash", "-c set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash", 300_000],
+      ["install-agy", "bash", "-c set -o pipefail; curl -fsSL https://antigravity.google/cli/install.sh | bash", 300_000],
+    ]);
+    expect(r.find((c) => c.id === "agy")?.hint).toBe("Run: curl -fsSL https://antigravity.google/cli/install.sh | bash");
+    expect(JSON.stringify(r)).not.toMatch(/cask antigravity|comes with the app|npm i -g/);
+  });
+  it("finds a CLI in ~/.local/bin when PATH has none; the CLI alone is installed", async () => {
+    const home = root.dir();
+    mkdirSync(join(home, ".local", "bin"), { recursive: true });
+    for (const n of ["claude", "agy"]) writeFileSync(join(home, ".local", "bin", n), "");
+    const runner = fakeRunner((cmd, a) => (cmd === "claude" || cmd === "agy" ? absent : cmd.startsWith(join(home, ".local", "bin")) ? (cmd.endsWith("agy") ? healthyMac("agy", a, {}) : ok('{"loggedIn":true}')) : healthyMac(cmd, a, {})));
+    const r = await runChecks(runner, "v25.0.0", home);
+    expect(r.filter((c) => c.id === "claude" || c.id === "agy").map((c) => c.status)).toEqual(["ok", "ok"]);
+    expect(runner.calls.some((c) => c.cmd === join(home, ".local", "bin", "agy"))).toBe(true);
+    expect(fixesFor(r)).toEqual([]);
   });
 });
 
@@ -510,6 +531,38 @@ describe("oasis skills: old real folders and old markers", () => {
 });
 
 describe("oasis update", () => {
+  it("updates a CLI that lives only in ~/.local/bin", async () => {
+    const r = fakeRunner((cmd) => (cmd === "claude" || cmd === "agy" ? absent : undefined));
+    const ctx = makeCtx(root.dir(), r);
+    const local = join(ctx.paths.userHome, ".local", "bin");
+    mkdirSync(local, { recursive: true });
+    writeFileSync(join(local, "agy"), "");
+    await runCli(["update", "--no-fetch"], ctx);
+    expect(r.lines()).toContain(`${join(local, "agy")} update`);
+  });
+
+  it("job PATH gains ~/.local/bin only when claude or agy live there", () => {
+    const ctx = makeCtx(root.dir(), fakeRunner());
+    const local = join(ctx.paths.userHome, ".local", "bin");
+    expect(jobEnv(ctx).PATH).toBe("/usr/bin:/bin");
+    mkdirSync(local, { recursive: true });
+    writeFileSync(join(local, "claude"), "");
+    expect(jobEnv(ctx).PATH).toBe(`/usr/bin:/bin:${local}`);
+    expect(jobEnv({ ...ctx, env: { ...ctx.env, PATH: `/usr/bin:${local}` } }).PATH).toBe(`/usr/bin:${local}`);
+  });
+
+  it("setup runs the native installers through the runner, with a 5 minute limit", async () => {
+    const r = fakeRunner((cmd, a) => (cmd === "claude" || cmd === "agy" ? absent : healthyMac(cmd, a, {})));
+    const ctx = makeCtx(root.dir(), r, scriptedIo({ confirms: [true, true] }));
+    await SETUP_STEPS[0]!.run(ctx, {});
+    const bash = r.calls.filter((c) => c.cmd === "bash");
+    expect(bash.map((c) => c.args[1])).toEqual([
+      "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash",
+      "set -o pipefail; curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    ]);
+    expect(bash.every((c) => c.opts.timeoutMs === 300_000)).toBe(true);
+  });
+
   it("--schedule on writes the daily LaunchAgent, off removes it", async () => {
     const r = fakeRunner();
     const ctx = makeCtx(root.dir(), r);

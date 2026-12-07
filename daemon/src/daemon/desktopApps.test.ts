@@ -63,6 +63,12 @@ describe("bundled CLIs", () => {
     const via = await resolveCli(runner({ [`${bundled} --version`]: ok("2.1.330\n") }), "claude-code", "claude", fs, HOME);
     expect(via).toMatchObject({ bin: bundled, version: { code: 0 } });
     expect((await resolveCli(runner({}), "claude-code", "claude", disk(), HOME)).bin).toBe("claude");
+    // The native installers' folder wins over the app's bundled CLI, and PATH wins over both.
+    const local = `${HOME}/.local/bin/claude`;
+    const viaLocal = await resolveCli(runner({ [`${local} --version`]: ok("2.1.400\n"), [`${bundled} --version`]: ok("2.1.330\n") }), "claude-code", "claude", disk(local, bundled), HOME);
+    expect(viaLocal).toMatchObject({ bin: local, version: { code: 0 } });
+    expect((await resolveCli(runner({ "agy --version": ok("1.5.14\n") }), "antigravity", "agy", disk(`${HOME}/.local/bin/agy`), HOME)).bin).toBe("agy");
+    expect((await resolveCli(runner({ [`${HOME}/.local/bin/agy --version`]: ok("1.5.14\n") }), "antigravity", "agy", disk(`${HOME}/.local/bin/agy`), HOME)).bin).toBe(`${HOME}/.local/bin/agy`);
     expect((await resolveCli(runner({}), "antigravity", "agy", disk("/Applications/Antigravity.app/Contents/Info.plist"), HOME)).version.notFound).toBe(true);
   });
 });

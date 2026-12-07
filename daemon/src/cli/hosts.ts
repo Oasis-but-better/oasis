@@ -12,6 +12,7 @@ import type { CliContext } from "./context.ts";
 import { installJob, jobEnv, removeJob } from "./launchd.ts";
 import type { PlistSpec } from "./launchd.ts";
 import { claudeLabel } from "./paths.ts";
+import { runTool } from "./runner.ts";
 import { trustAgyWorkspace, trustClaudeWorkspace } from "./trust.ts";
 
 /** What a host needs to know about a workspace: its id (the job name), folder and repo folders. */
@@ -75,10 +76,10 @@ const AGY_DOWN = /not running|stopped|inactive/i;
 
 /** Make sure the one agy daemon runs: start it when `status` says it does not. */
 export async function ensureAgyRunning(ctx: CliContext): Promise<{ ok: boolean; message: string }> {
-  const st = await ctx.runner.run("agy", ["remote-control", "status"], { timeoutMs: 20_000 });
+  const st = await runTool(ctx.runner, ctx.paths.userHome, "agy", ["remote-control", "status"], { timeoutMs: 20_000 });
   if (st.notFound) return { ok: false, message: "agy is not installed" };
   if (st.code === 0 && !AGY_DOWN.test(st.stdout + st.stderr)) return { ok: true, message: "agy host running" };
-  const r = await ctx.runner.run("agy", ["remote-control", "start", "--name", ctx.hostname], { timeoutMs: 60_000 });
+  const r = await runTool(ctx.runner, ctx.paths.userHome, "agy", ["remote-control", "start", "--name", ctx.hostname], { timeoutMs: 60_000 });
   return r.code === 0 ? { ok: true, message: "agy host started" } : { ok: false, message: `agy host start failed: ${r.stderr.trim() || `exit ${r.code}`}` };
 }
 
@@ -118,7 +119,7 @@ const wantsAgy = (others: Workspace[]) => others.some((o) => !o.archived && o.ho
 
 async function stopAgyUnlessWanted(ctx: CliContext, others: Workspace[]): Promise<void> {
   if (wantsAgy(others)) return;
-  const r = await ctx.runner.run("agy", ["remote-control", "stop"], { timeoutMs: 60_000 });
+  const r = await runTool(ctx.runner, ctx.paths.userHome, "agy", ["remote-control", "stop"], { timeoutMs: 60_000 });
   if (!r.notFound && r.code !== 0) throw new Error(`agy host stop failed: ${r.stderr.trim() || `exit ${r.code}`}`);
 }
 
@@ -185,7 +186,7 @@ export function createHostsControl(ctx: CliContext): HostsControl {
       const jobs = claudeOn.length > 0 ? await loadedJobs(ctx) : new Map<string, number | null>();
       let agy: { running: boolean; instance?: string } = { running: false };
       if (agyOn) {
-        const r = await ctx.runner.run("agy", ["remote-control", "status"], { timeoutMs: 20_000 });
+        const r = await runTool(ctx.runner, ctx.paths.userHome, "agy", ["remote-control", "status"], { timeoutMs: 20_000 });
         const text = `${r.stdout}\n${r.stderr}`;
         const instance = text.match(/Instance name:\s*(\S+)/i)?.[1];
         agy = { running: r.code === 0 && !r.notFound && !AGY_DOWN.test(text), ...(instance ? { instance } : {}) };

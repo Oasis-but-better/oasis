@@ -38,23 +38,23 @@ export interface SetupStep {
 
 /** The checks of this run; a step run on its own (the TUI) checks first. */
 async function checksOf(ctx: CliContext, run: SetupRun): Promise<CheckResult[]> {
-  return (run.results ??= await runChecks(ctx.runner));
+  return (run.results ??= await runChecks(ctx.runner, undefined, ctx.paths.userHome));
 }
 
 async function toolsStep(ctx: CliContext, run: SetupRun): Promise<boolean> {
   const { io, runner } = ctx;
-  let results = await runChecks(runner);
+  let results = await runChecks(runner, undefined, ctx.paths.userHome);
   for (const r of results) for (const l of formatCheck(r)) io.say(l);
   let ranFix = false;
   for (const fix of fixesFor(results)) {
     if (!(await io.confirm(`     ${fix.label}?`, true))) continue;
-    const r = await runner.run(fix.cmd, fix.args, { timeoutMs: 10 * 60_000, ...(fix.interactive ? { inherit: true } : {}) });
+    const r = await runner.run(fix.cmd, fix.args, { timeoutMs: fix.timeoutMs ?? 10 * 60_000, ...(fix.interactive ? { inherit: true } : {}) });
     io.say(r.code === 0 ? `     ${fix.id}: done` : `     ${fix.id}: failed (${(r.stderr.trim() || `exit ${r.code}`).split("\n").slice(-1)[0]})`);
     ranFix = true;
   }
   if (ranFix) {
     io.say("     Checking again");
-    results = await runChecks(runner);
+    results = await runChecks(runner, undefined, ctx.paths.userHome);
     for (const r of results.filter((x) => x.status !== "ok")) for (const l of formatCheck(r)) io.say(l);
   }
   run.results = results;

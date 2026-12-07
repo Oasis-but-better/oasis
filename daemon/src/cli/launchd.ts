@@ -5,6 +5,7 @@ import { chownSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, wr
 import { basename, dirname, join, relative, sep } from "node:path";
 import type { CliContext } from "./context.ts";
 import { LAUNCHD_LABEL, UPDATE_LABEL } from "./paths.ts";
+import { localBinDir } from "./runner.ts";
 import { cliEntry } from "./slots.ts";
 import { isCellarPinned } from "./stableNode.ts";
 
@@ -55,9 +56,12 @@ ${rows.join("\n")}
 `;
 }
 
-/** The environment every job gets: PATH plus the Oasis path overrides. */
+/** The environment every job gets: PATH (with `~/.local/bin` when claude or agy live there) plus the Oasis path overrides. */
 export function jobEnv(ctx: CliContext): Record<string, string> {
   const env: Record<string, string> = { PATH: ctx.env.PATH ?? "/usr/bin:/bin:/usr/sbin:/sbin" };
+  // The native installers put claude and agy in ~/.local/bin, which launchd's PATH lacks.
+  const local = localBinDir(ctx.paths.userHome);
+  if (!env.PATH!.split(":").includes(local) && ["claude", "agy"].some((n) => existsSync(join(local, n)))) env.PATH = `${env.PATH}:${local}`;
   for (const k of ["OASIS_HOME", "OASIS_USER_HOME"]) {
     const v = ctx.env[k];
     if (v) env[k] = v;

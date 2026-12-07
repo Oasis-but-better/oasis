@@ -2,6 +2,8 @@
 // so tests inject a fake and never run the real tool.
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
 export interface RunResult {
   code: number;
@@ -85,3 +87,14 @@ export const realRunner: Runner = {
     });
   },
 };
+
+/** Where the native installers put `claude` and `agy`. Launchd jobs and fresh shells often lack it on PATH. */
+export const localBinDir = (home: string): string => join(home, ".local", "bin");
+
+/** Run a tool by name; when PATH has none, run `~/.local/bin/<name>` if it exists. */
+export async function runTool(runner: Runner, home: string, name: string, args: readonly string[], opts?: RunOptions): Promise<RunResult> {
+  const r = await runner.run(name, args, opts);
+  if (!r.notFound) return r;
+  const local = join(localBinDir(home), name);
+  return existsSync(local) ? runner.run(local, args, opts) : r;
+}
