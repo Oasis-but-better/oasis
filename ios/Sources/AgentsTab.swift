@@ -48,7 +48,7 @@ struct AgentsTab: View {
                         }
                     }
                 }
-                Text("Oasis finds the agent apps on each Mac, then verifies their CLIs.")
+                Text("Oasis checks the Claude Code and Antigravity CLIs on each Mac.")
                     .font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2).padding(.horizontal, 4)
             } else {
             if store.machines.isEmpty {
@@ -77,7 +77,7 @@ struct AgentsTab: View {
                 }
             }
             if !macs.isEmpty {
-                Text("Oasis finds the agent apps on each Mac, then verifies their CLIs.")
+                Text("Oasis checks the Claude Code and Antigravity CLIs on each Mac.")
                     .font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2).padding(.horizontal, 4)
             }
             }
