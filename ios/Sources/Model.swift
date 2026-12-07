@@ -333,6 +333,8 @@ extension String {
 final class AppStore {
     var onboarded = false
     var openNewWorkspace = false
+    /// The Mac New workspace opens with; nil picks the default Mac.
+    var newWorkspaceMachine: String?
 
     var live: LiveSync?
     let repoHub = RepoHub()

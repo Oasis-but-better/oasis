@@ -267,7 +267,7 @@ struct FileBrowserView: View {
             Button("OK", role: .cancel) {}
         } message: { Text(shareError ?? "") }
         .floatingHeader { BackButton() } center: {
-            HeaderTitle(title: title, subtitle: path.contains("/") ? (path as NSString).deletingLastPathComponent : nil)
+            HeaderTitle(title: title, subtitle: path.contains("/") ? (path as NSString).deletingLastPathComponent : store.multiMac ? store.machineLabel(workspace.machine) : nil)
         } trailing: {
             HStack(spacing: 8) {
                 RefreshButton { store.loadFolder(workspace, path, hidden: hidden) }

@@ -51,7 +51,9 @@ struct WorkspaceList: View {
     var body: some View {
         let groups = workspaceGroups(store.activeWorkspaces, macs: store.machines.map(\.id))
         Group {
-            if groups.isEmpty && store.archivedWorkspaces.isEmpty {
+            if store.multiMac {
+                multiMacList
+            } else if groups.isEmpty && store.archivedWorkspaces.isEmpty {
                 VStack(spacing: 14) {
                     EmptyState(icon: "folder", title: "No workspaces yet", detail: "Clone from GitHub, start a new repo, or add an existing Mac folder.")
                     Button("New workspace") { store.openNewWorkspace = true }.buttonStyle(.oasis(.primary, compact: true))
@@ -92,6 +94,52 @@ struct WorkspaceList: View {
             }
         }
         .sheet(isPresented: $showArchived) { ArchivedSheet() }
+    }
+
+    /// Several Macs: one section per paired Mac, empty ones too, each with its own New workspace row.
+    private var multiMacList: some View {
+        Page {
+            ForEach(macSections(store.activeWorkspaces, macs: store.machines.map(\.id)), id: \.mac) { s in
+                VStack(alignment: .leading, spacing: 12) {
+                    if s.paired {
+                        MacSectionHeader(mid: s.mac)
+                    } else {
+                        HStack(spacing: 8) {
+                            SectionLabel(text: s.mac)
+                            StatusDot(color: store.link(of: s.mac).color)
+                        }
+                    }
+                    Card {
+                        ForEach(Array(s.workspaces.enumerated()), id: \.element.ref) { i, w in
+                            if i > 0 { Hairline(inset: 16) }
+                            WorkspaceListRow(ws: w)
+                        }
+                        if s.workspaces.isEmpty {
+                            Row(icon: nil, title: "No workspaces on \(store.machineLabel(s.mac))") { EmptyView() }
+                                .foregroundStyle(T.ink2)
+                        }
+                        if s.paired {
+                            if !s.workspaces.isEmpty { Hairline(inset: 16) }
+                            Button {
+                                store.newWorkspaceMachine = s.mac
+                                store.openNewWorkspace = true
+                            } label: {
+                                Row(icon: "plus", title: "New workspace on \(store.machineLabel(s.mac))", iconColor: T.accent, titleColor: T.accent) { EmptyView() }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            if !store.archivedWorkspaces.isEmpty {
+                Card {
+                    Button { showArchived = true } label: {
+                        Row(icon: "archive", title: "Archived workspaces", detail: "\(store.archivedWorkspaces.count) hidden") { Chevron() }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 }
 

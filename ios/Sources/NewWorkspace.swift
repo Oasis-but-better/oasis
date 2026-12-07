@@ -19,7 +19,13 @@ struct NewWorkspaceSheet: View {
     @Environment(\.dismiss) private var dismiss
     var onCreated: (WorkspaceRef) -> Void
 
-    @State private var machine = ""
+    @State private var machine: String
+
+    /// `preselect` is the Mac to target; nil picks the default Mac.
+    init(preselect: String? = nil, onCreated: @escaping (WorkspaceRef) -> Void) {
+        self.onCreated = onCreated
+        _machine = State(initialValue: preselect ?? "")
+    }
     @State private var name = ""
     @State private var source: Source = .repo
     @State private var picked: [String] = []

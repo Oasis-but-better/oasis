@@ -43,3 +43,49 @@ extension AppStore {
 extension EnvironmentValues {
     @Entry var machine: String = "your Mac"
 }
+
+extension LinkState {
+    /// The word in a Mac section header.
+    var stateWord: String {
+        switch self {
+        case .live: "Connected"
+        case .reconnecting: "Connecting"
+        case .unavailable, .offline: "Offline"
+        }
+    }
+}
+
+/// A Mac's header over its workspaces: icon, name, link state and model. Shown only with several Macs paired.
+struct MacSectionHeader: View {
+    @Environment(AppStore.self) private var store
+    let mid: String
+
+    var body: some View {
+        let link = store.link(of: mid)
+        let m = store.machine(for: mid)
+        HStack(spacing: 8) {
+            Icon(m?.icon ?? "sf.macmini", size: 18)
+            Text(store.machineLabel(mid)).font(.sans(15, .semibold, relativeTo: .subheadline)).foregroundStyle(T.ink).lineLimit(1)
+            Spacer(minLength: 8)
+            StatusDot(color: link.color)
+            Text(link.stateWord).font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2).lineLimit(1)
+        }
+        .padding(.horizontal, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(store.machineLabel(mid)), \(link.stateWord)")
+    }
+}
+
+/// One Mac's slice of the workspace list.
+struct MacSection {
+    let mac: String
+    let workspaces: [Workspace]
+    let paired: Bool
+}
+
+/// Every paired Mac in paired order, empty ones included; workspaces of an unpaired Mac come last.
+func macSections(_ list: [Workspace], macs: [String]) -> [MacSection] {
+    var order = macs
+    for w in list where !order.contains(w.machine) { order.append(w.machine) }
+    return order.map { m in MacSection(mac: m, workspaces: list.filter { $0.machine == m }, paired: macs.contains(m)) }
+}

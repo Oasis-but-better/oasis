@@ -374,7 +374,7 @@ struct RepoPageView: View {
         }
         .background(T.canvas.ignoresSafeArea())
         .floatingHeader { BackButton() } center: {
-            HeaderTitle(title: repo.repoName, subtitle: ws?.name)
+            HeaderTitle(title: repo.repoName, subtitle: ws.map { store.multiMac ? "\($0.name) · \(store.machineLabel($0.machine))" : $0.name })
         } trailing: {
             if let ws {
                 CircleMenu(icon: "more-horiz", label: "Repo actions",
