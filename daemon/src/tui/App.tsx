@@ -1,6 +1,7 @@
 // The TUI shell: a header, a left nav of nine screens, the screen, the output pane of the last job, and the key legend.
 // The shell fits the terminal: the header, the nav and the legend always show; the screen scrolls inside the rows left
-// (PgUp/PgDn, or Up/Down on screens without a selection), and it follows a resize.
+// (PgUp/PgDn), and it follows a resize.
+// Two focus zones: the menu (Up/Down pick a screen, Enter or Right go in) and the screen (its own keys; Esc or Left go back).
 // Global keys: 1-9 or Tab / Shift+Tab switch screens, q or Ctrl+C quits (asking first while a job runs).
 
 import { Box, Text, measureElement, useInput, useStdout, type DOMElement } from "ink";
@@ -16,24 +17,24 @@ import { Skills } from "./screens/Skills.tsx";
 import { Update } from "./screens/Update.tsx";
 import { Workspaces } from "./screens/Workspaces.tsx";
 import { ServicesContext, useJob, useServices, type Services } from "./services.ts";
-import { ACCENT, KeyLegend, legendWidth, ModalContext, Output, ShellContext, useFree, type Keys } from "./ui.tsx";
+import { ACCENT, FocusContext, KeyLegend, legendWidth, ModalContext, Output, ShellContext, useFree, type Keys } from "./ui.tsx";
 
-/** `arrows`: the screen has no selection, so Up/Down scroll it. */
 export const SCREENS = [
-  { id: "overview", name: "Overview", View: Overview, arrows: true },
-  { id: "setup", name: "Setup", View: Setup, arrows: false },
-  { id: "workspaces", name: "Workspaces", View: Workspaces, arrows: false },
-  { id: "agents", name: "Agents", View: Agents, arrows: true },
-  { id: "update", name: "Update", View: Update, arrows: true },
-  { id: "skills", name: "Skills", View: Skills, arrows: true },
-  { id: "power", name: "Power", View: Power, arrows: true },
-  { id: "pairing", name: "Pairing", View: Pairing, arrows: false },
-  { id: "logs", name: "Logs", View: Logs, arrows: false },
+  { id: "overview", name: "Overview", View: Overview },
+  { id: "setup", name: "Setup", View: Setup },
+  { id: "workspaces", name: "Workspaces", View: Workspaces },
+  { id: "agents", name: "Agents", View: Agents },
+  { id: "update", name: "Update", View: Update },
+  { id: "skills", name: "Skills", View: Skills },
+  { id: "power", name: "Power", View: Power },
+  { id: "pairing", name: "Pairing", View: Pairing },
+  { id: "logs", name: "Logs", View: Logs },
 ] as const;
 
 export type ScreenId = (typeof SCREENS)[number]["id"];
 
 const GLOBAL_KEYS: Keys = [["1-9", "screen"], ["Tab", "next"], ["q", "quit"]];
+const MENU_KEYS: Keys = [["↑↓", "move"], ["Enter", "open"]];
 const NAV_WIDTH = 16;
 
 export interface Size {
@@ -41,7 +42,9 @@ export interface Size {
   cols: number;
 }
 
-export function App({ services, initial = "overview", onScreen, size }: { services: Services; initial?: ScreenId; onScreen?: (s: ScreenId) => void; size?: Size }) {
+export type Focus = "menu" | "screen";
+
+export function App({ services, initial = "overview", onScreen, size, focus }: { services: Services; initial?: ScreenId; onScreen?: (s: ScreenId) => void; size?: Size; focus?: Focus }) {
   const [depth, setDepth] = useState(0);
   const open = useCallback(() => {
     setDepth((d) => d + 1);
@@ -51,7 +54,7 @@ export function App({ services, initial = "overview", onScreen, size }: { servic
   return (
     <ServicesContext.Provider value={services}>
       <ModalContext.Provider value={modal}>
-        <Shell initial={initial} {...(onScreen ? { onScreen } : {})} {...(size ? { size } : {})} />
+        <Shell initial={initial} {...(onScreen ? { onScreen } : {})} {...(size ? { size } : {})} {...(focus ? { focus } : {})} />
       </ModalContext.Provider>
     </ServicesContext.Provider>
   );
@@ -72,11 +75,12 @@ function useTerminalSize(fixed?: Size): Size {
   return size;
 }
 
-function Shell({ initial, onScreen, size: fixed }: { initial: ScreenId; onScreen?: (s: ScreenId) => void; size?: Size }) {
+function Shell({ initial, onScreen, size: fixed, focus: start = "menu" }: { initial: ScreenId; onScreen?: (s: ScreenId) => void; size?: Size; focus?: Focus }) {
   const svc = useServices();
   const job = useJob();
   const size = useTerminalSize(fixed);
   const [index, setIndexRaw] = useState(Math.max(0, SCREENS.findIndex((s) => s.id === initial)));
+  const [focus, setFocus] = useState<Focus>(start);
   const [keys, setKeys] = useState<Keys>([]);
   const [offset, setOffset] = useState(0);
   const [maxOffset, setMaxOffset] = useState(0);
@@ -103,8 +107,13 @@ function Shell({ initial, onScreen, size: fixed }: { initial: ScreenId; onScreen
       if (Number.isInteger(n) && n >= 1 && n <= SCREENS.length) return setIndex(n - 1);
       if (key.tab) return setIndex(index + (key.shift ? -1 : 1));
       const page = Math.max(1, Math.floor(body / 2));
-      if (key.pageDown || (screen.arrows && key.downArrow)) return setOffset((o) => Math.min(maxOffset, o + (key.pageDown ? page : 1)));
-      if (key.pageUp || (screen.arrows && key.upArrow)) return setOffset((o) => Math.max(0, o - (key.pageUp ? page : 1)));
+      if (key.pageDown) return setOffset((o) => Math.min(maxOffset, o + page));
+      if (key.pageUp) return setOffset((o) => Math.max(0, o - page));
+      if (focus === "menu") {
+        if (key.downArrow) return setIndex(index + 1);
+        if (key.upArrow) return setIndex(index - 1);
+        if (key.return || key.rightArrow) return setFocus("screen");
+      } else if (key.escape || key.leftArrow) return setFocus("menu");
     },
     { isActive: free },
   );
@@ -114,7 +123,8 @@ function Shell({ initial, onScreen, size: fixed }: { initial: ScreenId; onScreen
     if (key.ctrl && input === "c") (quitting ? svc.exit() : quit());
   });
 
-  const allKeys: Keys = [...keys, ...(maxOffset > 0 ? ([["PgUp/PgDn", "scroll"]] as const) : []), ...GLOBAL_KEYS];
+  const zoneKeys: Keys = focus === "menu" ? MENU_KEYS : [...keys, ...(free ? ([["Esc", "back"]] as const) : [])];
+  const allKeys: Keys = [...zoneKeys, ...(maxOffset > 0 ? ([["PgUp/PgDn", "scroll"]] as const) : []), ...GLOBAL_KEYS];
   const legendRows = Math.max(1, Math.ceil(legendWidth(allKeys) / Math.max(20, size.cols)));
   // header 1, its margin 1, the legend's margin 1, the legend.
   const body = Math.max(4, size.rows - 3 - legendRows);
@@ -137,7 +147,7 @@ function Shell({ initial, onScreen, size: fixed }: { initial: ScreenId; onScreen
         <Box marginTop={1} height={body} flexShrink={0}>
           <Box flexDirection="column" width={NAV_WIDTH} flexShrink={0} marginRight={2}>
             {SCREENS.map((s, i) => (
-              <Text key={s.id} wrap="truncate" {...(i === index ? { color: ACCENT, bold: true } : {})}>
+              <Text key={s.id} wrap="truncate" {...(i === index ? { bold: true, ...(focus === "menu" ? { color: ACCENT } : {}) } : {})}>
                 {i === index ? "> " : "  "}
                 <Text dimColor={i !== index}>{i + 1}</Text> {s.name}
               </Text>
@@ -148,9 +158,11 @@ function Shell({ initial, onScreen, size: fixed }: { initial: ScreenId; onScreen
               <QuitConfirm title={job.title} onAnswer={(yes) => (yes ? svc.exit() : setQuitting(false))} />
             ) : (
               <>
-                <Scroll height={screenRows} offset={offset} onMax={setMaxOffset}>
-                  <screen.View key={screen.id} />
-                </Scroll>
+                <FocusContext.Provider value={focus === "screen"}>
+                  <Scroll height={screenRows} offset={offset} onMax={setMaxOffset}>
+                    <screen.View key={screen.id} />
+                  </Scroll>
+                </FocusContext.Provider>
                 {outputRows > 0 ? <Output height={outputRows} screen={screen.name} /> : null}
               </>
             )}

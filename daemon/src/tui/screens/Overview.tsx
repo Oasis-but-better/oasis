@@ -4,7 +4,7 @@ import { Box, Text } from "ink";
 import { gatherFindings, type Finding } from "../../cli/doctor.ts";
 import { daemonInfo, useLoad } from "../data.ts";
 import { runCommand, useServices } from "../services.ts";
-import { Dim, Legend, Mark, Title, useKeys } from "../ui.tsx";
+import { ActionList, Dim, Legend, Mark, Title, useKeys, type Action } from "../ui.tsx";
 
 const row = (label: string) => <Text dimColor>{label.padEnd(12)}</Text>;
 
@@ -13,11 +13,22 @@ export function Overview() {
   const info = useLoad(() => daemonInfo(svc.ctx));
   const doctor = useLoad(() => gatherFindings(svc.ctx));
   const d = info.data;
+  const start = () => void runCommand(svc, "Start the daemon", ["start"]);
+  const stop = () => void runCommand(svc, "Stop the daemon", ["stop"]);
+  const restart = () => void runCommand(svc, "Restart the daemon", ["restart"]);
+  const autostart = () => d && void runCommand(svc, d.autostart ? "Autostart off" : "Autostart on", ["autostart", d.autostart ? "off" : "on"]);
+  const actions: Action[] = [
+    { label: "Start daemon", run: start },
+    { label: "Stop daemon", run: stop },
+    { label: "Restart", run: restart },
+    { label: d?.autostart ? "Autostart off" : "Autostart on", run: autostart },
+    { label: "Run doctor again", run: doctor.reload },
+  ];
   useKeys((input) => {
-    if (input === "s") void runCommand(svc, "Start the daemon", ["start"]);
-    if (input === "x") void runCommand(svc, "Stop the daemon", ["stop"]);
-    if (input === "r") void runCommand(svc, "Restart the daemon", ["restart"]);
-    if (input === "a" && d) void runCommand(svc, d.autostart ? "Autostart off" : "Autostart on", ["autostart", d.autostart ? "off" : "on"]);
+    if (input === "s") start();
+    if (input === "x") stop();
+    if (input === "r") restart();
+    if (input === "a") autostart();
     if (input === "d") doctor.reload();
   });
   return (
@@ -51,6 +62,9 @@ export function Overview() {
       ) : (
         <Dim>Reading the daemon state</Dim>
       )}
+      <Box marginTop={1} flexDirection="column">
+        <ActionList actions={actions} />
+      </Box>
       <Box marginTop={1} flexDirection="column">
         <Text bold>Doctor{doctor.loading ? <Dim>  checking</Dim> : null}</Text>
         {doctor.data ? doctor.data.map((f, i) => <FindingRow key={i} f={f} />) : null}

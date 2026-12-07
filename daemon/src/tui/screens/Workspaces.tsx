@@ -25,7 +25,8 @@ type Mode =
   | { k: "kind" }
   | { k: "name"; kind: Kind }
   | { k: "source"; kind: Kind; name: string }
-  | { k: "rename"; ws: WorkspaceRow };
+  | { k: "rename"; ws: WorkspaceRow }
+  | { k: "actions"; ws: WorkspaceRow };
 
 /** One host's state in a few words: off, on and running, or why it is down. */
 export function hostWord(s: WorkspaceHostStatus["claude"] | WorkspaceHostStatus["agy"] | undefined, on: boolean | undefined): { text: string; color?: string; dim?: boolean } {
@@ -50,38 +51,54 @@ export function Workspaces() {
   const size = useScreenSize();
   const load = useLoad(() => workspaceRows(svc.ctx));
   const rows = load.data?.rows ?? [];
-  const [at] = useSelection(rows.length);
+  // One row per workspace, then "New workspace" and "Refresh".
+  const [at] = useSelection(rows.length + 2);
   const [mode, setMode] = useState<Mode>({ k: "list" });
   const ws = rows[at];
   const list = () => setMode({ k: "list" });
 
-  useKeys((input) => {
+  const toggleHost = (w: WorkspaceRow, which: "claude" | "agy") => {
+    const on = !w.hosts?.[which];
+    void runCommand(svc, `${w.name}: ${which === "claude" ? "Claude" : "Antigravity"} host ${on ? "on" : "off"}`, ["hosts", on ? "enable" : "disable", which, "--workspace", w.id]);
+  };
+  const archive = (w: WorkspaceRow) => {
+    const cmd = w.archived ? "workspace.restore" : "workspace.archive";
+    void runJob(svc, `${w.archived ? "Restore" : "Archive"} ${w.name}`, async (ctx) => {
+      const r = await workspaceCommand(ctx, cmd, { workspace: w.id });
+      ctx.io.say(r.ok ? `${w.id}: ${w.archived ? "restored" : "archived"}` : (r.error ?? `${cmd} failed`));
+      return r.ok;
+    });
+  };
+  const remove = (w: WorkspaceRow) =>
+    void runJob(svc, `Remove ${w.name}`, async (ctx) => {
+      if (await ctx.io.confirm(`Move ${w.folder} to the Trash and forget ${w.id}?`, false)) return runCli(["workspace", "remove", w.id, "--delete"], ctx);
+      if (await ctx.io.confirm(`Forget ${w.id} and keep its files?`, false)) return runCli(["workspace", "remove", w.id], ctx);
+      ctx.io.say("nothing removed");
+      return true;
+    });
+  /** What Enter on a workspace offers: the same actions as the letter keys. */
+  const actionsOf = (w: WorkspaceRow): { label: string; run: () => void }[] => [
+    ...(w.archived
+      ? []
+      : [
+          { label: `Claude host ${w.hosts?.claude ? "off" : "on"}`, run: () => toggleHost(w, "claude") },
+          { label: `Antigravity host ${w.hosts?.agy ? "off" : "on"}`, run: () => toggleHost(w, "agy") },
+        ]),
+    { label: "Rename", run: () => setMode({ k: "rename", ws: w }) },
+    { label: w.archived ? "Restore" : "Archive", run: () => archive(w) },
+    { label: "Remove", run: () => remove(w) },
+  ];
+
+  useKeys((input, key) => {
     if (mode.k !== "list") return;
     if (input === "n") return setMode({ k: "kind" });
     if (input === "u") return load.reload();
+    if (key.return) return ws ? setMode({ k: "actions", ws }) : at === rows.length ? setMode({ k: "kind" }) : load.reload();
     if (!ws) return;
-    if ((input === "c" || input === "g") && !ws.archived) {
-      const which = input === "c" ? "claude" : "agy";
-      const on = !ws.hosts?.[which];
-      return void runCommand(svc, `${ws.name}: ${which === "claude" ? "Claude" : "Antigravity"} host ${on ? "on" : "off"}`, ["hosts", on ? "enable" : "disable", which, "--workspace", ws.id]);
-    }
+    if ((input === "c" || input === "g") && !ws.archived) return toggleHost(ws, input === "c" ? "claude" : "agy");
     if (input === "e") return setMode({ k: "rename", ws });
-    if (input === "a") {
-      const cmd = ws.archived ? "workspace.restore" : "workspace.archive";
-      return void runJob(svc, `${ws.archived ? "Restore" : "Archive"} ${ws.name}`, async (ctx) => {
-        const r = await workspaceCommand(ctx, cmd, { workspace: ws.id });
-        ctx.io.say(r.ok ? `${ws.id}: ${ws.archived ? "restored" : "archived"}` : (r.error ?? `${cmd} failed`));
-        return r.ok;
-      });
-    }
-    if (input === "x") {
-      return void runJob(svc, `Remove ${ws.name}`, async (ctx) => {
-        if (await ctx.io.confirm(`Move ${ws.folder} to the Trash and forget ${ws.id}?`, false)) return runCli(["workspace", "remove", ws.id, "--delete"], ctx);
-        if (await ctx.io.confirm(`Forget ${ws.id} and keep its files?`, false)) return runCli(["workspace", "remove", ws.id], ctx);
-        ctx.io.say("nothing removed");
-        return true;
-      });
-    }
+    if (input === "a") return archive(ws);
+    if (input === "x") return remove(ws);
   });
 
   const submitSource = (kind: Kind, name: string, value: string) => {
@@ -102,22 +119,39 @@ export function Workspaces() {
       <Box marginTop={1} flexDirection="column">
         <Text dimColor wrap="truncate">{"  " + "Name".padEnd(NAME) + "Claude".padEnd(COL) + "Antigravity".padEnd(COL) + "Repos"}</Text>
         <Rows
-          items={rows}
+          items={[...rows, "new", "refresh"] as const}
           at={at}
           height={Math.max(2, size.rows - 6 - (mode.k === "list" ? 0 : 6))}
-          empty="No workspaces. Press n to make one."
-          render={(w, sel) => (
-            <Text bold={sel} dimColor={w.archived} wrap="truncate">
-              {(w.name + (w.archived ? " (archived)" : "")).padEnd(NAME).slice(0, NAME - 1).padEnd(NAME)}
-              <HostCell s={w.host_status?.claude} on={w.hosts?.claude} />
-              <HostCell s={w.host_status?.agy} on={w.hosts?.agy} />
-              {w.repos.length}
-            </Text>
-          )}
+          empty=""
+          render={(w, sel) =>
+            typeof w === "string" ? (
+              <Text bold={sel}>{w === "new" ? "New workspace" : "Refresh"}</Text>
+            ) : (
+              <Text bold={sel} dimColor={w.archived} wrap="truncate">
+                {(w.name + (w.archived ? " (archived)" : "")).padEnd(NAME).slice(0, NAME - 1).padEnd(NAME)}
+                <HostCell s={w.host_status?.claude} on={w.hosts?.claude} />
+                <HostCell s={w.host_status?.agy} on={w.hosts?.agy} />
+                {w.repos.length}
+              </Text>
+            )
+          }
         />
+        {load.data && rows.length === 0 ? <Dim>No workspaces. Press n to make one.</Dim> : null}
         {ws ? <Text dimColor wrap="truncate">{`  ${ws.folder}${ws.repos.length > 0 ? `  [${ws.repos.map((r) => r.id).join(", ")}]` : ""}`}</Text> : null}
       </Box>
       <Box marginTop={1} flexDirection="column">
+        {mode.k === "actions" ? (
+          <Choose
+            title={mode.ws.name}
+            items={actionsOf(mode.ws)}
+            label={(a) => a.label}
+            onPick={(a) => {
+              list();
+              a.run();
+            }}
+            onCancel={list}
+          />
+        ) : null}
         {mode.k === "kind" ? <Choose title="New workspace" items={KINDS} label={(k) => k.label} onPick={(k) => setMode({ k: "name", kind: k.kind })} onCancel={list} /> : null}
         {mode.k === "name" ? (
           <TextField
@@ -151,7 +185,7 @@ export function Workspaces() {
         ) : null}
       </Box>
       {mode.k === "list" ? (
-        <Legend keys={[["n", "new"], ["c", "Claude host"], ["g", "Antigravity host"], ["e", "rename"], ["a", ws?.archived ? "restore" : "archive"], ["x", "remove"], ["u", "refresh"]]} />
+        <Legend keys={[["Enter", "actions"], ["n", "new"], ["c", "Claude host"], ["g", "Antigravity host"], ["e", "rename"], ["a", ws?.archived ? "restore" : "archive"], ["x", "remove"], ["u", "refresh"]]} />
       ) : null}
     </Box>
   );

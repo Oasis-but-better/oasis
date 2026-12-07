@@ -13,11 +13,15 @@ export const ModalContext = createContext<{ depth: number; open: () => () => voi
 /** Keys for a screen are live only when no field or prompt has the keyboard. */
 export const useFree = (): boolean => useContext(ModalContext).depth === 0;
 
-/** Screen keys: live only when no field or question has the keyboard. */
+/** True while the screen (not the left menu) has the keyboard. */
+export const FocusContext = createContext(true);
+
+/** Screen keys: live only when the screen has focus and no field or question has the keyboard. */
 export function useKeys(handler: (input: string, key: Key) => void): void {
   const free = useFree();
+  const focus = useContext(FocusContext);
   const job = useJob();
-  useInput(handler, { isActive: free && job.prompt === undefined });
+  useInput(handler, { isActive: free && focus && job.prompt === undefined });
 }
 
 function useModal(): void {
@@ -136,6 +140,7 @@ export function useSelection(count: number): [number, (i: number) => void] {
 
 /** Rows with a selection marker. With `height`, only a window around the selection shows. */
 export function Rows<T>({ items, at, render, empty, height }: { items: readonly T[]; at: number; render: (item: T, selected: boolean) => ReactNode; empty: string; height?: number }) {
+  const focus = useContext(FocusContext);
   if (items.length === 0) return <Dim>{empty}</Dim>;
   const h = Math.max(1, height ?? items.length);
   const fits = items.length <= h;
@@ -146,13 +151,27 @@ export function Rows<T>({ items, at, render, empty, height }: { items: readonly 
     <Box flexDirection="column">
       {shown.map((item, i) => (
         <Box key={top + i}>
-          <Text color={ACCENT}>{top + i === at ? "> " : "  "}</Text>
+          <Text color={ACCENT} dimColor={!focus}>{top + i === at ? "> " : "  "}</Text>
           {render(item, top + i === at)}
         </Box>
       ))}
       {fits ? null : <Dim>{`  ${top + 1}-${top + shown.length} of ${items.length}`}</Dim>}
     </Box>
   );
+}
+
+export interface Action {
+  label: string;
+  run: () => void;
+}
+
+/** A screen's actions as a list: Up/Down select, Enter runs (the same code as the action's letter key). */
+export function ActionList({ actions }: { actions: readonly Action[] }) {
+  const [at] = useSelection(actions.length);
+  useKeys((_input, key) => {
+    if (key.return) actions[at]?.run();
+  });
+  return <Rows items={actions} at={at} render={(a, sel) => <Text bold={sel}>{a.label}</Text>} empty="" />;
 }
 
 /** A pick list that owns the keyboard until Enter or Esc. */

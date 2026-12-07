@@ -8,7 +8,7 @@ Oasis does not run agents. Claude (`claude remote-control`) and Antigravity (`ag
 
 ## Commands
 
-Run `oasis` with no arguments in a terminal to open the TUI: nine screens (Overview, Setup, Workspaces, Agents, Update, Skills, Power, Pairing, Logs) that run the commands below, keyboard first, with the keys shown on each screen. Steps that need sudo or a sign-in step aside to the plain terminal and come back. Piped, or with `--help`, `oasis` prints the help. Every command below still works on its own, for scripts.
+Run `oasis` with no arguments in a terminal to open the TUI: nine screens (Overview, Setup, Workspaces, Agents, Update, Skills, Power, Pairing, Logs) that run the commands below, keyboard first, with the keys shown on each screen. Arrows, Enter and Esc are enough: Up/Down pick a screen in the left menu, Enter or Right go in, Enter runs an action or opens a row's actions, Esc or Left go back. The letter keys, the number keys and Tab still work. Steps that need sudo or a sign-in step aside to the plain terminal and come back. Piped, or with `--help`, `oasis` prints the help. Every command below still works on its own, for scripts.
 
 | Command | Does |
 |---|---|

@@ -9,7 +9,7 @@ import { powerStatusLines, PROFILES, type Profile } from "../../cli/power.ts";
 import { cliEntry } from "../../cli/slots.ts";
 import { powerInfo, useLoad } from "../data.ts";
 import { runCommand, runJob, useServices } from "../services.ts";
-import { Choose, Dim, Legend, TextField, Title, useKeys } from "../ui.tsx";
+import { ActionList, Choose, Dim, Legend, TextField, Title, useKeys, type Action } from "../ui.tsx";
 
 const ABOUT: Record<Profile, string> = { server: "awake on power", laptop: "macOS defaults", always: "never sleeps" };
 
@@ -35,13 +35,21 @@ export function Power() {
       return r.ok;
     });
 
+  const refresh = () => (info.reload(), status.reload());
+  const actions: Action[] = [
+    { label: "Set profile", run: () => setMode("profile") },
+    { label: "Edit rule", run: () => setMode("rule") },
+    { label: "Install (sudo)", run: () => sudo("install") },
+    { label: "Uninstall (sudo)", run: () => sudo("uninstall") },
+    { label: "Refresh", run: refresh },
+  ];
   useKeys((input) => {
     if (mode !== "list") return;
     if (input === "p") setMode("profile");
     if (input === "e") setMode("rule");
     if (input === "i") sudo("install");
     if (input === "x") sudo("uninstall");
-    if (input === "u") (info.reload(), status.reload());
+    if (input === "u") refresh();
   });
 
   const src = (name: "power" | "battery") => {
@@ -77,6 +85,11 @@ export function Power() {
       ) : (
         <Dim>Reading the policy</Dim>
       )}
+      {mode === "list" ? (
+        <Box marginTop={1} flexDirection="column">
+          <ActionList actions={actions} />
+        </Box>
+      ) : null}
       <Box marginTop={1} flexDirection="column">
         <Text bold>Now</Text>
         {(status.data ?? []).map((l) => (
