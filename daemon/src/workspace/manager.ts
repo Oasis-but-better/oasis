@@ -1,6 +1,6 @@
 // Disk and git side of workspaces. No store access: handlers decide what to write.
 
-import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import type { Repo } from "../contract/index.ts";
@@ -30,6 +30,21 @@ export function expandPath(input: string, userHome: string = homedir()): string 
   if (t === "~") return resolve(userHome);
   if (t.startsWith("~/")) return resolve(join(userHome, t.slice(2)));
   return resolve(t);
+}
+
+/** Move a folder into the Trash under a unique name (`<name>`, else `<name>-<time>`). Returns where it went. */
+export function moveToTrash(path: string, trash: string, now: number = Date.now()): string {
+  mkdirSync(trash, { recursive: true });
+  let dest = join(trash, basename(path));
+  if (existsSync(dest)) dest = `${dest}-${now}`;
+  try {
+    renameSync(path, dest);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EXDEV") throw e;
+    cpSync(path, dest, { recursive: true, verbatimSymlinks: true });
+    rmSync(path, { recursive: true, force: true });
+  }
+  return dest;
 }
 
 export class WorkspaceManager {
@@ -66,6 +81,16 @@ export class WorkspaceManager {
   /** Idempotent: a missing path is fine. Callers pass only paths of managed workspaces. */
   removeDir(path: string): void {
     rmSync(path, { recursive: true, force: true });
+  }
+
+  /** The user's Trash. */
+  get trash(): string {
+    return join(this.userHome, ".Trash");
+  }
+
+  /** A workspace folder goes to the Trash, not to oblivion. A missing path is fine. */
+  trashDir(path: string): string | undefined {
+    return existsSync(path) ? moveToTrash(path, this.trash) : undefined;
   }
 
   private async describe(workspace: string, dir: string, slug?: string): Promise<Repo> {

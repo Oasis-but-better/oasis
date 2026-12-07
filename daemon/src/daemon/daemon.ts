@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
-  KeepAwakeState, MachineStatus, ReadinessCheck, Settings, ToolStatus, WorkerCliStatus, WorkerProvider,
+  Workspace, WorkspaceHostStatus, KeepAwakeState, MachineStatus, ReadinessCheck, Settings, ToolStatus, WorkerCliStatus, WorkerProvider,
 } from "../contract/index.ts";
 import { ACTIVE_PROVIDERS } from "../contract/index.ts";
 import { createBus, systemClock, type BusTopics, type Clock } from "../core/index.ts";
@@ -13,7 +13,7 @@ import type { Runner as GhRunner } from "../github/exec.ts";
 import { SETTINGS_ID, createRepoAndPrHandlers, execRunner, GitHub, RepoReader } from "../github/index.ts";
 import { createServer, createTailnet, type MachineInfo, type OasisServer, type Tailnet } from "../server/index.ts";
 import { Store } from "../store/index.ts";
-import { FileReader, WorkspaceManager, createWorkspaceHandlers, healMovedWorkspaces } from "../workspace/index.ts";
+import { FileReader, WorkspaceManager, createWorkspaceHandlers, healMovedWorkspaces, type HostsControl } from "../workspace/index.ts";
 import { resolvePaths } from "../cli/paths.ts";
 import { holdsAwake, readPolicy } from "../cli/power.ts";
 import type { Runner } from "../cli/runner.ts";
@@ -46,6 +46,8 @@ export interface DaemonOptions {
   appFs?: AppFs;
   /** The daemon log. */
   log?: (line: string) => void;
+  /** The agents' remote-control hosts (workspace.create|update|archive|delete set them up). Without it, `hosts` is only stored. */
+  hosts?: HostsControl;
   /** The dev daemon: loopback only, no tailnet listener. */
   dev?: boolean;
 }
@@ -152,6 +154,39 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       bus.emit("state", { entity: "machine_status", id: "global", value: machineStatus });
     };
 
+    // Host status: one poll for all workspaces, kept in memory. Snapshots read the cache, never launchctl.
+    let hostStatus: Record<string, WorkspaceHostStatus> = {};
+    const listWs = () => store.list<Workspace>("workspaces");
+    const decorate = (w: Workspace): Workspace => ({
+      ...w,
+      host_status: hostStatus[w.id] ?? {
+        claude: { on: w.hosts?.claude === true && !w.archived, running: false },
+        agy: { on: w.hosts?.agy === true && !w.archived, running: false },
+      },
+    });
+    const readHosts = async (): Promise<void> => {
+      if (!opts.hosts) return;
+      const next = await opts.hosts.status(listWs());
+      const prev = hostStatus;
+      hostStatus = next;
+      for (const w of listWs()) {
+        if (JSON.stringify(prev[w.id]) !== JSON.stringify(next[w.id])) bus.emit("state", { entity: "workspace", id: w.id, value: w });
+      }
+    };
+    // A host takes seconds to print its link: look again after a change.
+    const readHostsSoon = (): void => {
+      for (const ms of [1500, 6000, 15000]) {
+        const t = setTimeout(() => void readHosts().catch(() => undefined), ms);
+        t.unref();
+        stops.push(() => clearTimeout(t));
+      }
+    };
+    const hosts: HostsControl | undefined = opts.hosts && {
+      apply: async (...a) => (await opts.hosts!.apply(...a), readHostsSoon()),
+      remove: async (...a) => (await opts.hosts!.remove(...a), readHostsSoon()),
+      status: (w) => opts.hosts!.status(w),
+    };
+
     const refresher = new Refresher({
       worker_clis: checkClis,
       tools: checkClis,
@@ -161,7 +196,9 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         await checkReadiness();
       },
       repos: async () => repos.clear(),
-      machine: readStatus,
+      machine: async () => {
+        await Promise.all([readStatus(), readHosts().catch(() => undefined)]);
+      },
     }, clock);
 
     const githubLogin = opts.cliRunner
@@ -170,7 +207,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     githubLoginRef = githubLogin;
 
     const all = wrapCreateReplies([
-      ...createWorkspaceHandlers({ manager: workspaces }),
+      ...createWorkspaceHandlers({ manager: workspaces, ...(hosts ? { hosts } : {}) }),
       ...createRepoAndPrHandlers({ gh, repos, clock }),
       ...createSettingsHandlers(),
       ...(opts.cliRunner ? createMachineHandlers(opts.cliRunner) : []),
@@ -254,12 +291,17 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       readiness: () => readiness,
       keepAwake: () => awake?.state,
       machineStatus: () => machineStatus,
+      ...(opts.hosts ? { decorateWorkspace: decorate } : {}),
       ...(githubLogin ? { githubLogin: githubLogin.get, githubAccounts: githubLogin.accounts } : {}),
     });
 
     if (opts.cliRunner) {
       void readStatus().catch(() => undefined);
       stops.push(startEvery(() => void readStatus().catch(() => undefined), STATUS_EVERY_MS));
+    }
+    if (opts.hosts) {
+      void readHosts().catch(() => undefined);
+      stops.push(startEvery(() => void readHosts().catch(() => undefined), STATUS_EVERY_MS));
     }
 
     const { host, port } = await server.listen();

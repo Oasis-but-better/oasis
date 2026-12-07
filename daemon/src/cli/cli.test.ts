@@ -22,10 +22,10 @@ import { absent, bad, fakeRunner, healthyMac, makeCtx, ok, scriptedIo, tmpRoot }
 
 const root = tmpRoot();
 /** A workspace in the daemon's store, as the daemon would have written it. */
-function seed(ctx: CliContext, id: string, folder: string, hosts: { claude?: boolean; agy?: boolean } = {}): void {
+function seed(ctx: CliContext, id: string, folder: string, hosts: { claude?: boolean; agy?: boolean } = {}, repos: string[] = []): void {
   const store = new Store({ dataDir: ctx.paths.data, clock: ctx.clock });
   try {
-    store.upsert("workspaces", id, { id, name: id, folder, repos: [], archived: false, managed: false, hosts }, id);
+    store.upsert("workspaces", id, { id, name: id, folder, repos: repos.map((path) => ({ id: `me/${path.split("/").pop()}`, workspace: id, path, check: null, default_branch: "main" })), archived: false, managed: false, hosts }, id);
   } finally {
     store.close();
   }
@@ -149,7 +149,7 @@ describe("oasis workspace", () => {
     expect(gh.map((c) => c.args.join(" "))).toEqual(["repo clone me/mine mine", "repo clone my-org/team team", "repo fork other/theirs --clone"]);
     expect(gh[2]!.opts.cwd).toBe(folder);
     expect(listWorkspaces(ctx).map((w) => [w.id, w.folder, w.hosts])).toEqual([["my-demo", folder, { claude: true, agy: true }]]);
-    expect(read(ctx.paths.claudeJson)).toEqual({ projects: { [folder]: { hasTrustDialogAccepted: true } } });
+    expect(read(ctx.paths.claudeJson)).toMatchObject({ projects: { [folder]: { hasTrustDialogAccepted: true } } });
     expect(read(ctx.paths.agySettings)).toEqual({ trustedWorkspaces: [folder] });
     const plist = readFileSync(join(ctx.paths.launchAgents, "dev.oasis.claude.my-demo.plist"), "utf8");
     expect(plist).toContain("<string>--spawn</string>\n    <string>same-dir</string>");
@@ -285,11 +285,12 @@ describe("oasis hosts", () => {
     const dir = join(root.dir(), "repo");
     mkdirSync(join(dir, ".git"), { recursive: true });
     writeConfig(ctx.paths, { ...defaultConfig(), claudePermissionMode: "plan" });
-    seed(ctx, "repo", dir);
+    seed(ctx, "repo", join(root.dir(), "ws"), {}, [dir]);
     expect(await runCli(["hosts", "enable", "claude", "--workspace", "repo"], ctx)).toBe(0);
     const file = join(ctx.paths.launchAgents, "dev.oasis.claude.repo.plist");
     const text = readFileSync(file, "utf8");
     expect(text).toContain("<string>worktree</string>");
+    expect(text).toContain(`<key>WorkingDirectory</key>\n  <string>${dir}</string>`);
     expect(text).toContain("<string>plan</string>");
     expect(text).toContain("<key>ThrottleInterval</key>\n  <integer>30</integer>");
     expect(readConfig(ctx.paths).hosts.claude).toBe(false);
@@ -352,13 +353,18 @@ describe("oasis hosts", () => {
   });
 
   it("agy enable and disable for a workspace wrap `agy remote-control`", async () => {
-    const r = fakeRunner();
+    let started = false;
+    const r = fakeRunner((cmd, args) => {
+      if (cmd !== "agy") return undefined;
+      if (args[1] === "start") started = true;
+      return args[1] === "status" ? ok(started ? "Daemon status: running" : "Daemon status: not running") : undefined;
+    });
     const ctx = makeCtx(root.dir(), r);
     seed(ctx, "repo", join(root.dir(), "repo"));
     await runCli(["hosts", "enable", "agy", "--workspace", "repo"], ctx);
     await runCli(["hosts", "status", "agy"], ctx);
     await runCli(["hosts", "disable", "agy", "--workspace", "repo"], ctx);
-    expect(r.lines()).toEqual(["agy remote-control start --name mac-mini", "agy remote-control status", "agy remote-control stop"]);
+    expect(r.lines()).toEqual(["agy remote-control status", "agy remote-control start --name mac-mini", "agy remote-control status", "agy remote-control stop"]);
     expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ agy: false });
   });
 });

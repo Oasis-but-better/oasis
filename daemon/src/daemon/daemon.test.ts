@@ -201,3 +201,30 @@ describe("workspace & host browsing e2e", () => {
     await boot();
   });
 });
+
+describe("workspace host status", () => {
+  it("rides on workspaces in the snapshot and in state frames; a change emits again", async () => {
+    let running = false;
+    const applied: string[] = [];
+    await client.ws.close();
+    await daemon.close();
+    await boot({
+      hosts: {
+        apply: async (w, change) => void applied.push(`${w.id} ${JSON.stringify(change)}`),
+        remove: async () => undefined,
+        status: async (all) => Object.fromEntries(all.map((w) => [w.id, {
+          claude: { on: w.hosts?.claude === true, running, ...(running ? { url: "https://claude.ai/code?environment=env_1" } : {}) },
+          agy: { on: false, running: false },
+        }])),
+      },
+    });
+    expect(await client.cmd("workspace.create", { name: "Pebble", source: { kind: "folder", path: repo }, hosts: { claude: true } })).toMatchObject({ ok: true });
+    expect(applied).toEqual(['pebble {"claude":true}']);
+    const first = client.states("workspace").at(-1)!.value as { host_status: unknown };
+    expect(first.host_status).toEqual({ claude: { on: true, running: false }, agy: { on: false, running: false } });
+    running = true;
+    await client.cmd("refresh", { what: ["machine"] });
+    await client.until(() => (client.states("workspace").at(-1)!.value as { host_status: { claude: { running: boolean } } }).host_status.claude.running, "running status");
+    expect((client.states("workspace").at(-1)!.value as { host_status: { claude: { url?: string } } }).host_status.claude.url).toBe("https://claude.ai/code?environment=env_1");
+  });
+});

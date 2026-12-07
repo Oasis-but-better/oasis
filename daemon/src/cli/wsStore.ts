@@ -17,6 +17,7 @@ import { createWorkspaceHandlers, WorkspaceManager } from "../workspace/index.ts
 import { readConfig, workspacesRoot } from "./config.ts";
 import type { CliContext } from "./context.ts";
 import { daemonRunning, portOf } from "./daemonctl.ts";
+import { createHostsControl } from "./hosts.ts";
 
 export interface Ack {
   ok: boolean;
@@ -50,7 +51,7 @@ function ghRunner(ctx: CliContext): GhRunner {
 async function direct<C extends CommandName>(ctx: CliContext, cmd: C, args: CommandArgs<C>): Promise<Ack> {
   const config = readConfig(ctx.paths);
   const manager = new WorkspaceManager(new GitHub(ghRunner(ctx)), workspacesRoot(ctx.paths, config), ctx.paths.userHome);
-  const handler = createWorkspaceHandlers({ manager }).find((h) => h.cmd === cmd);
+  const handler = createWorkspaceHandlers({ manager, hosts: createHostsControl(ctx) }).find((h) => h.cmd === cmd);
   if (!handler) return { ok: false, error: `unknown command: ${cmd}` };
   const store = new Store({ dataDir: ctx.paths.data, clock: ctx.clock });
   try {
