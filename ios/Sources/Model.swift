@@ -338,6 +338,7 @@ final class AppStore {
     let repoHub = RepoHub()
     let hostSwitches = HostSwitches()
     let fileHub = FileHub()
+    let assetHub = AssetHub()
     let graphHub = GraphHub()
 
     /// Link and last sync per machine ID.
