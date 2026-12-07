@@ -10,7 +10,7 @@ import { Store } from "../store/index.ts";
 import type { CliContext } from "./context.ts";
 import { realRunner } from "./runner.ts";
 import { createHostsControl } from "./hosts.ts";
-import { autostartEnabled } from "./launchd.ts";
+import { autostartEnabled, jobLoaded, stalePlists } from "./launchd.ts";
 import { DEFAULT_PORT, LAUNCHD_LABEL } from "./paths.ts";
 import { cliEntry, liveSlot, readState } from "./slots.ts";
 
@@ -138,6 +138,19 @@ async function waitFor(ctx: CliContext, cond: () => boolean, ms: number): Promis
   return cond();
 }
 
+/** Why a daemon that did not come up is down: launchd's last exit code, and a node path that is gone. */
+async function downReason(ctx: CliContext): Promise<string> {
+  const parts: string[] = [];
+  if (autostartEnabled(ctx) && (await jobLoaded(ctx, LAUNCHD_LABEL))) {
+    const p = await ctx.runner.run("launchctl", ["print", `gui/${ctx.uid}/${LAUNCHD_LABEL}`]);
+    const m = /last exit code = (.+)/.exec(p.stdout);
+    if (m) parts.push(`launchd last exit code ${m[1]!.trim()}`);
+  }
+  const stale = stalePlists(ctx).find((s) => s.label === LAUNCHD_LABEL);
+  if (stale?.missing) parts.push(`the node path ${stale.node} is gone`);
+  return parts.length ? `${parts.join("; ")}; ` : "";
+}
+
 export async function startDaemon(ctx: CliContext): Promise<{ ok: boolean; message: string }> {
   if (daemonRunning(ctx)) return { ok: true, message: `already running (pid ${readPid(ctx)})` };
   mkdirSync(ctx.paths.logs, { recursive: true });
@@ -152,7 +165,7 @@ export async function startDaemon(ctx: CliContext): Promise<{ ok: boolean; messa
   const up = await waitFor(ctx, () => daemonRunning(ctx), 8000);
   return up
     ? { ok: true, message: `started (pid ${readPid(ctx)})` }
-    : { ok: false, message: `did not start; see ${join(ctx.paths.logs, "daemon.log")}` };
+    : { ok: false, message: `did not start; ${await downReason(ctx)}see ${join(ctx.paths.logs, "daemon.log")}` };
 }
 
 export async function stopDaemon(ctx: CliContext): Promise<{ ok: boolean; message: string }> {
@@ -176,7 +189,7 @@ export async function restartDaemon(ctx: CliContext): Promise<{ ok: boolean; mes
   const r = await startDaemon(ctx);
   if (!r.ok) return r;
   await ctx.sleep(1500);
-  return daemonRunning(ctx) ? r : { ok: false, message: `exited right after start; see ${join(ctx.paths.logs, "daemon.log")}` };
+  return daemonRunning(ctx) ? r : { ok: false, message: `exited right after start; ${await downReason(ctx)}see ${join(ctx.paths.logs, "daemon.log")}` };
 }
 
 export function statusLines(ctx: CliContext): string[] {

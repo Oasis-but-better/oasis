@@ -178,7 +178,7 @@ export function stalePlists(ctx: CliContext): StalePlist[] {
 
 /** Point every stale plist at `ctx.nodePath` and reload the jobs that were loaded.
  *  The job this process runs in (XPC_SERVICE_NAME) is not booted out from inside: its plist is rewritten and a detached
- *  script reloads it once this process has exited. */
+ *  script reloads it once this process and its parent (the CLI that ran `update --finish`) have exited. */
 export async function healPlists(ctx: CliContext): Promise<string[]> {
   const out: string[] = [];
   for (const p of stalePlists(ctx)) {
@@ -187,7 +187,7 @@ export async function healPlists(ctx: CliContext): Promise<string[]> {
       const dom = target(ctx, "user");
       if (ctx.env.XPC_SERVICE_NAME === p.label) {
         const q = (x: string) => `'${x.replace(/'/g, "'\\''")}'`;
-        const script = `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; sleep 2; launchctl bootout ${q(`${dom}/${p.label}`)}; launchctl bootstrap ${q(dom)} ${q(p.file)}`;
+        const script = `while kill -0 ${process.pid} 2>/dev/null || kill -0 ${process.ppid} 2>/dev/null; do sleep 1; done; sleep 2; launchctl bootout ${q(`${dom}/${p.label}`)}; launchctl bootstrap ${q(dom)} ${q(p.file)}`;
         mkdirSync(ctx.paths.logs, { recursive: true });
         ctx.spawnDetached("/bin/sh", ["-c", script], join(ctx.paths.logs, "reload.log"), ctx.env);
       } else {

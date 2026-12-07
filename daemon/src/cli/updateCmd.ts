@@ -97,7 +97,27 @@ export function updateSteps(ctx: CliContext, args: Args): [string, () => Promise
   ];
 }
 
+/** `oasis update --finish [--restart]` (hidden): the new build's half of an update. The old CLI swaps the symlink, then runs this
+ *  with the new code, so a bug in heal or restart is fixed by the build that carries the fix. Ends with `finish: ok|failed <message>`. */
+async function runFinish(ctx: CliContext, args: Args): Promise<number> {
+  try {
+    const healed = await healPlists(ctx);
+    for (const l of healed) ctx.io.say(`job: repointed ${l}`);
+    if (args.flags.has("--restart")) {
+      const r = await restartDaemon(ctx);
+      ctx.io.say(`finish: ${r.ok ? "ok" : "failed"} ${r.message}`);
+      return r.ok ? 0 : 1;
+    }
+    ctx.io.say(`finish: ok ${healed.length === 0 ? "no jobs to heal" : `${healed.length} job${healed.length === 1 ? "" : "s"} healed`}`);
+    return 0;
+  } catch (e) {
+    ctx.io.say(`finish: failed ${e instanceof Error ? e.message : String(e)}`);
+    return 1;
+  }
+}
+
 export async function runUpdate(ctx: CliContext, args: Args): Promise<number> {
+  if (args.flags.has("--finish")) return runFinish(ctx, args);
   if (args.flags.has("--schedule")) return schedule(ctx, flagStr(args, "--schedule"));
   let code = 0;
   for (const [, run] of updateSteps(ctx, args)) {
