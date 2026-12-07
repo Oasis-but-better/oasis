@@ -35,6 +35,10 @@ describe("planAsset", () => {
     expect(() => planAsset("http://github.com/o/r/blob/main/a.png")).toThrow(/https/);
     expect(() => planAsset("not a url")).toThrow();
   });
+  it("refuses an explicit port", () => {
+    expect(() => planAsset("https://github.com:444/o/r/blob/main/a.png")).toThrow(/port/);
+    expect(() => planAsset("https://raw.githubusercontent.com:8443/o/r/main/a.png")).toThrow(/port/);
+  });
 });
 
 describe("imageMime", () => {
@@ -62,6 +66,15 @@ describe("AssetReader", () => {
       "gh api -H Accept: application/vnd.github.raw repos/o/r/contents/three-lanes/ios/x.png?ref=evidence",
       "gh api -H Accept: application/vnd.github.raw repos/o/r/contents/ios/x.png?ref=evidence%2Fthree-lanes",
     ]);
+  });
+
+  it("refuses encoded slashes, backslashes and dot segments in the path", async () => {
+    const runner = fakeRunner(() => ok(PNG.toString("base64")));
+    const r = new AssetReader({ runner });
+    for (const p of ["a%2Fb.png", "a%5Cb.png", "..%2Fx.png", "%2e%2e%2Fx.png"]) {
+      await expect(r.read(`https://github.com/o/r/blob/main/${p}`)).rejects.toThrow(/bad path/);
+    }
+    expect(runner.lines()).toEqual([]);
   });
 
   it("refuses an image over the cap", async () => {

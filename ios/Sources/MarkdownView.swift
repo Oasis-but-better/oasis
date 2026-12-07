@@ -311,9 +311,14 @@ enum MdImageSource {
     /// A public https image, read straight from its host with the size cap.
     static func download(_ url: URL) async throws -> Data {
         guard url.scheme?.lowercased() == "https" else { throw FileError(message: "Only https images load") }
-        let (data, response) = try await URLSession.shared.data(from: url)
+        let (bytes, response) = try await URLSession.shared.bytes(from: url)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw FileError(message: "Image not found") }
-        guard data.count <= mdImageMaxBytes else { throw FileError(message: "Image over 10 MB") }
+        if response.expectedContentLength > Int64(mdImageMaxBytes) { throw FileError(message: "Image over 10 MB") }
+        var data = Data()
+        for try await b in bytes {
+            data.append(b)
+            if data.count > mdImageMaxBytes { throw FileError(message: "Image over 10 MB") }
+        }
         return data
     }
 }
@@ -366,9 +371,15 @@ extension AppStore {
             guard let path = MdImageSource.resolve(src, from: file) else { throw FileError(message: "Not an image in this workspace") }
             let dir = (path as NSString).deletingLastPathComponent
             let name = (path as NSString).lastPathComponent
+            // No size yet: list the folder first, so the cap holds before any byte downloads.
+            if self.folder(ws, dir, hidden: false) == nil && self.folder(ws, dir, hidden: true) == nil {
+                self.loadFolder(ws, dir, hidden: false)
+                for _ in 0..<50 where self.folder(ws, dir, hidden: false) == nil { try await Task.sleep(nanoseconds: 100_000_000) }
+            }
             let listed = (self.folder(ws, dir, hidden: false) ?? self.folder(ws, dir, hidden: true))?.entries.first { $0.name == name }
-            if let size = listed?.size, size > mdImageMaxBytes { throw FileError(message: "Image over 10 MB") }
-            let url = try await self.fetchFile(ws, path, size: listed?.size, modified: listed?.modified)
+            guard let listed else { throw FileError(message: "Image not found") }
+            if let size = listed.size, size > mdImageMaxBytes { throw FileError(message: "Image over 10 MB") }
+            let url = try await self.fetchFile(ws, path, size: listed.size, modified: listed.modified)
             let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
             guard bytes <= mdImageMaxBytes else { throw FileError(message: "Image over 10 MB") }
             return try Data(contentsOf: url)

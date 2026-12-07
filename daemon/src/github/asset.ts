@@ -43,6 +43,7 @@ export function planAsset(raw: string): AssetPlan {
   try { u = new URL(raw); } catch { throw new Error("not a URL"); }
   if (u.protocol !== "https:") throw new Error("only https URLs");
   if (!isAllowedHost(u.hostname)) throw new Error(`host not allowed: ${u.hostname}`);
+  if (u.port !== "") throw new Error("explicit ports not allowed");
   const host = u.hostname.toLowerCase();
   const seg = u.pathname.split("/").filter(Boolean);
   if (host === "github.com" && seg.length >= 5 && (seg[2] === "blob" || seg[2] === "raw")) {
@@ -70,6 +71,14 @@ export function imageMime(bytes: Buffer, header?: string | null): string | undef
 
 export type Fetch = (url: string, init: { headers: Record<string, string>; redirect: "manual"; signal?: AbortSignal }) => Promise<Response>;
 
+/** A repo path with no encoded `/` or `\\` and no `.` or `..` segment, in raw or decoded form. */
+function safeRepoPath(path: string): boolean {
+  let decoded: string;
+  try { decoded = decodeURIComponent(path); } catch { return false; }
+  if (decoded.includes("\\") || decoded.split("/").length !== path.split("/").length) return false;
+  return !decoded.split("/").some((p) => p === "." || p === "..");
+}
+
 export class AssetReader {
   constructor(private readonly deps: { runner: Runner; fetch?: Fetch }) {}
 
@@ -83,6 +92,7 @@ export class AssetReader {
 
   private async contents(plan: Extract<AssetPlan, { kind: "contents" }>): Promise<{ data: Buffer; type?: string }> {
     for (const c of plan.candidates) {
+      if (!safeRepoPath(c.path)) throw new Error("bad path");
       const endpoint = `repos/${plan.repo}/contents/${c.path}?ref=${encodeURIComponent(c.ref)}`;
       const r = await this.deps.runner.run("gh", ["api", "-H", "Accept: application/vnd.github.raw", endpoint], {
         binary: true, maxBytes: ASSET_MAX_BYTES, timeoutMs: 60_000,

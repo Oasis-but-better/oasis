@@ -26,7 +26,7 @@ struct AgentsTab: View {
                     }
                 }
             }
-            ForEach(macs) { m in
+            ForEach(macs.filter { !store.listedProviders(for: $0.id).isEmpty }) { m in
                 VStack(alignment: .leading, spacing: 26) {
                     SectionLabel(text: macs.count > 1 ? "Agent apps and CLIs on \(m.label)" : "Agent apps and CLIs")
                     Card {

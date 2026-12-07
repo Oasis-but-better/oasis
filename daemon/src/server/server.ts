@@ -140,7 +140,7 @@ export function createServer(opts: ServerOptions): OasisServer {
     const base = { ...opts.machine, started_at: startedAt };
     const tailnetDomain = self?.running ? self.dnsName.replace(/\.$/, "").split(".").slice(1).join(".") : "";
     const machine = self?.shortName
-      ? { ...base, host: self.shortName, ...(self.hostName ? { name: self.hostName } : {}), ...(tailnetDomain ? { tailnet: tailnetDomain } : {}) }
+      ? { ...base, host: self.shortName, ...(self.hostName ? { name: opts.tailnetListen === false ? `${self.hostName} (dev)` : self.hostName } : {}), ...(tailnetDomain ? { tailnet: tailnetDomain } : {}) }
       : base;
     const here = new Set<string>();
     for (const o of conns) if (o.authed && o.tailnet?.nodeId) here.add(o.tailnet.nodeId);
