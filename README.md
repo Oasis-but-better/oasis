@@ -15,13 +15,13 @@ Oasis does not run agents. Claude (`claude remote-control`) and Antigravity (`ag
 | `oasis update` | Upgrade tools, claude and agy, pull and re-link `~/skills`, update Oasis (restarts the daemon). `--schedule on\|off` runs it daily. |
 | `oasis skills [install\|--check\|--uninstall] [--repo <path>]` | Link skills into Claude Code, Antigravity and Codex. Default repo `~/skills`. |
 | `oasis workspace new <name> [--repo owner/name ...] [--create owner/name]` | Create `~/Workspaces/<name>`, clone repos (fork those you do not own). |
-| `oasis workspace add <path>` / `list` / `remove <name> [--delete]` | Register, list, unregister a folder. |
-| `oasis hosts [status\|enable\|disable] [claude\|agy] [--workspace <name>]` | Manage the agents' remote-control hosts as launchd jobs. Without `--workspace` it changes only the machine default in config. |
+| `oasis workspace add <path>` / `list` / `remove <name> [--delete]` | Register, list, unregister a folder. `--delete` moves the folder to the Trash. |
+| `oasis hosts [status\|enable\|disable] [claude\|agy] [--workspace <name>]` | Manage the agents' remote-control hosts as launchd jobs (the iPhone app does the same from a workspace's Agents section). Without `--workspace` it changes only the machine default in config. |
 | `oasis power [status\|set <profile>\|rule ...\|install\|uninstall]` | Power policy: `server`, `laptop` or `always`. |
 | `oasis start [--foreground]`, `stop`, `restart`, `status`, `logs`, `autostart on\|off` | The daemon the iPhone app connects to. |
 | `oasis pair [--list] [--revoke <id>]` | Tailscale QR link for the iPhone app, paired devices. |
 
-`workspace new` and `add` ask per agent whether to run its host, or take `--claude`/`--no-claude` and `--agy`/`--no-agy`. The default answer comes from `hosts` in `~/.oasis/config.json`.
+`workspace new` and `add` ask per agent whether to run its host, or take `--claude`/`--no-claude` and `--agy`/`--no-agy`. The default answer comes from `hosts` in `~/.oasis/config.json`. A workspace with exactly one repo runs its Claude host in that repo with `--spawn worktree`; otherwise in the workspace folder with `--spawn same-dir`.
 
 ## Install
 
