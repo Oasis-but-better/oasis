@@ -27,6 +27,8 @@ struct NewWorkspaceSheet: View {
     @State private var repoFilter: RepoFilter = .all
     @State private var privateRepo = true
     @State private var folderPath = ""
+    @State private var claudeHost = false
+    @State private var agyHost = false
     @State private var showingFolderPicker = false
     @State private var busy = false
     @State private var failed: String?
@@ -159,6 +161,17 @@ struct NewWorkspaceSheet: View {
                 if source != .folder {
                     Hairline()
                     layoutPreview
+                }
+            }
+
+            SectionLabel(text: "Agents")
+            Card {
+                Row(icon: Agent.claude.icon, title: Agent.claude.title, detail: "Start sessions from the Claude app", iconColor: Agent.claude.tint) {
+                    Toggle("", isOn: $claudeHost).labelsHidden().tint(T.toggle)
+                }
+                Hairline()
+                Row(icon: Agent.agy.icon, title: Agent.agy.title, detail: "Offer this workspace to Antigravity", iconColor: Agent.agy.tint) {
+                    Toggle("", isOn: $agyHost).labelsHidden().tint(T.toggle)
                 }
             }
         }
@@ -401,7 +414,7 @@ struct NewWorkspaceSheet: View {
         failed = nil
         Task { @MainActor in
             do {
-                let id = try await store.createWorkspace(name: cleanName, source: payload, machine: activeMachine)
+                let id = try await store.createWorkspace(name: cleanName, source: payload, machine: activeMachine, claude: claudeHost, agy: agyHost)
                 busy = false
                 dismiss()
                 store.flash("\(cleanName) ready")

@@ -1,7 +1,7 @@
 import XCTest
 @testable import Oasis
 
-/// The tab bar is Workspace and Settings, and the app opens on Workspace.
+/// The tab bar is Workspace, Agents and Settings, and the app opens on Workspace.
 @MainActor
 final class NavTests: XCTestCase {
     private func defaults() -> UserDefaults {
@@ -17,8 +17,16 @@ final class NavTests: XCTestCase {
         NavResolver(workspace: { [mini] in $0 == "demo" ? mini : nil })
     }
 
-    func testTabsAreWorkspaceSettings() {
-        XCTAssertEqual(Lane.allCases, [.workspace, .settings])
+    func testTabsAreWorkspaceAgentsSettings() {
+        XCTAssertEqual(Lane.allCases, [.workspace, .agents, .settings])
+        XCTAssertEqual(Lane.agents.title, "Agents")
+    }
+
+    func testRepoPagePushesOnTheCurrentLane() {
+        let nav = Nav(defaults: defaults())
+        nav.push(.repo(workspace: mini, repo: "o/r"))
+        XCTAssertEqual(nav.path(.workspace).wrappedValue, [.repo(workspace: mini, repo: "o/r")])
+        XCTAssertEqual(nav.path(.agents).wrappedValue, [])
     }
 
     func testOpensOnWorkspace() {
@@ -70,6 +78,7 @@ final class NavTests: XCTestCase {
             XCTAssertEqual(n.initialPRState.title, "Merged")
         }
         XCTAssertEqual(nav("lane:settings").lane, .settings)
+        XCTAssertEqual(nav("lane:agents").lane, .agents)
         XCTAssertEqual(nav("tab:x").lane, .workspace)
     }
 

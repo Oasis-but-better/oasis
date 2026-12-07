@@ -11,18 +11,18 @@ struct WorkspaceReposTab: View {
     @Environment(AppStore.self) private var store
     @Environment(\.push) private var push
     let ws: Workspace
-    @Binding var selectedRepo: String?
     @Binding var sheet: WorkspaceSheet?
 
     var body: some View {
         if ws.hasGithubRepo {
-            RepoView(ws: ws, picked: $selectedRepo)
+            RepoView(ws: ws)
                 .refreshable {
                     for r in ws.allRepos where r != "local" { store.loadRepoOverview(ws.ref, r, fresh: true) }
                     store.loadFolder(ws.ref, "", hidden: false)
                 }
         } else {
             Page(spacing: 22) {
+                AgentsSection(ws: ws)
                 SectionLabel(text: "Local folder")
                 Card {
                     Row(icon: "folder", title: ws.name, detail: ws.folder) {

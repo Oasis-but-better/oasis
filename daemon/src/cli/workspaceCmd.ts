@@ -1,14 +1,14 @@
 // `oasis workspace new|add|list|remove`. Workspaces are plain folders; the registry is the daemon's store (`wsStore.ts`).
 
-import { existsSync, mkdirSync, renameSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { basename } from "node:path";
 import { flagStr, flagValues } from "./args.ts";
 import type { Args } from "./args.ts";
 import { readConfig } from "./config.ts";
 import type { CliContext } from "./context.ts";
-import { disableClaudeHost, entryOf, onWorkspaceAdded, resolveHostChoice } from "./hosts.ts";
+import { resolveHostChoice } from "./hostsCmd.ts";
 import { listWorkspaces, workspaceCommand } from "./wsStore.ts";
-import { expandPath, NAME_RE, SLUG_RE, slugify } from "../workspace/manager.ts";
+import { expandPath, moveToTrash, NAME_RE, SLUG_RE, slugify } from "../workspace/manager.ts";
 import { localWork } from "../workspace/local.ts";
 
 const USAGE = `usage: oasis workspace new <name> [--repo owner/name ...] [--create owner/name] [--public]
@@ -16,6 +16,12 @@ const USAGE = `usage: oasis workspace new <name> [--repo owner/name ...] [--crea
          (new and add: --claude|--no-claude --agy|--no-agy, else asked)
        oasis workspace list
        oasis workspace remove <name> [--delete]`;
+
+/** `workspace.create` set the hosts up; say which. */
+function hostLines(io: CliContext["io"], choice: { claude: boolean; agy: boolean }): void {
+  if (choice.claude) io.say("claude host on");
+  if (choice.agy) io.say("agy host on");
+}
 
 async function create(ctx: CliContext, args: Args, nameArg: string | undefined): Promise<number> {
   const { io } = ctx;
@@ -45,7 +51,7 @@ async function create(ctx: CliContext, args: Args, nameArg: string | undefined):
   }
   const ws = listWorkspaces(ctx).find((w) => w.id === id);
   io.say(`workspace ${id}: ${ws?.folder ?? ""}`);
-  if (ws) for (const l of await onWorkspaceAdded(ctx, entryOf(ws), config, choice)) io.say(l);
+  hostLines(io, choice);
   return 0;
 }
 
@@ -64,7 +70,7 @@ async function add(ctx: CliContext, args: Args, pathArg: string | undefined): Pr
   const r = await workspaceCommand(ctx, "workspace.create", { name, source: { kind: "folder", path }, hosts: choice });
   if (!r.ok) return (io.say(r.error ?? "workspace.create failed"), 1);
   io.say(`workspace ${id}: ${path}`);
-  for (const l of await onWorkspaceAdded(ctx, { name: id, path }, config, choice)) io.say(l);
+  hostLines(io, choice);
   return 0;
 }
 
@@ -93,16 +99,12 @@ async function remove(ctx: CliContext, args: Args, name: string | undefined): Pr
       return 1;
     }
   }
-  await disableClaudeHost(ctx, ws.id);
   // Unregister only: the files stay, whatever the workspace's own `managed` flag says.
   const r = await workspaceCommand(ctx, "workspace.delete", { workspace: ws.id, keep_files: true });
   if (!r.ok) return (io.say(r.error ?? "workspace.delete failed"), 1);
   io.say(`unregistered ${ws.id}`);
   if (del) {
-    mkdirSync(ctx.paths.trash, { recursive: true });
-    let dest = join(ctx.paths.trash, basename(ws.folder));
-    if (existsSync(dest)) dest = `${dest}-${ctx.clock.now().getTime()}`;
-    renameSync(ws.folder, dest);
+    const dest = moveToTrash(ws.folder, ctx.paths.trash, ctx.clock.now().getTime());
     io.say(`moved ${ws.folder} to ${dest}`);
   }
   return 0;

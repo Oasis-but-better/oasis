@@ -14,7 +14,7 @@ import { runLogs } from "./logs.ts";
 import { pairLink, pairList, pairRevoke } from "./pair.ts";
 import type { CliContext, Io } from "./context.ts";
 import { runDoctor } from "./doctor.ts";
-import { runHosts } from "./hosts.ts";
+import { runHosts } from "./hostsCmd.ts";
 import { resolvePaths } from "./paths.ts";
 import { runPower } from "./power.ts";
 import { COMMAND_HELP } from "./help.ts";

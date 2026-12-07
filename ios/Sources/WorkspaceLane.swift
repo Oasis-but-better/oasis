@@ -1,16 +1,15 @@
 import SwiftUI
 
-/// The Workspace lane: the workspace's repos (chips per repo when there are several). Each repo page holds its git
-/// history, pull requests, branches and files; "All" adds Browse files for the workspace folder.
+/// The Workspace lane: the workspace's agents and repos. A single repo shows its page inline; with several, each repo
+/// is a row that pushes its page, and Browse files opens the workspace folder.
 struct WorkspaceLane: View {
     @Environment(AppStore.self) private var store
     let ws: Workspace
-    @Binding var selectedRepo: String?
     @Binding var sheet: WorkspaceSheet?
 
     var body: some View {
         VStack(spacing: 0) {
-            WorkspaceReposTab(ws: ws, selectedRepo: $selectedRepo, sheet: $sheet)
+            WorkspaceReposTab(ws: ws, sheet: $sheet)
                 .id(ws.ref)
         }
     }

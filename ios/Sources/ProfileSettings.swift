@@ -178,7 +178,7 @@ struct SettingsPageView: View {
     }
 }
 
-/// One Mac's page: connection, Workspace Home, checks, power, CLIs, GitHub accounts and tools.
+/// One Mac's page: connection, Workspace Home, checks, power, GitHub accounts and tools. Agent sign-ins live in the Agents tab.
 struct MacSettings: View {
     @Environment(AppStore.self) private var store
     let mid: String
@@ -210,16 +210,6 @@ struct MacSettings: View {
         PowerSection(mid: mid)
         MacStatusSection(mid: mid)
         ReadinessSection(mid: mid)
-
-        SectionLabel(text: "Agent apps and CLIs")
-        Card {
-            ForEach(Array(store.listedProviders(for: mid).enumerated()), id: \.element) { i, p in
-                if i > 0 { Hairline() }
-                agentRow(p, on: mid)
-            }
-        }
-        Text("Oasis finds the agent apps on this Mac, then verifies their CLIs.")
-            .font(.sans(13)).foregroundStyle(T.ink2).padding(.horizontal, 4).padding(.top, -14)
 
         let accounts = store.githubAccounts(for: mid)
         SectionLabel(text: "GitHub")
@@ -260,31 +250,6 @@ struct MacSettings: View {
                           confirm: "Forget") {
                 if store.machines.count <= 1 { store.signOut() } else { store.revoke(mid) }
             }
-    }
-
-    @ViewBuilder private func agentRow(_ p: Provider, on mid: String) -> some View {
-        let w = store.workerClis(for: mid)[p]
-        if let w, w.installed, w.signedIn {
-            Row(icon: p.icon, title: p.title, detail: [w.version, w.email ?? w.account, w.plan].compactMap { $0 }.joined(separator: " · ")) {
-                StatusDot(color: T.success)
-            }
-        } else if let w, w.installed {
-            Row(icon: p.icon, title: p.title, detail: w.hint ?? "Sign in on the Mac") {
-                Tag(text: "Signed out", color: T.danger)
-            }
-        } else if let w, let app = w.appName {
-            Row(icon: p.icon, title: p.title, detail: [w.hint ?? "\(app) app installed", w.appVersion].compactMap { $0 }.joined(separator: " · ")) {
-                Tag(text: "App only", color: T.warning)
-            }
-        } else if let w {
-            Row(icon: p.icon, title: p.title, detail: w.hint ?? "Install it on the Mac") {
-                Tag(text: "Not installed", color: T.ink2)
-            }
-        } else {
-            Row(icon: p.icon, title: p.title, detail: "Checking") {
-                Tag(text: "—", color: T.ink2)
-            }
-        }
     }
 
     private func toolRow(_ t: MacTool) -> some View {

@@ -1,7 +1,7 @@
 // launchd jobs: plist generation (pure), then write + load. Used for the update schedule,
 // the Claude hosts (LaunchAgents) and the power tick (LaunchDaemon).
 
-import { chownSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chownSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import type { CliContext } from "./context.ts";
 import { LAUNCHD_LABEL } from "./paths.ts";
@@ -81,16 +81,27 @@ const target = (ctx: CliContext, d: Domain) => (d === "system" ? "system" : `gui
 export const jobLoaded = async (ctx: CliContext, label: string, d: Domain = "user"): Promise<boolean> =>
   (await ctx.runner.run("launchctl", ["print", `${target(ctx, d)}/${label}`])).code === 0;
 
-/** Write the plist, then load it (unloading an older copy first). */
+/** `bootout` returns before the job is gone; a `bootstrap` in that window fails with error 5. Wait up to ~10 s. */
+async function waitUnloaded(ctx: CliContext, label: string, d: Domain): Promise<void> {
+  for (let i = 0; i < 20 && (await jobLoaded(ctx, label, d)); i++) await ctx.sleep(500);
+}
+
+/** Write the plist, then load it (unloading an older copy first). A loaded job with the same plist is left running. */
 export async function installJob(ctx: CliContext, plistFile: string, spec: PlistSpec, d: Domain = "user"): Promise<{ ok: boolean; message: string }> {
+  const content = plistContent(spec);
+  const loaded = await jobLoaded(ctx, spec.label, d);
+  if (loaded && existsSync(plistFile) && readFileSync(plistFile, "utf8") === content) return { ok: true, message: `${spec.label} already running` };
   mkdirSync(dirname(plistFile), { recursive: true });
   mkdirOwned(dirname(spec.logFile), ctx.env);
-  writeFileSync(plistFile, plistContent(spec));
-  await ctx.runner.run("launchctl", ["bootout", `${target(ctx, d)}/${spec.label}`]);
+  writeFileSync(plistFile, content);
+  if (loaded) {
+    await ctx.runner.run("launchctl", ["bootout", `${target(ctx, d)}/${spec.label}`]);
+    await waitUnloaded(ctx, spec.label, d);
+  }
   const r = await ctx.runner.run("launchctl", ["bootstrap", target(ctx, d), plistFile]);
-  return r.code === 0
-    ? { ok: true, message: `${spec.label} loaded` }
-    : { ok: false, message: `launchctl bootstrap ${spec.label} failed: ${r.stderr.trim() || `exit ${r.code}`}` };
+  if (r.code === 0) return { ok: true, message: `${spec.label} loaded` };
+  rmSync(plistFile, { force: true });
+  return { ok: false, message: `launchctl bootstrap ${spec.label} failed: ${r.stderr.trim() || `exit ${r.code}`}` };
 }
 
 /** Unload and remove. A job that is not there is fine. */

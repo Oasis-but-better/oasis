@@ -241,7 +241,7 @@ struct DeleteWorkspaceSheet: View {
             Page(spacing: 20) {
                 if let inspect {
                     Text(inspect.managed
-                         ? "Removes this workspace from Oasis and deletes its managed folder on \(store.machineLabel(ref.machine))."
+                         ? "Removes this workspace from Oasis and moves its managed folder to the Trash on \(store.machineLabel(ref.machine)). Its agent hosts stop."
                          : "Removes this external folder from Oasis. Your files on disk at \(inspect.folder) stay intact.")
                         .font(.sans(15)).foregroundStyle(T.ink2)
 

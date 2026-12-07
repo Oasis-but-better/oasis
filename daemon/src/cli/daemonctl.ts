@@ -9,6 +9,7 @@ import { skillsReady } from "../skills/skills.ts";
 import { Store } from "../store/index.ts";
 import type { CliContext } from "./context.ts";
 import { realRunner } from "./runner.ts";
+import { createHostsControl } from "./hosts.ts";
 import { autostartEnabled } from "./launchd.ts";
 import { DEFAULT_PORT, LAUNCHD_LABEL } from "./paths.ts";
 import { cliEntry, liveSlot, readState } from "./slots.ts";
@@ -93,7 +94,8 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
     if (readPid(ctx) === process.pid) rmSync(ctx.paths.pidFile, { force: true });
   };
   const host = await machineHost(ctx);
-  const model = await detectMacModel(realRunner);
+  // The dev daemon shows beside the live Mac in the app: tell them apart.
+  const model = `${await detectMacModel(realRunner)}${ctx.env.OASIS_DEV === "1" ? " (dev)" : ""}`;
   const machineId = host.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
   const daemon = await startDaemonProcess({
     dataDir: ctx.paths.data,
@@ -102,6 +104,7 @@ export async function runDaemon(ctx: CliContext): Promise<void> {
     machine: { id: machineId, name: host, host: host.toLowerCase(), model, version: ctx.version },
     port: portOf(ctx),
     cliRunner: realRunner,
+    hosts: createHostsControl(ctx),
     skillsReady: () => skillsReady(),
     dev: ctx.env.OASIS_DEV === "1",
     log: (line) => ctx.io.say(line),

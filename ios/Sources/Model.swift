@@ -23,6 +23,8 @@ struct WorkspaceRef: Hashable, Codable {
 
 enum Route: Hashable {
     case workspaceSettings(WorkspaceRef)
+    /// One repo's page in a multi-repo workspace.
+    case repo(workspace: WorkspaceRef, repo: String)
     case repoPRs(workspace: WorkspaceRef, repo: String)
     case ghPR(workspace: WorkspaceRef, repo: String, number: Int)
     case files(workspace: WorkspaceRef, path: String)
@@ -81,8 +83,14 @@ enum Provider: String, CaseIterable, Identifiable {
     }
     var icon: String {
         switch self {
-        case .claude: "claude"
+        case .claude: "claudecode"
         case .antigravity: "antigravity"
+        }
+    }
+    var tint: Color {
+        switch self {
+        case .claude: T.claude
+        case .antigravity: T.antigravity
         }
     }
     var vendor: String {
@@ -231,6 +239,9 @@ struct Workspace: Identifiable, Hashable {
     var checks: [String: String] = [:]
     /// Each repo's absolute path on the Mac, from the daemon.
     var repoPaths: [String: String] = [:]
+    /// The agents' remote-control hosts for this workspace.
+    var claude = AgentHost()
+    var agy = AgentHost()
 
     var ref: WorkspaceRef { WorkspaceRef(machine: machine, id: id) }
     var allRepos: [String] { repos.isEmpty ? [repo] : repos }
@@ -329,6 +340,7 @@ final class AppStore {
 
     var live: LiveSync?
     let repoHub = RepoHub()
+    let hostSwitches = HostSwitches()
     let fileHub = FileHub()
     let graphHub = GraphHub()
 
@@ -624,10 +636,11 @@ final class AppStore {
 
     // MARK: Workspace commands
 
-    func createWorkspace(name: String, source: JSON, machine: String) async throws -> String {
+    func createWorkspace(name: String, source: JSON, machine: String, claude: Bool = false, agy: Bool = false) async throws -> String {
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
         let m = liveMachine(machine)
-        let result = try await live.commandAsync("workspace.create", .obj(["name": .string(name), "source": source]), machine: m, timeoutSeconds: 120)
+        let hosts: JSON? = (claude || agy) ? .obj(["claude": .bool(claude), "agy": .bool(agy)]) : nil
+        let result = try await live.commandAsync("workspace.create", .obj(["name": .string(name), "source": source, "hosts": hosts]), machine: m, timeoutSeconds: 180)
         return result?["workspace"]?.string ?? name.lowercased().replacingOccurrences(of: " ", with: "-")
     }
 

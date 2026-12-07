@@ -8,6 +8,29 @@ export interface WorkspaceHosts {
   agy?: boolean;
 }
 
+/** The Claude Code host of one workspace: its launchd job and the link it prints in its log. */
+export interface ClaudeHostStatus {
+  on: boolean;
+  running: boolean;
+  /** `https://claude.ai/code?environment=...`, once the host has printed it. */
+  url?: string;
+  /** Why an on host is down, such as `Workspace not trusted`. */
+  error?: string;
+}
+
+/** The machine-wide Antigravity host, as one workspace sees it. */
+export interface AgyHostStatus {
+  on: boolean;
+  running: boolean;
+  /** The instance name from `agy remote-control status`. */
+  instance?: string;
+}
+
+export interface WorkspaceHostStatus {
+  claude: ClaudeHostStatus;
+  agy: AgyHostStatus;
+}
+
 /** The owner's Tailscale identity. */
 export interface TailnetOwner {
   login: string;
@@ -75,6 +98,8 @@ export interface Workspace {
   managed?: boolean;
   /** Which agents' remote-control hosts run for this workspace (`oasis hosts`). Missing: off. */
   hosts?: WorkspaceHosts;
+  /** Live state of those hosts. Added by the daemon on the way out, never stored. */
+  host_status?: WorkspaceHostStatus;
 }
 
 export interface FileChange {

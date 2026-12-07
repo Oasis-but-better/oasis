@@ -1,14 +1,15 @@
 import SwiftUI
 
-// Workspace and Settings, in a native bottom tab bar. Mac details live in Settings.
+// Workspace, Agents and Settings, in a native bottom tab bar. Mac details live in Settings.
 
 enum Lane: String, CaseIterable {
-    case workspace, settings
+    case workspace, agents, settings
     var title: String { rawValue.capitalized }
     /// Iconoir glyph for the tab bar.
     var icon: String {
         switch self {
         case .workspace: "i-folder"
+        case .agents: "i-sparks"
         case .settings: "i-settings"
         }
     }
@@ -41,7 +42,6 @@ struct LanesView: View {
     @Environment(\.openURL) private var openURL
     @State private var showSwitcher = false
     @State private var wsSheet: WorkspaceSheet?
-    @State private var selectedRepo: String?
 
     private var ws: Workspace? { nav.currentWorkspace.flatMap { store.workspace($0) } ?? store.activeWorkspaces.first }
 
@@ -49,7 +49,9 @@ struct LanesView: View {
         VStack(spacing: 0) {
             switch lane {
             case .workspace:
-                if let ws { WorkspaceLane(ws: ws, selectedRepo: $selectedRepo, sheet: $wsSheet) } else { noWorkspace }
+                if let ws { WorkspaceLane(ws: ws, sheet: $wsSheet) } else { noWorkspace }
+            case .agents:
+                AgentsTab()
             case .settings:
                 SettingsTab()
             }
@@ -60,6 +62,7 @@ struct LanesView: View {
         } center: {
             switch lane {
             case .settings: HeaderTitle(title: "Settings")
+            case .agents: HeaderTitle(title: "Agents")
             case .workspace: workspacePill
             }
         } trailing: {
@@ -67,21 +70,18 @@ struct LanesView: View {
         }
         .sheet(isPresented: $showSwitcher) { WorkspaceSwitcherSheet() }
         .modifier(WorkspaceSheetsModifier(ws: ws, sheet: $wsSheet) { nav.show(.home) })
-        .onChange(of: ws?.ref) { _, ref in selectedRepo = ref.flatMap { nav.initialRepos[$0] } ?? (self.ws.map { $0.isMultiRepo ? nil : $0.allRepos.first } ?? nil) }
-        .onAppear {
-            if let ws, selectedRepo == nil { selectedRepo = nav.initialRepos[ws.ref] ?? (ws.isMultiRepo ? nil : ws.allRepos.first) }
-        }
     }
 
     @ViewBuilder private var trailing: some View {
         switch lane {
-        case .settings:
+        case .settings, .agents:
             HeaderSpacer()
         case .workspace:
             HStack(spacing: 8) {
                 if let ws {
+                    // A multi-repo workspace has no selected repo here; each pushed repo page has its own menu.
                     CircleMenu(icon: "more-horiz", label: "Workspace actions",
-                               items: workspaceMenuItems(ws, store: store, push: push, openURL: openURL, repo: selectedRepo) { wsSheet = $0 })
+                               items: workspaceMenuItems(ws, store: store, push: push, openURL: openURL, repo: nil) { wsSheet = $0 })
                 }
             }
         }

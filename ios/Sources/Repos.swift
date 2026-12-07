@@ -318,47 +318,72 @@ struct GhPRRow: View {
 
 // MARK: - Repos pane
 
-/// One repo, or a workspace folder of several. With several repos, "All" lists each repo's state and a tap opens one;
-/// a single repo shows its pull requests, branches and commits straight away.
+/// One repo, or a workspace folder of several. With several repos, each repo is a row that pushes its page, then
+/// Browse files for the folder; a single repo shows its pull requests, branches and commits straight away.
 struct RepoView: View {
     @Environment(AppStore.self) private var store
+    @Environment(Nav.self) private var nav
+    @Environment(\.push) private var push
     let ws: Workspace
-    @Binding var picked: String?
 
     var body: some View {
         Page {
+            AgentsSection(ws: ws)
             if ws.isMultiRepo {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        chip("All", on: picked == nil) { picked = nil }
-                        ForEach(ws.allRepos, id: \.self) { r in chip(r.repoName, on: picked == r) { picked = r } }
-                    }
-                    .padding(.horizontal, 2)
-                }
-                .scrollClipDisabled()
-            }
-            if let repo = picked ?? (ws.isMultiRepo ? nil : ws.allRepos[0]) {
-                RepoDetail(ws: ws, repo: repo).id(repo)
-            } else {
-                Card {
-                    ForEach(Array(ws.allRepos.enumerated()), id: \.element) { i, r in
-                        if i > 0 { Hairline() }
-                        Button { withAnimation(.snappy) { picked = r } } label: { RepoSummaryRow(ws: ws, repo: r) }.buttonStyle(.plain)
+                VStack(alignment: .leading, spacing: 26) {
+                    SectionLabel(text: "Repositories")
+                    Card {
+                        ForEach(Array(ws.allRepos.enumerated()), id: \.element) { i, r in
+                            if i > 0 { Hairline() }
+                            Button { push(.repo(workspace: ws.ref, repo: r)) } label: { RepoSummaryRow(ws: ws, repo: r) }.buttonStyle(.plain)
+                        }
                     }
                 }
                 WorkspaceFolderCard(ws: ws)
+            } else {
+                RepoDetail(ws: ws, repo: ws.allRepos[0])
             }
         }
-        .animation(.snappy, value: picked)
-    }
-
-    private func chip(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button { withAnimation(.snappy) { action() } } label: {
-            Text(title).font(.sans(14, on ? .semibold : .regular)).foregroundStyle(on ? T.onAccent : T.ink)
-                .padding(.horizontal, 14).frame(height: 34)
-                .background(on ? T.accent : T.well, in: Capsule())
+        .task(id: ws.ref) {
+            // A link or launch arg that names one repo of several opens its page.
+            if ws.isMultiRepo, let r = nav.initialRepos.removeValue(forKey: ws.ref), ws.allRepos.contains(r) {
+                push(.repo(workspace: ws.ref, repo: r))
+            }
         }
-        .buttonStyle(.plain)
+    }
+}
+
+/// One repo of a multi-repo workspace, pushed from its row: the same page a single-repo workspace shows inline.
+struct RepoPageView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.push) private var push
+    @Environment(\.openURL) private var openURL
+    let workspace: WorkspaceRef
+    let repo: String
+
+    var body: some View {
+        let ws = store.workspace(workspace)
+        Group {
+            if let ws {
+                Page { RepoDetail(ws: ws, repo: repo) }
+                    .refreshable { store.loadRepoOverview(workspace, repo, fresh: true) }
+            } else {
+                EmptyState(icon: "folder", title: "Workspace not found", detail: "It may have been archived or deleted.")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(T.canvas.ignoresSafeArea())
+        .floatingHeader { BackButton() } center: {
+            HeaderTitle(title: repo.repoName, subtitle: ws?.name)
+        } trailing: {
+            if let ws {
+                CircleMenu(icon: "more-horiz", label: "Repo actions",
+                           items: workspaceMenuItems(ws, store: store, push: push, openURL: openURL, repo: repo) { _ in })
+            } else {
+                HeaderSpacer()
+            }
+        }
+        .environment(\.machine, workspace.machine)
     }
 }
 

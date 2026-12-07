@@ -9,6 +9,7 @@ import type { RawData } from "ws";
 import type {
   AckFrame, ClientFrame, CommandName, GithubAccount, HelloFrame, KeepAwakeState, MachineStatus, ReadinessCheck, ServerFrame, StateFrame, ToolStatus, TypedCommandFrame, WorkerCliStatus,
 } from "../contract/index.ts";
+import type { Workspace } from "../contract/index.ts";
 import { parseClientFrame } from "../contract/index.ts";
 import { systemClock } from "../core/clock.ts";
 import { CommandRefused } from "../core/refusal.ts";
@@ -73,6 +74,8 @@ export interface ServerOptions {
   readiness?: () => ReadinessCheck[];
   keepAwake?: () => KeepAwakeState | undefined;
   machineStatus?: () => MachineStatus | undefined;
+  /** Adds `host_status` to a workspace on its way to the app (snapshot and `workspace` state). */
+  decorateWorkspace?: (w: Workspace) => Workspace;
   githubLogin?: () => string | undefined;
   githubAccounts?: () => GithubAccount[] | undefined;
   tailnet?: Tailnet;
@@ -151,7 +154,7 @@ export function createServer(opts: ServerOptions): OasisServer {
       : {}),
     };
     const snap = buildSnapshot(store, machine, opts.workerClis, peers, opts.githubLogin?.(), opts.tools, opts.readiness, opts.keepAwake, opts.machineStatus, extras);
-    return snap;
+    return opts.decorateWorkspace ? { ...snap, workspaces: snap.workspaces.map(opts.decorateWorkspace) } : snap;
   };
 
   /** A fresh snapshot to every signed-in client, after the owner, devices or paired list changed. */
@@ -348,7 +351,8 @@ export function createServer(opts: ServerOptions): OasisServer {
           loopPort = (s.address() as AddressInfo).port;
           unsubs = [
             bus.on("state", (st) => {
-              for (const c of conns) if (c.authed) send(c, { type: "state", ...st });
+              const out = st.entity === "workspace" && st.value && opts.decorateWorkspace ? { ...st, value: opts.decorateWorkspace(st.value as Workspace) } : st;
+              for (const c of conns) if (c.authed) send(c, { type: "state", ...out });
             }),
           ];
           const done = () => resolve({ host: "127.0.0.1", port: loopPort });
