@@ -93,7 +93,7 @@ export async function waitUnloaded(ctx: CliContext, label: string, d: Domain): P
 
 /** The last exit code launchd reports for a loaded job; undefined when it never exited or is not loaded. */
 export async function jobLastExit(ctx: CliContext, label: string, d: Domain = "user"): Promise<number | undefined> {
-  const r = await ctx.runner.run("launchctl", ["print", `${target(ctx, d)}/${label}`]);
+  const r = await ctx.runner.run("launchctl", ["print", `${target(ctx, d)}/${label}`], { timeoutMs: 10_000 });
   if (r.code !== 0) return undefined;
   const m = /last exit code = (-?\d+)/.exec(r.stdout);
   return m ? Number(m[1]) : undefined;
