@@ -6,7 +6,7 @@ import { flagStr, flagValues } from "./args.ts";
 import type { Args } from "./args.ts";
 import { readConfig } from "./config.ts";
 import type { CliContext } from "./context.ts";
-import { resolveHostChoice } from "./hostsCmd.ts";
+import { applyHostChoice, resolveHostChoice } from "./hostsCmd.ts";
 import { listWorkspaces, workspaceCommand } from "./wsStore.ts";
 import { expandPath, moveToTrash, NAME_RE, SLUG_RE, slugify } from "../workspace/manager.ts";
 import { localWork } from "../workspace/local.ts";
@@ -16,12 +16,6 @@ const USAGE = `usage: oasis workspace new <name> [--repo owner/name ...] [--crea
          (new and add: --claude|--no-claude --agy|--no-agy, else asked)
        oasis workspace list
        oasis workspace remove <name> [--delete]`;
-
-/** `workspace.create` set the hosts up; say which. */
-function hostLines(io: CliContext["io"], choice: { claude: boolean; agy: boolean }): void {
-  if (choice.claude) io.say("claude host on");
-  if (choice.agy) io.say("agy host on");
-}
 
 async function create(ctx: CliContext, args: Args, nameArg: string | undefined): Promise<number> {
   const { io } = ctx;
@@ -34,7 +28,7 @@ async function create(ctx: CliContext, args: Args, nameArg: string | undefined):
   for (const r of repos) if (!SLUG_RE.test(r)) return (io.say(`repo must be "owner/name": ${r}`), 1);
   if (created && (!SLUG_RE.test(created) || !NAME_RE.test(created.split("/")[1]!))) return (io.say(`repo must be "owner/name": ${created}`), 1);
   const choice = await resolveHostChoice(ctx, args, config);
-  const made = await workspaceCommand(ctx, "workspace.create", { name: nameArg, source: { kind: "empty" }, hosts: choice });
+  const made = await workspaceCommand(ctx, "workspace.create", { name: nameArg, source: { kind: "empty" } });
   if (!made.ok) return (io.say(made.error ?? "workspace.create failed"), 1);
   let added = 0;
   const jobs = [...repos.map((repo) => ({ repo, create: false })), ...(created ? [{ repo: created, create: true }] : [])];
@@ -51,7 +45,7 @@ async function create(ctx: CliContext, args: Args, nameArg: string | undefined):
   }
   const ws = listWorkspaces(ctx).find((w) => w.id === id);
   io.say(`workspace ${id}: ${ws?.folder ?? ""}`);
-  hostLines(io, choice);
+  await applyHostChoice(ctx, id, choice);
   return 0;
 }
 
@@ -67,10 +61,10 @@ async function add(ctx: CliContext, args: Args, pathArg: string | undefined): Pr
   if (taken && taken.folder !== path) return (io.say(`workspace name ${id} is used by ${taken.folder}; pass --name`), 1);
   if (taken) return (io.say(`workspace ${id}: ${path} (already registered)`), 0);
   const choice = await resolveHostChoice(ctx, args, config);
-  const r = await workspaceCommand(ctx, "workspace.create", { name, source: { kind: "folder", path }, hosts: choice });
+  const r = await workspaceCommand(ctx, "workspace.create", { name, source: { kind: "folder", path } });
   if (!r.ok) return (io.say(r.error ?? "workspace.create failed"), 1);
   io.say(`workspace ${id}: ${path}`);
-  hostLines(io, choice);
+  await applyHostChoice(ctx, id, choice);
   return 0;
 }
 

@@ -4,11 +4,11 @@
 import { Box, Text } from "ink";
 import { useEffect, useState } from "react";
 import { runCli } from "../../cli/main.ts";
-import { workspaceCommand } from "../../cli/wsStore.ts";
-import type { WorkspaceHostStatus } from "../../contract/index.ts";
+import { listGithubRepos, workspaceCommand } from "../../cli/wsStore.ts";
+import type { GithubRepo, WorkspaceHostStatus } from "../../contract/index.ts";
 import { useLoad, workspaceRows, type WorkspaceRow } from "../data.ts";
 import { runCommand, runJob, useServices } from "../services.ts";
-import { Choose, Dim, Legend, Rows, TextField, Title, useKeys, useScreenSize, useSelection } from "../ui.tsx";
+import { Choose, Dim, FilterList, Legend, Rows, TextField, Title, useKeys, useScreenSize, useSelection } from "../ui.tsx";
 
 type Kind = "github" | "create" | "folder";
 /** Width of a host column: fits an 80-column terminal beside the nav. */
@@ -23,10 +23,36 @@ const KINDS: { kind: Kind; label: string }[] = [
 type Mode =
   | { k: "list" }
   | { k: "kind" }
-  | { k: "name"; kind: Kind }
+  | { k: "pick" }
+  | { k: "name"; kind: Kind; repos?: string[] }
   | { k: "source"; kind: Kind; name: string }
   | { k: "rename"; ws: WorkspaceRow }
   | { k: "actions"; ws: WorkspaceRow };
+
+/** The GitHub repo picker: loads the owner's repos, newest first, and filters as they type. */
+function RepoPick({ onPick, onType, onCancel }: { onPick: (repos: string[]) => void; onType: () => void; onCancel: () => void }) {
+  const svc = useServices();
+  const [state, setState] = useState<{ repos: GithubRepo[]; error?: string } | undefined>();
+  useEffect(() => {
+    let dead = false;
+    void listGithubRepos(svc.ctx).then((r) => !dead && setState(r));
+    return () => void (dead = true);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <FilterList
+      title="Clone which repos?"
+      items={state?.repos ?? []}
+      label={(r) => `${r.id}${r.private ? "  private" : ""}`}
+      keyOf={(r) => r.id}
+      multi
+      height={7}
+      note={state === undefined ? "Loading repos…" : (state.error ?? (state.repos.length === 0 ? "No repos found" : undefined))}
+      extra={[{ label: "Type owner/name…", run: onType }]}
+      onPick={(rs) => onPick(rs.map((r) => r.id))}
+      onCancel={onCancel}
+    />
+  );
+}
 
 /** One host's state in a few words: off, on and running, or why it is down. */
 export function hostWord(s: WorkspaceHostStatus["claude"] | WorkspaceHostStatus["agy"] | undefined, on: boolean | undefined): { text: string; color?: string; dim?: boolean } {
@@ -111,12 +137,12 @@ export function Workspaces() {
   const submitSource = (kind: Kind, name: string, value: string) => {
     list();
     const v = value.trim();
-    if (kind === "github") {
-      const repos = v.split(/[\s,]+/).filter(Boolean);
-      return void runCommand(svc, `New workspace ${name}`, ["workspace", "new", name, ...(repos.length > 0 ? ["--repo", ...repos] : [])]);
-    }
     if (kind === "create") return void runCommand(svc, `New workspace ${name}`, ["workspace", "new", name, "--create", v]);
     return void runCommand(svc, `Add folder ${v}`, ["workspace", "add", v, ...(name ? ["--name", name] : [])]);
+  };
+  const submitRepos = (name: string, repos: string[]) => {
+    list();
+    void runCommand(svc, `New workspace ${name}`, ["workspace", "new", name, ...(repos.length > 0 ? ["--repo", ...repos] : [])]);
   };
 
   return (
@@ -159,18 +185,34 @@ export function Workspaces() {
             onCancel={list}
           />
         ) : null}
-        {mode.k === "kind" ? <Choose title="New workspace" items={KINDS} label={(k) => k.label} onPick={(k) => setMode({ k: "name", kind: k.kind })} onCancel={list} /> : null}
+        {mode.k === "kind" ? <Choose title="New workspace" items={KINDS} label={(k) => k.label} onPick={(k) => setMode(k.kind === "github" ? { k: "pick" } : { k: "name", kind: k.kind })} onCancel={list} /> : null}
+        {mode.k === "pick" ? (
+          <RepoPick
+            onPick={(repos) => setMode({ k: "name", kind: "github", repos })}
+            onType={() => setMode({ k: "source", kind: "github", name: "" })}
+            onCancel={list}
+          />
+        ) : null}
         {mode.k === "name" ? (
           <TextField
             label={mode.kind === "folder" ? "Name (blank: the folder's name):" : "Name:"}
-            onSubmit={(name) => (name.trim() === "" && mode.kind !== "folder" ? list() : setMode({ k: "source", kind: mode.kind, name: name.trim() }))}
+            {...(mode.repos?.[0] ? { initial: mode.repos[0].split("/")[1] ?? "" } : {})}
+            onSubmit={(name) => {
+              const n = name.trim();
+              if (mode.repos) return n === "" ? list() : submitRepos(n, mode.repos);
+              return n === "" && mode.kind !== "folder" ? list() : setMode({ k: "source", kind: mode.kind, name: n });
+            }}
             onCancel={list}
           />
         ) : null}
         {mode.k === "source" ? (
           <TextField
             label={mode.kind === "github" ? "Repos (owner/name, space separated):" : mode.kind === "create" ? "New repo (owner/name, private):" : "Folder path:"}
-            onSubmit={(v) => submitSource(mode.kind, mode.name, v)}
+            onSubmit={(v) => {
+              if (mode.kind !== "github") return submitSource(mode.kind, mode.name, v);
+              const repos = v.split(/[\s,]+/).filter(Boolean);
+              return repos.length === 0 ? list() : setMode({ k: "name", kind: "github", repos });
+            }}
             onCancel={list}
           />
         ) : null}
