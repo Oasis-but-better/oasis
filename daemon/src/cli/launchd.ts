@@ -4,7 +4,7 @@
 import { chownSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import type { CliContext } from "./context.ts";
-import { LAUNCHD_LABEL } from "./paths.ts";
+import { LAUNCHD_LABEL, UPDATE_LABEL } from "./paths.ts";
 import { cliEntry } from "./slots.ts";
 import { isCellarPinned } from "./stableNode.ts";
 
@@ -142,9 +142,10 @@ export async function autostartOff(ctx: CliContext): Promise<{ ok: boolean; mess
   return { ok: true, message: "autostart off" };
 }
 
-// ---- stale node paths ----
+// ---- stale node paths and entries ----
 
 const FIRST_ARG = /(<key>ProgramArguments<\/key>\s*<array>\s*<string>)([^<]*)(<\/string>)/;
+const SECOND_ARG = /(<key>ProgramArguments<\/key>\s*<array>\s*<string>[^<]*<\/string>\s*<string>)([^<]*)(<\/string>)/;
 const unesc = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
 export interface StalePlist {
@@ -152,11 +153,22 @@ export interface StalePlist {
   label: string;
   /** The node path the plist runs now. */
   node: string;
+  /** The node path is stale: the binary is gone or pinned to a Cellar version other than `ctx.nodePath`. */
+  nodeStale: boolean;
   /** The binary is gone, rather than only pinned to a Cellar version. */
   missing: boolean;
+  /** Set when the job runs a `main.js` other than `cliEntry(ctx)`: the one it runs now. */
+  entry?: string;
 }
 
-/** Oasis LaunchAgents (`com.oasis.*`, `dev.oasis.*`) whose program is a node binary that is gone or pinned to a Cellar version other than `ctx.nodePath`. */
+/** The root a plist belongs to: its OASIS_HOME, else the default `~/.oasis`. */
+function plistRoot(ctx: CliContext, xml: string): string {
+  const m = /<key>OASIS_HOME<\/key>\s*<string>([^<]*)<\/string>/.exec(xml);
+  return m ? unesc(m[1]!) : join(ctx.paths.userHome, ".oasis");
+}
+
+/** Oasis LaunchAgents (`com.oasis.*`, `dev.oasis.*`) with a stale program: a node binary that is gone or pinned to a Cellar version other than `ctx.nodePath`,
+ *  or (the daemon and update jobs of this root only) a `main.js` other than the installed build's `cliEntry(ctx)`, such as an old source-clone build. */
 export function stalePlists(ctx: CliContext): StalePlist[] {
   let names: string[];
   try {
@@ -164,25 +176,38 @@ export function stalePlists(ctx: CliContext): StalePlist[] {
   } catch {
     return [];
   }
+  const want = cliEntry(ctx);
+  const slotted = want.startsWith(ctx.paths.app.current);
   const out: StalePlist[] = [];
   for (const name of names.filter((n) => /^(com|dev)\.oasis\..*\.plist$/.test(n))) {
     const file = join(ctx.paths.launchAgents, name);
-    const m = FIRST_ARG.exec(readFileSync(file, "utf8"));
+    const label = name.slice(0, -".plist".length);
+    const xml = readFileSync(file, "utf8");
+    const m = FIRST_ARG.exec(xml);
     const node = m ? unesc(m[2]!) : "";
-    if (!node.startsWith("/") || basename(node) !== "node" || node === ctx.nodePath) continue;
     const missing = !existsSync(node);
-    if (missing || isCellarPinned(node)) out.push({ file, label: name.slice(0, -".plist".length), node, missing });
+    const nodeStale = node.startsWith("/") && basename(node) === "node" && node !== ctx.nodePath && (missing || isCellarPinned(node));
+    let entry: string | undefined;
+    if (slotted && (label === LAUNCHD_LABEL || label === UPDATE_LABEL) && plistRoot(ctx, xml) === ctx.paths.root) {
+      const e = SECOND_ARG.exec(xml);
+      const cur = e ? unesc(e[2]!) : "";
+      if (cur.startsWith("/") && cur.endsWith("/dist/cli/main.js") && cur !== want) entry = cur;
+    }
+    if (nodeStale || entry) out.push({ file, label, node, nodeStale, missing: nodeStale && missing, ...(entry ? { entry } : {}) });
   }
   return out;
 }
 
-/** Point every stale plist at `ctx.nodePath` and reload the jobs that were loaded.
+/** Point every stale plist at `ctx.nodePath` and `cliEntry(ctx)` and reload the jobs that were loaded (bootout, bootstrap: RunAtLoad starts it on the new build).
  *  The job this process runs in (XPC_SERVICE_NAME) is not booted out from inside: its plist is rewritten and a detached
  *  script reloads it once this process and its parent (the CLI that ran `update --finish`) have exited. */
 export async function healPlists(ctx: CliContext): Promise<string[]> {
   const out: string[] = [];
   for (const p of stalePlists(ctx)) {
-    writeFileSync(p.file, readFileSync(p.file, "utf8").replace(FIRST_ARG, (_m, a: string, _o: string, c: string) => `${a}${esc(ctx.nodePath)}${c}`));
+    let xml = readFileSync(p.file, "utf8");
+    if (p.nodeStale) xml = xml.replace(FIRST_ARG, (_m, a: string, _o: string, c: string) => `${a}${esc(ctx.nodePath)}${c}`);
+    if (p.entry) xml = xml.replace(SECOND_ARG, (_m, a: string, _o: string, c: string) => `${a}${esc(cliEntry(ctx))}${c}`);
+    writeFileSync(p.file, xml);
     if (await jobLoaded(ctx, p.label)) {
       const dom = target(ctx, "user");
       if (ctx.env.XPC_SERVICE_NAME === p.label) {
@@ -196,7 +221,8 @@ export async function healPlists(ctx: CliContext): Promise<string[]> {
         await ctx.runner.run("launchctl", ["bootstrap", dom, p.file]);
       }
     }
-    out.push(`${p.label}: node ${p.node} -> ${ctx.nodePath}`);
+    if (p.nodeStale) out.push(`${p.label}: node ${p.node} -> ${ctx.nodePath}`);
+    if (p.entry) out.push(`${p.label}: entry ${p.entry} -> ${cliEntry(ctx)}`);
   }
   return out;
 }
