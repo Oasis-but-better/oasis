@@ -291,6 +291,19 @@ describe("workspace hosts never fail the creation", () => {
     expect(existsSync(folderOf(ctx, "pebble"))).toBe(true);
   });
 
+  it("agy only in ~/.local/bin (not on PATH) counts as installed: its question is asked", async () => {
+    const asked: string[] = [];
+    const io = { ...scriptedIo(), confirm: async (q: string) => (asked.push(q), false) };
+    const r = fakeRunner((cmd, args) => (cmd === "agy" ? absent : healthyMac(cmd, args, {})));
+    const ctx = makeCtx(root.dir(), r, io);
+    mkdirSync(join(ctx.paths.userHome, ".local", "bin"), { recursive: true });
+    writeFileSync(join(ctx.paths.userHome, ".local", "bin", "agy"), "");
+    writeConfig(ctx.paths, { ...defaultConfig(), hosts: { claude: true, agy: true } });
+    expect(await runCli(["workspace", "new", "pebble"], ctx)).toBe(0);
+    expect(asked.some((q) => q.includes("Antigravity"))).toBe(true);
+    expect(io.out.some((l) => l.startsWith("Antigravity host skipped"))).toBe(false);
+  });
+
   it("--agy with agy missing: the host fails, the workspace stays, exit 0 with a warning", async () => {
     const r = fakeRunner((cmd, args) => (cmd === "agy" ? absent : healthyMac(cmd, args, {})));
     const io = scriptedIo();

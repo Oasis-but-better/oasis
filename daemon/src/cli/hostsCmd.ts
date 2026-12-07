@@ -18,9 +18,9 @@ export interface HostChoice {
 const HOST_NAMES = { claude: "Claude", agy: "Antigravity" } as const;
 const QUESTIONS = { claude: "Run a Claude Code remote-control host for this workspace?", agy: "Offer this workspace to Antigravity remote control?" } as const;
 
-/** Is the agent's CLI on this Mac? `--version` has no side effects. */
+/** Is the agent's CLI on this Mac (PATH or ~/.local/bin)? `--version` has no side effects. */
 async function installed(ctx: CliContext, name: "claude" | "agy"): Promise<boolean> {
-  return !(await ctx.runner.run(name, ["--version"], { timeoutMs: 20_000 })).notFound;
+  return !(await runTool(ctx.runner, ctx.paths.userHome, name, ["--version"], { timeoutMs: 20_000 })).notFound;
 }
 
 export interface HostPlan extends HostChoice {
