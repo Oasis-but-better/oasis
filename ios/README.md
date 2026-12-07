@@ -63,6 +63,7 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 | `Sources/Machines.swift` | Link state, Mac detail line, `macsNeedingAttention` (Settings badge), revoke/forget |
 | `Sources/NewWorkspace.swift` | Multi-select GitHub repo picker (`github.repos`), New Repo builder, live Mac `HostFolderPicker` (`fs.browse`), and live creation progress |
 | `Sources/Workspace.swift` | Workspace root view (`RepoView` + `AttachGitHubSheet` for linking local folders to GitHub) |
+| `Sources/Agents.swift` | The workspace page's Agents section: Claude Code and Antigravity switches (`workspace.update` `hosts`), status from `host_status`, Open in Claude / Antigravity |
 | `Sources/WorkspaceManagement.swift` | Workspace settings (rename, folder path, check commands, `AddRepoSheet`, archive, safe `DeleteWorkspaceSheet` with `workspace.inspect`) |
 | `Sources/Repos.swift` | `RepoHub`, live repo overview, `repo.fetch`/`pull`/`checkout`, local Mac test runner (`repo.run_check`), PR list, & PR merge/close |
 | `Sources/Files.swift` | `FileHub`, live workspace file browser (`fs.list`) and chunked file download (`fs.read`), `FilePreviewView` (text panes, else Quick Look), quiet file icons |

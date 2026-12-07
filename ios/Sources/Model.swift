@@ -630,9 +630,8 @@ final class AppStore {
     func createWorkspace(name: String, source: JSON, machine: String, claude: Bool = false, agy: Bool = false) async throws -> String {
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
         let m = liveMachine(machine)
-        var args: [String: JSON] = ["name": .string(name), "source": source]
-        if claude || agy { args["hosts"] = .obj(["claude": .bool(claude), "agy": .bool(agy)]) }
-        let result = try await live.commandAsync("workspace.create", .obj(args), machine: m, timeoutSeconds: 180)
+        let hosts: JSON? = (claude || agy) ? .obj(["claude": .bool(claude), "agy": .bool(agy)]) : nil
+        let result = try await live.commandAsync("workspace.create", .obj(["name": .string(name), "source": source, "hosts": hosts]), machine: m, timeoutSeconds: 180)
         return result?["workspace"]?.string ?? name.lowercased().replacingOccurrences(of: " ", with: "-")
     }
 
