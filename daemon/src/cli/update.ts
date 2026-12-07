@@ -5,6 +5,7 @@
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CliContext } from "./context.ts";
+import { GH_FIX, gitNet } from "./gitNet.ts";
 import type { RunResult } from "./runner.ts";
 import { idleSlot, liveSlot, pointCurrent, readState, writeState } from "./slots.ts";
 import type { Slot } from "./slots.ts";
@@ -87,8 +88,8 @@ async function updateLocked(ctx: CliContext, opts: UpdateOptions): Promise<Updat
   if (!existsSync(source)) return fail(`source clone not found: ${source}`);
 
   if (!opts.noFetch) {
-    const f = await git(["fetch", "origin"]);
-    if (f.code !== 0) return fail(`git fetch failed: ${tail(f)}`);
+    const f = await gitNet(ctx, ["-C", source, "fetch", "origin"]);
+    if (f.code !== 0) return fail(`git fetch failed: ${tail(f)}. ${GH_FIX}`);
   }
   const rev = await git(["rev-parse", "--verify", `${ref}^{commit}`]);
   if (rev.code !== 0) return fail(`cannot resolve ${ref}: ${tail(rev)}`);

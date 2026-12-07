@@ -1,11 +1,12 @@
 // launchd jobs: plist generation (pure), then write + load. Used for the update schedule,
 // the Claude hosts (LaunchAgents) and the power tick (LaunchDaemon).
 
-import { chownSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { chownSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, sep } from "node:path";
 import type { CliContext } from "./context.ts";
 import { LAUNCHD_LABEL } from "./paths.ts";
 import { cliEntry } from "./slots.ts";
+import { isCellarPinned } from "./stableNode.ts";
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -139,4 +140,63 @@ export async function autostartOn(ctx: CliContext): Promise<{ ok: boolean; messa
 export async function autostartOff(ctx: CliContext): Promise<{ ok: boolean; message: string }> {
   await removeJob(ctx, ctx.paths.plist, LAUNCHD_LABEL);
   return { ok: true, message: "autostart off" };
+}
+
+// ---- stale node paths ----
+
+const FIRST_ARG = /(<key>ProgramArguments<\/key>\s*<array>\s*<string>)([^<]*)(<\/string>)/;
+const unesc = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
+export interface StalePlist {
+  file: string;
+  label: string;
+  /** The node path the plist runs now. */
+  node: string;
+  /** The binary is gone, rather than only pinned to a Cellar version. */
+  missing: boolean;
+}
+
+/** Oasis LaunchAgents (`com.oasis.*`, `dev.oasis.*`) whose program is a node binary that is gone or pinned to a Cellar version other than `ctx.nodePath`. */
+export function stalePlists(ctx: CliContext): StalePlist[] {
+  let names: string[];
+  try {
+    names = readdirSync(ctx.paths.launchAgents);
+  } catch {
+    return [];
+  }
+  const out: StalePlist[] = [];
+  for (const name of names.filter((n) => /^(com|dev)\.oasis\..*\.plist$/.test(n))) {
+    const file = join(ctx.paths.launchAgents, name);
+    const m = FIRST_ARG.exec(readFileSync(file, "utf8"));
+    const node = m ? unesc(m[2]!) : "";
+    if (!node.startsWith("/") || basename(node) !== "node" || node === ctx.nodePath) continue;
+    const missing = !existsSync(node);
+    if (missing || isCellarPinned(node)) out.push({ file, label: name.slice(0, -".plist".length), node, missing });
+  }
+  return out;
+}
+
+/** Point every stale plist at `ctx.nodePath` and reload the jobs that were loaded.
+ *  The job this process runs in (XPC_SERVICE_NAME) is not booted out from inside: its plist is rewritten and a detached
+ *  script reloads it once this process has exited. */
+export async function healPlists(ctx: CliContext): Promise<string[]> {
+  const out: string[] = [];
+  for (const p of stalePlists(ctx)) {
+    writeFileSync(p.file, readFileSync(p.file, "utf8").replace(FIRST_ARG, (_m, a: string, _o: string, c: string) => `${a}${esc(ctx.nodePath)}${c}`));
+    if (await jobLoaded(ctx, p.label)) {
+      const dom = target(ctx, "user");
+      if (ctx.env.XPC_SERVICE_NAME === p.label) {
+        const q = (x: string) => `'${x.replace(/'/g, "'\\''")}'`;
+        const script = `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; sleep 2; launchctl bootout ${q(`${dom}/${p.label}`)}; launchctl bootstrap ${q(dom)} ${q(p.file)}`;
+        mkdirSync(ctx.paths.logs, { recursive: true });
+        ctx.spawnDetached("/bin/sh", ["-c", script], join(ctx.paths.logs, "reload.log"), ctx.env);
+      } else {
+        await ctx.runner.run("launchctl", ["bootout", `${dom}/${p.label}`]);
+        await waitUnloaded(ctx, p.label, "user");
+        await ctx.runner.run("launchctl", ["bootstrap", dom, p.file]);
+      }
+    }
+    out.push(`${p.label}: node ${p.node} -> ${ctx.nodePath}`);
+  }
+  return out;
 }

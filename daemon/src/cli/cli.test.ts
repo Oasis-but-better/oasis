@@ -12,10 +12,11 @@ import { Store } from "../store/index.ts";
 import type { CliContext } from "./context.ts";
 import { startDaemon } from "../daemon/daemon.ts";
 import { runDoctor } from "./doctor.ts";
-import { plistContent } from "./launchd.ts";
+import { healPlists, plistContent } from "./launchd.ts";
 import { COMMAND_HELP } from "./help.ts";
 import { runCli } from "./main.ts";
 import { realRunner } from "./runner.ts";
+import { stableNodePath } from "./stableNode.ts";
 import { runSetup } from "./setup.ts";
 import { BACKUP_SUFFIX, trustAgyWorkspace, trustClaudeWorkspace } from "./trust.ts";
 import { absent, bad, fakeRunner, healthyMac, makeCtx, ok, scriptedIo, tmpRoot } from "./testkit.ts";
@@ -433,12 +434,135 @@ describe("oasis update", () => {
     expect(lines).not.toContain("brew upgrade --formula gh");
     expect(lines).toContain("brew upgrade --cask tailscale");
     expect(lines).toContain("claude update");
-    expect(lines).toContain(`git -C ${join(ctx.paths.userHome, "skills")} pull --ff-only`);
+    expect(lines).toContain(`git -c credential.helper= -c credential.helper=!gh auth git-credential -C ${join(ctx.paths.userHome, "skills")} pull --ff-only`);
     expect(lines.some((l) => l.startsWith("bash ") && l.includes("skills-link.sh"))).toBe(true);
     const text = io.out.join("\n");
     expect(text).toContain("brew upgrade failed: git (conflict)");
     expect(text).toContain("agy: not installed, skipped");
     expect(text).toContain("build left no");
+  });
+});
+
+describe("oasis update: node path, git, brew", () => {
+  const skillsDir = (ctx: CliContext) => join(ctx.paths.userHome, "skills");
+
+  it("stableNodePath maps a Cellar path to the stable link, else keeps it", () => {
+    const cellar = "/opt/homebrew/Cellar/node/25.8.1_1/bin/node";
+    expect(stableNodePath(cellar, (p) => p === "/opt/homebrew/opt/node/bin/node")).toBe("/opt/homebrew/opt/node/bin/node");
+    expect(stableNodePath(cellar, (p) => p === "/opt/homebrew/bin/node")).toBe("/opt/homebrew/bin/node");
+    expect(stableNodePath(cellar, () => false)).toBe(cellar);
+    expect(stableNodePath("/usr/local/bin/node", () => true)).toBe("/usr/local/bin/node");
+    expect(stableNodePath("/usr/local/Cellar/node@22/22.1.0/bin/node", (p) => p === "/usr/local/opt/node@22/bin/node")).toBe("/usr/local/opt/node@22/bin/node");
+  });
+
+  it("skills pull never prompts and uses gh when signed in", async () => {
+    const r = fakeRunner((cmd) => (cmd === "git" ? bad("remote: Invalid username or token") : undefined));
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), r, io);
+    mkdirSync(skillsDir(ctx), { recursive: true });
+    await runCli(["update", "--no-fetch"], ctx);
+    const pull = r.calls.find((c) => c.cmd === "git" && c.args.includes("pull"))!;
+    expect(pull.opts.env?.GIT_TERMINAL_PROMPT).toBe("0");
+    expect(pull.opts.env?.GIT_SSH_COMMAND).toBe("ssh -o BatchMode=yes");
+    expect(pull.args.slice(0, 4)).toEqual(["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]);
+    expect(io.out.join("\n")).toMatch(/skills: git pull failed: .*Invalid username or token\. Fix: run gh auth login/);
+  });
+
+  it("without gh sign-in, git keeps the user's helper but still never prompts", async () => {
+    const r = fakeRunner((cmd, a) => (cmd === "gh" && a[0] === "auth" ? bad("not logged in") : undefined));
+    const ctx = makeCtx(root.dir(), r);
+    mkdirSync(skillsDir(ctx), { recursive: true });
+    await runCli(["update", "--no-fetch"], ctx);
+    const pull = r.calls.find((c) => c.cmd === "git" && c.args.includes("pull"))!;
+    expect(pull.args).toEqual(["-C", skillsDir(ctx), "pull", "--ff-only"]);
+    expect(pull.opts.env?.GIT_TERMINAL_PROMPT).toBe("0");
+  });
+
+  it("a brew link-step failure with the new version in place is a warning", async () => {
+    const prefix = join(root.dir(), "brew");
+    mkdirSync(join(prefix, "bin"), { recursive: true });
+    writeFileSync(join(prefix, "bin", "node"), "");
+    const r = fakeRunner((cmd, a) => {
+      if (cmd === "brew" && a[0] === "list") return a[2] === "node" ? ok() : bad("", 1);
+      if (cmd === "brew" && a[0] === "upgrade") return bad("Error: The brew link step did not complete successfully");
+      if (cmd === "brew" && a[0] === "outdated") return ok("");
+      if (cmd === "brew" && a[0] === "--prefix") return ok(prefix + "\n");
+      return undefined;
+    });
+    const io = scriptedIo();
+    await runCli(["update", "--no-fetch"], makeCtx(root.dir(), r, io));
+    const text = io.out.join("\n");
+    expect(text).not.toContain("brew upgrade failed");
+    expect(text).toContain("warning: node upgraded, but brew could not link all files. Fix: brew link --overwrite node");
+  });
+
+  it("a brew upgrade failure that is not link trouble stays a failure", async () => {
+    const r = fakeRunner((cmd, a) => (cmd === "brew" && a[0] === "upgrade" ? bad("conflict") : undefined));
+    const io = scriptedIo();
+    expect(await runCli(["update", "--no-fetch"], makeCtx(root.dir(), r, io))).toBe(1);
+    expect(io.out.join("\n")).toContain("brew upgrade failed");
+  });
+
+  it("says why before a cask upgrade can ask for sudo", async () => {
+    const r = fakeRunner((cmd, a) => (cmd === "brew" && a[0] === "list" ? (a[2] === "tailscale" ? ok() : bad("", 1)) : undefined));
+    const io = scriptedIo();
+    await runCli(["update", "--no-fetch"], makeCtx(root.dir(), r, io));
+    expect(io.out.join("\n")).toContain("brew: upgrading tailscale may ask for your password (sudo)");
+  });
+
+  it("update repoints plists with a missing or Cellar-pinned node, and doctor fails on a missing one", async () => {
+    const r = fakeRunner((cmd, a, o) => (cmd === "launchctl" && a[0] === "print" && !a[1]!.endsWith("com.oasis.daemon") ? bad("not loaded", 113) : cmd === "launchctl" && a[0] === "print" ? ok() : healthyMac(cmd, a, o)));
+    const ctx = makeCtx(root.dir(), r, scriptedIo(), { nodePath: "/opt/homebrew/opt/node/bin/node" });
+    mkdirSync(ctx.paths.launchAgents, { recursive: true });
+    const gone = join(ctx.paths.launchAgents, "com.oasis.daemon.plist");
+    const sched = join(ctx.paths.launchAgents, "dev.oasis.update.plist");
+    const host = join(ctx.paths.launchAgents, "dev.oasis.claude.ws.plist");
+    const plist = (first: string) => `<plist><dict><key>ProgramArguments</key>\n<array>\n<string>${first}</string>\n<string>x</string></array></dict></plist>`;
+    writeFileSync(gone, plist("/opt/homebrew/Cellar/node/25.8.1_1/bin/node"));
+    writeFileSync(sched, plist("/opt/homebrew/Cellar/node/25.8.1_1/bin/node"));
+    writeFileSync(host, plist("/usr/bin/env"));
+    const io = scriptedIo();
+    const dctx = { ...ctx, io };
+    await runDoctor(dctx);
+    expect(io.out.join("\n")).toContain("com.oasis.daemon runs /opt/homebrew/Cellar/node/25.8.1_1/bin/node, which is gone");
+    expect(io.out.join("\n")).toContain("Run: oasis update");
+    await runCli(["update", "--no-fetch"], ctx);
+    const l = r.lines();
+    expect(l).toContain("launchctl bootout gui/501/com.oasis.daemon");
+    expect(l.some((x) => x.startsWith("launchctl bootstrap gui/501 ") && x.endsWith("com.oasis.daemon.plist"))).toBe(true);
+    expect(readFileSync(gone, "utf8")).toContain("<string>/opt/homebrew/opt/node/bin/node</string>");
+    expect(readFileSync(gone, "utf8")).toContain("<string>x</string>");
+    expect(readFileSync(host, "utf8")).toContain("<string>/usr/bin/env</string>");
+    expect(readFileSync(sched, "utf8")).toContain("<string>/opt/homebrew/opt/node/bin/node</string>");
+    expect(l.some((x) => x.includes("dev.oasis.update") && /bootout|bootstrap/.test(x))).toBe(false);
+  });
+
+  it("a job does not boot itself out; a detached script reloads it after exit", async () => {
+    const r = fakeRunner((cmd, a) => (cmd === "launchctl" && a[0] === "print" ? ok() : undefined));
+    const spawned: string[][] = [];
+    const ctx = makeCtx(root.dir(), r, scriptedIo(), { nodePath: "/opt/homebrew/opt/node/bin/node", spawnDetached: (c, a) => (spawned.push([c, ...a]), 1) });
+    ctx.env.XPC_SERVICE_NAME = "dev.oasis.update";
+    mkdirSync(ctx.paths.launchAgents, { recursive: true });
+    const file = join(ctx.paths.launchAgents, "dev.oasis.update.plist");
+    writeFileSync(file, "<plist><dict><key>ProgramArguments</key><array><string>/opt/homebrew/Cellar/node/25.8.1_1/bin/node</string></array></dict></plist>");
+    await healPlists(ctx);
+    expect(readFileSync(file, "utf8")).toContain("/opt/homebrew/opt/node/bin/node");
+    expect(r.lines().some((x) => x.startsWith("launchctl bootout"))).toBe(false);
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]![0]).toBe("/bin/sh");
+    expect(spawned[0]![2]).toMatch(/kill -0 \d+.*launchctl bootout 'gui\/501\/dev\.oasis\.update'.*launchctl bootstrap 'gui\/501'/);
+  });
+
+  it("doctor warns on a Cellar-pinned plist whose node still exists", async () => {
+    const node = join(root.dir(), "Cellar", "node", "25.8.1_1", "bin", "node");
+    mkdirSync(join(node, ".."), { recursive: true });
+    writeFileSync(node, "");
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), fakeRunner(healthyMac), io);
+    mkdirSync(ctx.paths.launchAgents, { recursive: true });
+    writeFileSync(join(ctx.paths.launchAgents, "com.oasis.daemon.plist"), `<plist><dict><key>ProgramArguments</key><array><string>${node}</string></array></dict></plist>`);
+    await runDoctor(ctx);
+    expect(io.out.join("\n")).toMatch(/\[warn\] job node\s+com\.oasis\.daemon is pinned to a Homebrew Cellar path/);
   });
 });
 

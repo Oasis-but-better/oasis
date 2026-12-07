@@ -16,7 +16,7 @@ npx vitest run         # or: ../scripts/verify.sh --full
 | `cli/main.ts`, `args.ts` | Command dispatch, argument parsing, readline prompts |
 | `cli/setup.ts`, `checks.ts` | `oasis setup`: tool checks, fixes, config, skills, power, hosts |
 | `cli/doctor.ts` | `oasis doctor` |
-| `cli/updateCmd.ts`, `update.ts`, `slots.ts` | `oasis update`; self-update into two slots (`~/.oasis/app`) |
+| `cli/updateCmd.ts`, `update.ts`, `slots.ts`, `gitNet.ts`, `stableNode.ts` | `oasis update`; self-update into two slots (`~/.oasis/app`). `stableNode.ts` maps a Homebrew Cellar node path to `<prefix>/opt/node/bin/node` for plists and spawns; `update` repoints stale job plists (`doctor` fails on a missing one). `gitNet.ts` runs network git with `GIT_TERMINAL_PROMPT=0` and gh as the credential helper when signed in |
 | `cli/skillsCmd.ts`, `../scripts/skills-link.sh` | `oasis skills`; the bash linker (repo from `OASIS_SKILLS_REPO`, default `~/skills`) |
 | `cli/workspaceCmd.ts`, `wsStore.ts`, `workspace/` | Workspaces in the daemon's store; clone or fork through `gh` (`GitHub.cloneRepo`); local-work check before a delete |
 | `cli/hosts.ts`, `hostsCmd.ts`, `trust.ts`, `launchd.ts` | Claude host LaunchAgents (`dev.oasis.claude.<workspace>`), agy host, trust files, plist generation. `createHostsControl` is the one implementation the CLI and the daemon share: `workspace.create\|update\|archive\|delete` call it, and the daemon reads `host_status` (one `launchctl list`, one `agy remote-control status`, log tails) once a minute |

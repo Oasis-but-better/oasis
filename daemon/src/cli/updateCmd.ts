@@ -1,13 +1,15 @@
 // `oasis update`: tools, agents, skills, then Oasis itself (restarting the daemon when it ran). Every step runs; a failed step makes the exit code 1.
 // `oasis update --schedule on|off` installs or removes the daily LaunchAgent `dev.oasis.update`.
 
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { flagStr } from "./args.ts";
 import type { Args } from "./args.ts";
 import { readConfig, skillsRepoPath } from "./config.ts";
 import { daemonRunning, restartDaemon } from "./daemonctl.ts";
 import type { CliContext } from "./context.ts";
-import { installJob, jobEnv, removeJob } from "./launchd.ts";
+import { GH_FIX, gitNet } from "./gitNet.ts";
+import { healPlists, installJob, jobEnv, removeJob } from "./launchd.ts";
 import { UPDATE_LABEL } from "./paths.ts";
 import { runSkills } from "./skillsCmd.ts";
 import { cliEntry } from "./slots.ts";
@@ -23,14 +25,31 @@ async function brewStep(ctx: CliContext): Promise<{ ok: boolean; message: string
   if ((await runner.run("brew", ["--version"])).notFound) return { ok: true, message: "brew: not installed, skipped" };
   const failed: string[] = [];
   const done: string[] = [];
+  const warned: string[] = [];
   for (const [kind, names] of [["--formula", BREW_FORMULAE], ["--cask", BREW_CASKS]] as const) {
     for (const n of names) {
       if ((await runner.run("brew", ["list", kind, n])).code !== 0) continue;
+      if (kind === "--cask") ctx.io.say(`brew: upgrading ${n} may ask for your password (sudo), because its installer needs admin rights`);
       const r = await runner.run("brew", ["upgrade", kind, n]);
-      (r.code === 0 ? done : failed).push(r.code === 0 ? n : `${n} (${tail(r.stderr)})`);
+      if (r.code === 0) done.push(n);
+      else if (kind === "--formula" && /link step/i.test(r.stderr) && (await upgradedAndLinked(ctx, n))) warned.push(n);
+      else failed.push(`${n} (${tail(r.stderr)})`);
     }
   }
-  return failed.length > 0 ? { ok: false, message: `brew upgrade failed: ${failed.join("; ")}` } : { ok: true, message: `brew: ${done.length > 0 ? `upgraded ${done.join(", ")}` : "nothing installed to upgrade"}` };
+  if (failed.length > 0) return { ok: false, message: `brew upgrade failed: ${failed.join("; ")}` };
+  const hint = warned.map((n) => `warning: ${n} upgraded, but brew could not link all files. Fix: brew link --overwrite ${n}`);
+  const base = `brew: ${done.length > 0 ? `upgraded ${done.join(", ")}` : warned.length > 0 ? "" : "nothing installed to upgrade"}`.trim();
+  return { ok: true, message: [base === "brew:" ? "" : base, ...hint].filter(Boolean).join("\n") };
+}
+
+/** The upgrade installed the new version and `<prefix>/bin/<formula>` resolves: only the link step had trouble. */
+async function upgradedAndLinked(ctx: CliContext, name: string): Promise<boolean> {
+  const outdated = await ctx.runner.run("brew", ["outdated", "--formula", name]);
+  if (outdated.code !== 0 || outdated.stdout.trim() !== "") return false;
+  const prefix = await ctx.runner.run("brew", ["--prefix"]);
+  const dir = prefix.stdout.trim();
+  if (prefix.code !== 0 || !dir) return false;
+  return existsSync(join(dir, "bin", name));
 }
 
 async function cliStep(ctx: CliContext, bin: string): Promise<{ ok: boolean; message: string }> {
@@ -41,8 +60,8 @@ async function cliStep(ctx: CliContext, bin: string): Promise<{ ok: boolean; mes
 
 async function skillsStep(ctx: CliContext): Promise<{ ok: boolean; message: string }> {
   const repo = skillsRepoPath(ctx.paths, readConfig(ctx.paths));
-  const pull = await ctx.runner.run("git", ["-C", repo, "pull", "--ff-only"]);
-  if (pull.code !== 0) return { ok: false, message: `skills: git pull failed: ${tail(pull.stderr || pull.stdout)}` };
+  const pull = await gitNet(ctx, ["-C", repo, "pull", "--ff-only"]);
+  if (pull.code !== 0) return { ok: false, message: `skills: git pull failed: ${tail(pull.stderr || pull.stdout)}. ${GH_FIX}` };
   const link = await runSkills(ctx, { repo, quiet: true });
   return link.code === 0 ? { ok: true, message: "skills: pulled and linked" } : { ok: false, message: `skills: link failed: ${tail(link.output)}` };
 }
@@ -70,6 +89,7 @@ export async function runUpdate(ctx: CliContext, args: Args): Promise<number> {
   const ref = flagStr(args, "--ref");
   const steps: [string, () => Promise<{ ok: boolean; message: string }>][] = [
     ["brew", () => brewStep(ctx)],
+    ["jobs", async () => ({ ok: true, message: (await healPlists(ctx)).map((l) => `job: repointed ${l}`).join("\n") })],
     ["claude", () => cliStep(ctx, "claude")],
     ["agy", () => cliStep(ctx, "agy")],
     ["skills", () => skillsStep(ctx)],
@@ -78,7 +98,7 @@ export async function runUpdate(ctx: CliContext, args: Args): Promise<number> {
   let code = 0;
   for (const [, run] of steps) {
     const r = await run();
-    ctx.io.say(r.message);
+    if (r.message) ctx.io.say(r.message);
     if (!r.ok) code = 1;
   }
   return code;
