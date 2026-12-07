@@ -136,25 +136,48 @@ async function loadedJobs(ctx: CliContext): Promise<Map<string, number | null>> 
 
 /** The hosts for one machine, over a CLI context. The CLI and the daemon both use it. */
 export function createHostsControl(ctx: CliContext): HostsControl {
-  return {
-    async apply(ws, change: WorkspaceHosts, others) {
-      const config = readConfig(ctx.paths);
+  // One apply or remove at a time: agy's check-and-stop must not interleave with another change.
+  let chain: Promise<unknown> = Promise.resolve();
+  const serial = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = chain.then(fn, fn);
+    chain = run.catch(() => undefined);
+    return run;
+  };
+  const applyNow = async (ws: Workspace, change: WorkspaceHosts, others: Workspace[], prev: WorkspaceHosts): Promise<void> => {
+    const config = readConfig(ctx.paths);
+    let claudeDone = false;
+    try {
       if (change.claude === true) {
         const r = await enableClaudeHost(ctx, entryOf(ws), config);
         if (!r.ok) throw new Error(r.message);
-      } else if (change.claude === false) await disableClaudeHost(ctx, ws.id);
+        claudeDone = true;
+      } else if (change.claude === false) {
+        await disableClaudeHost(ctx, ws.id);
+        claudeDone = true;
+      }
       if (change.agy === true) {
         const err = trustForAgy(ctx, ws.folder);
         if (err) throw new Error(err);
         const r = await ensureAgyRunning(ctx);
         if (!r.ok) throw new Error(r.message);
       } else if (change.agy === false) await stopAgyUnlessWanted(ctx, others);
-    },
+    } catch (e) {
+      // Undo the Claude step: back to what it was before this apply.
+      if (claudeDone) {
+        if (prev.claude === true) await enableClaudeHost(ctx, entryOf(ws), config).catch(() => undefined);
+        else await disableClaudeHost(ctx, ws.id).catch(() => undefined);
+      }
+      throw e;
+    }
+  };
+  return {
+    apply: (ws, change, others, prev = {}) => serial(() => applyNow(ws, change, others, prev)),
 
-    async remove(ws, others) {
-      await disableClaudeHost(ctx, ws.id).catch(() => undefined);
-      if (ws.hosts?.agy) await stopAgyUnlessWanted(ctx, others).catch(() => undefined);
-    },
+    remove: (ws, others) =>
+      serial(async () => {
+        await disableClaudeHost(ctx, ws.id).catch(() => undefined);
+        if (ws.hosts?.agy) await stopAgyUnlessWanted(ctx, others).catch(() => undefined);
+      }),
 
     async status(workspaces) {
       const claudeOn = workspaces.filter((w) => !w.archived && w.hosts?.claude === true);
@@ -173,7 +196,7 @@ export function createHostsControl(ctx: CliContext): HostsControl {
         const pid = jobs.get(claudeLabel(w.id));
         const running = on && typeof pid === "number";
         const log = on ? tail(logFile(ctx, w.id), 65_536) : "";
-        const url = claudeHostUrl(log);
+        const url = running ? claudeHostUrl(log) : undefined;
         const error = on && !running ? (/Workspace not trusted/.test(log.split("\n").slice(-50).join("\n")) ? "Workspace not trusted" : pid === undefined ? "Host not loaded" : undefined) : undefined;
         const agyWanted = !w.archived && w.hosts?.agy === true;
         out[w.id] = {

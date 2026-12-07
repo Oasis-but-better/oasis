@@ -99,9 +99,9 @@ export async function installJob(ctx: CliContext, plistFile: string, spec: Plist
     await waitUnloaded(ctx, spec.label, d);
   }
   const r = await ctx.runner.run("launchctl", ["bootstrap", target(ctx, d), plistFile]);
-  return r.code === 0
-    ? { ok: true, message: `${spec.label} loaded` }
-    : { ok: false, message: `launchctl bootstrap ${spec.label} failed: ${r.stderr.trim() || `exit ${r.code}`}` };
+  if (r.code === 0) return { ok: true, message: `${spec.label} loaded` };
+  rmSync(plistFile, { force: true });
+  return { ok: false, message: `launchctl bootstrap ${spec.label} failed: ${r.stderr.trim() || `exit ${r.code}`}` };
 }
 
 /** Unload and remove. A job that is not there is fine. */

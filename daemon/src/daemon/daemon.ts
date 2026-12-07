@@ -157,13 +157,19 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     // Host status: one poll for all workspaces, kept in memory. Snapshots read the cache, never launchctl.
     let hostStatus: Record<string, WorkspaceHostStatus> = {};
     const listWs = () => store.list<Workspace>("workspaces");
-    const decorate = (w: Workspace): Workspace => ({
-      ...w,
-      host_status: hostStatus[w.id] ?? {
-        claude: { on: w.hosts?.claude === true && !w.archived, running: false },
-        agy: { on: w.hosts?.agy === true && !w.archived, running: false },
-      },
-    });
+    // `on` comes from the stored flags (a change shows at once); `running` and the rest from the poll.
+    const decorate = (w: Workspace): Workspace => {
+      const c = hostStatus[w.id];
+      const claudeOn = w.hosts?.claude === true && !w.archived;
+      const agyOn = w.hosts?.agy === true && !w.archived;
+      return {
+        ...w,
+        host_status: {
+          claude: { ...(c?.claude ?? { running: false }), on: claudeOn, running: claudeOn && (c?.claude.running ?? false) },
+          agy: { ...(c?.agy ?? { running: false }), on: agyOn, running: agyOn && (c?.agy.running ?? false) },
+        },
+      };
+    };
     const readHosts = async (): Promise<void> => {
       if (!opts.hosts) return;
       const next = await opts.hosts.status(listWs());

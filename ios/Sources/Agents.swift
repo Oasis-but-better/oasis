@@ -87,8 +87,8 @@ struct AgentsSection: View {
                 agentRow(.agy)
             }
             HStack(spacing: 10) {
-                openButton(.claude)
-                openButton(.agy)
+                if ws.claude.running, ws.claude.url != nil { openButton(.claude) }
+                if ws.agy.running { openButton(.agy) }
             }
         }
         .environment(\.machine, ws.machine)

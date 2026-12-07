@@ -1,10 +1,11 @@
 // Host mechanics: placement, status from one launchctl list, log links, agy status. Fake runner, temp HOME.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Workspace } from "../contract/index.ts";
 import { claudeHostUrl, claudePlacement, createHostsControl } from "./hosts.ts";
+import type { Runner } from "./runner.ts";
 import { bad, fakeRunner, makeCtx, ok, tmpRoot } from "./testkit.ts";
 
 const root = tmpRoot();
@@ -55,6 +56,15 @@ describe("hosts status", () => {
     expect(r.lines().filter((l) => l.startsWith("agy"))).toEqual(["agy remote-control status"]);
   });
 
+  it("returns no link while the host is not running", async () => {
+    const r = fakeRunner((cmd, args) => (cmd === "launchctl" && args[0] === "list" ? ok("PID\tStatus\tLabel\n-\t1\tdev.oasis.claude.stale\n") : undefined));
+    const ctx = makeCtx(root.dir(), r);
+    mkdirSync(ctx.paths.logs, { recursive: true });
+    writeFileSync(join(ctx.paths.logs, "claude-stale.log"), "https://claude.ai/code?environment=env_old\n");
+    const st = await createHostsControl(ctx).status([ws("stale", { hosts: { claude: true } })]);
+    expect(st.stale!.claude.url).toBeUndefined();
+  });
+
   it("makes no calls when no host is on", async () => {
     const r = fakeRunner();
     await createHostsControl(makeCtx(root.dir(), r)).status([ws("a")]);
@@ -83,5 +93,53 @@ describe("hosts apply and remove", () => {
     expect(r.lines()).toEqual(["agy remote-control stop"]);
     const down = fakeRunner((cmd, args) => (cmd === "agy" ? (args[1] === "status" ? ok("Daemon status: not running") : bad("boom")) : undefined));
     await expect(createHostsControl(makeCtx(root.dir(), down)).apply(ws("a"), { agy: true }, [])).rejects.toThrow("agy host start failed: boom");
+  });
+
+  it("a failed agy step undoes the Claude step; a bootstrap failure leaves no plist", async () => {
+    const r = fakeRunner((cmd, args) => {
+      if (cmd === "launchctl" && args[0] === "print") return bad("not loaded", 113);
+      if (cmd === "agy") return { code: 127, stdout: "", stderr: "not found", notFound: true };
+      return undefined;
+    });
+    const ctx = makeCtx(root.dir(), r);
+    const w = ws("w", { hosts: { claude: true, agy: true } });
+    await expect(createHostsControl(ctx).apply(w, { claude: true, agy: true }, [])).rejects.toThrow("agy is not installed");
+    expect(r.lines().some((l) => l.startsWith("launchctl bootout"))).toBe(true);
+    expect(existsSync(join(ctx.paths.launchAgents, "dev.oasis.claude.w.plist"))).toBe(false);
+
+    const boot = fakeRunner((cmd, args) => (cmd === "launchctl" && args[0] === "print" ? bad("not loaded", 113) : cmd === "launchctl" && args[0] === "bootstrap" ? bad("nope", 5) : undefined));
+    const ctx2 = makeCtx(root.dir(), boot);
+    await expect(createHostsControl(ctx2).apply(w, { claude: true }, [])).rejects.toThrow("launchctl bootstrap");
+    expect(existsSync(join(ctx2.paths.launchAgents, "dev.oasis.claude.w.plist"))).toBe(false);
+  });
+
+  it("rollback restores a Claude host that was on before", async () => {
+    const r = fakeRunner((cmd, args) => {
+      if (cmd === "launchctl" && args[0] === "print") return bad("not loaded", 113);
+      if (cmd === "agy") return { code: 127, stdout: "", stderr: "not found", notFound: true };
+      return undefined;
+    });
+    const w = ws("w", { hosts: { claude: false, agy: true } });
+    await expect(createHostsControl(makeCtx(root.dir(), r)).apply(w, { claude: false, agy: true }, [], { claude: true })).rejects.toThrow();
+    expect(r.lines().filter((l) => l.startsWith("launchctl bootstrap"))).toHaveLength(1);
+  });
+
+  it("applies run one at a time", async () => {
+    let active = 0;
+    let peak = 0;
+    const r: Runner = {
+      async run(cmd, args) {
+        if (cmd === "agy" && args[1] === "stop") {
+          active++;
+          peak = Math.max(peak, active);
+          await new Promise((res) => setTimeout(res, 10));
+          active--;
+        }
+        return ok();
+      },
+    };
+    const c = createHostsControl(makeCtx(root.dir(), r));
+    await Promise.all([c.apply(ws("a"), { agy: false }, []), c.apply(ws("b"), { agy: false }, [])]);
+    expect(peak).toBe(1);
   });
 });

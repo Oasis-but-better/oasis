@@ -81,15 +81,18 @@ export function createWorkspaceHandlers(deps: { manager: WorkspaceManager; hosts
   const update: CommandHandler<"workspace.update", undefined> = {
     cmd: "workspace.update",
     async prepare(args: CommandArgs<"workspace.update">, ctx) {
-      if (!hosts || !args.hosts) return undefined;
       const ws = getWs((i) => ctx.store.get("workspaces", i), args.workspace);
+      // Validate before any host changes.
+      if (args.name !== undefined && !args.name.trim()) throw new Error("workspace name cannot be empty");
+      for (const repoId of Object.keys(args.checks ?? {})) if (!ws.repos.some((r) => r.id === repoId)) throw new Error(`unknown repo in ${ws.id}: ${repoId}`);
+      if (!hosts || !args.hosts) return undefined;
       if (ws.archived) return undefined;
       const prev = ws.hosts ?? {};
       // An agent already off stays off: nothing to stop. Anything else is applied again, which is idempotent.
       const change: WorkspaceHosts = {};
       if (args.hosts.claude !== undefined) change.claude = args.hosts.claude;
       if (args.hosts.agy !== undefined && (args.hosts.agy || prev.agy)) change.agy = args.hosts.agy;
-      if (Object.keys(change).length > 0) await hosts.apply({ ...ws, hosts: { ...prev, ...args.hosts } }, change, others(ctx, ws.id));
+      if (Object.keys(change).length > 0) await hosts.apply({ ...ws, hosts: { ...prev, ...args.hosts } }, change, others(ctx, ws.id), prev);
       return undefined;
     },
     apply(tx, args, _p, ctx) {

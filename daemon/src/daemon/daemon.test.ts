@@ -226,5 +226,8 @@ describe("workspace host status", () => {
     await client.cmd("refresh", { what: ["machine"] });
     await client.until(() => (client.states("workspace").at(-1)!.value as { host_status: { claude: { running: boolean } } }).host_status.claude.running, "running status");
     expect((client.states("workspace").at(-1)!.value as { host_status: { claude: { url?: string } } }).host_status.claude.url).toBe("https://claude.ai/code?environment=env_1");
+    // A switch change shows at once: `on` comes from the stored flags, not the stale cache.
+    expect(await client.cmd("workspace.update", { workspace: "pebble", hosts: { claude: false } })).toMatchObject({ ok: true });
+    expect((client.states("workspace").at(-1)!.value as { host_status: { claude: { on: boolean; running: boolean } } }).host_status.claude).toMatchObject({ on: false, running: false });
   });
 });

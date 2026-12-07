@@ -357,6 +357,13 @@ describe("hosts", () => {
     expect(calls).toEqual([]);
   });
 
+  it("update checks the name and repos before it touches a host", async () => {
+    await run("workspace.create", { name: "Pebble", source: { kind: "empty" } });
+    await expect(run("workspace.update", { workspace: "pebble", name: "  ", hosts: { claude: true } })).rejects.toThrow("cannot be empty");
+    await expect(run("workspace.update", { workspace: "pebble", checks: { nope: null }, hosts: { claude: true } })).rejects.toThrow("unknown repo");
+    expect(calls).toEqual([]);
+  });
+
   it("archive and delete remove the hosts, restore brings them back", async () => {
     await run("workspace.create", { name: "Pebble", source: { kind: "empty" }, hosts: { claude: true } });
     calls.length = 0;
