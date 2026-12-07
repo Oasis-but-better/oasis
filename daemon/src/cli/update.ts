@@ -6,6 +6,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import { dirname, join } from "node:path";
 import type { CliContext } from "./context.ts";
 import { GH_FIX, gitNet } from "./gitNet.ts";
+import { healPlists } from "./launchd.ts";
 import type { RunResult } from "./runner.ts";
 import { idleSlot, liveSlot, pointCurrent, readState, writeState } from "./slots.ts";
 import type { Slot } from "./slots.ts";
@@ -40,6 +41,10 @@ export function sourceFromEntry(entry: string): string {
 
 const fail = (message: string, extra: Partial<UpdateResult> = {}): UpdateResult => ({ ok: false, outcome: "failed", message, ...extra });
 const tail = (r: RunResult) => (r.stderr.trim() || r.stdout.trim()).split("\n").slice(-3).join(" | ");
+
+/** The new build gets this long to heal job plists and restart the daemon. */
+const FINISH_TIMEOUT_MS = 5 * 60_000;
+const FINISH_MARKER = /^finish: (ok|failed) ?(.*)$/m;
 
 export const LOCK_STALE_MS = 10 * 60_000;
 
@@ -137,17 +142,35 @@ async function updateLocked(ctx: CliContext, opts: UpdateOptions): Promise<Updat
   pointCurrent(paths, slot);
   writeState(paths, { ...before, source, live: slot, commit, previous: live, updatedAt: ctx.clock.now().toISOString() });
 
-  if (!wasRunning) return { ok: true, outcome: "updated", message: `updated to ${commit.slice(0, 7)} (daemon was not running)`, slot, commit };
-
-  const r = await opts.restart();
-  if (r.ok) return { ok: true, outcome: "updated", message: `updated to ${commit.slice(0, 7)} and restarted`, slot, commit };
+  // ---- hand-off: the new build heals job plists and restarts the daemon with its own code ----
+  const newMain = join(slotDir, "daemon", "dist", "cli", "main.js");
+  const fin = await runner.run(ctx.nodePath, [newMain, "update", "--finish", ...(wasRunning ? ["--restart"] : [])], {
+    cwd: daemonDir,
+    timeoutMs: FINISH_TIMEOUT_MS,
+    env: ctx.env,
+  });
+  const marker = FINISH_MARKER.exec(fin.stdout);
+  let r: { ok: boolean; message: string };
+  let jobLines = "";
+  if (marker) {
+    r = { ok: marker[1] === "ok", message: marker[2]!.trim() };
+    jobLines = fin.stdout.split("\n").filter((l) => l.startsWith("job: ")).join("\n");
+  } else if (wasRunning) {
+    // An older target without --finish: restart with the running code, as before.
+    r = await opts.restart();
+  } else {
+    r = { ok: true, message: "" };
+  }
+  const withJobs = (m: string) => (jobLines ? `${m}\n${jobLines}` : m);
+  if (r.ok) return { ok: true, outcome: "updated", message: withJobs(wasRunning ? `updated to ${commit.slice(0, 7)} and restarted` : `updated to ${commit.slice(0, 7)} (daemon was not running)`), slot, commit };
 
   // ---- roll back ----
   pointCurrent(paths, live);
   writeState(paths, { ...before, source, live, updatedAt: ctx.clock.now().toISOString() });
+  const healed = await healPlists(ctx).catch(() => [] as string[]);
   const again = await opts.restart();
   return fail(
-    `restart failed on ${commit.slice(0, 7)}: ${r.message}. Rolled back${live ? ` to slot ${live}` : ""}${again.ok ? "" : `; the old version also failed to restart: ${again.message}`}`,
+    withJobs(`restart failed on ${commit.slice(0, 7)}: ${r.message}. Rolled back${live ? ` to slot ${live}` : ""}${again.ok ? "" : `; the old version also failed to restart: ${again.message}`}${healed.length ? `. Repointed ${healed.join("; ")}` : ""}`),
     { rolledBack: true, slot: live ?? undefined, commit },
   );
 }

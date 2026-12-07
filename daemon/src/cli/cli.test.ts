@@ -553,7 +553,8 @@ describe("oasis update: node path, git, brew", () => {
     expect(r.lines().some((x) => x.startsWith("launchctl bootout"))).toBe(false);
     expect(spawned).toHaveLength(1);
     expect(spawned[0]![0]).toBe("/bin/sh");
-    expect(spawned[0]![2]).toMatch(/kill -0 \d+.*launchctl bootout 'gui\/501\/dev\.oasis\.update'.*launchctl bootstrap 'gui\/501'/);
+    expect(spawned[0]![2]).toContain(`kill -0 ${process.ppid}`);
+    expect(spawned[0]![2]).toMatch(/kill -0 \d+ 2>\/dev\/null \|\| kill -0 \d+.*launchctl bootout 'gui\/501\/dev\.oasis\.update'.*launchctl bootstrap 'gui\/501'/);
   });
 
   it("doctor warns on a Cellar-pinned plist whose node still exists", async () => {
