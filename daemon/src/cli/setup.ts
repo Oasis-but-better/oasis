@@ -49,7 +49,11 @@ async function toolsStep(ctx: CliContext, run: SetupRun): Promise<boolean> {
   for (const fix of fixesFor(results)) {
     if (!(await io.confirm(`     ${fix.label}?`, true))) continue;
     const r = await runner.run(fix.cmd, fix.args, { timeoutMs: fix.timeoutMs ?? 10 * 60_000, ...(fix.interactive ? { inherit: true } : {}) });
-    io.say(r.code === 0 ? `     ${fix.id}: done` : `     ${fix.id}: failed (${(r.stderr.trim() || `exit ${r.code}`).split("\n").slice(-1)[0]})`);
+    if (r.code === 0) io.say(`     ${fix.id}: done`);
+    else {
+      io.say(`     ${fix.id}: failed (exit ${r.code})`);
+      for (const l of `${r.stdout}\n${r.stderr}`.trim().split("\n").filter(Boolean).slice(-5)) io.say(`       ${l}`);
+    }
     ranFix = true;
   }
   if (ranFix) {

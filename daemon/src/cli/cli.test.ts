@@ -541,12 +541,9 @@ describe("oasis update", () => {
     expect(r.lines()).toContain(`${join(local, "agy")} update`);
   });
 
-  it("job PATH gains ~/.local/bin only when claude or agy live there", () => {
+  it("job PATH always has ~/.local/bin, even before the CLI is installed", () => {
     const ctx = makeCtx(root.dir(), fakeRunner());
     const local = join(ctx.paths.userHome, ".local", "bin");
-    expect(jobEnv(ctx).PATH).toBe("/usr/bin:/bin");
-    mkdirSync(local, { recursive: true });
-    writeFileSync(join(local, "claude"), "");
     expect(jobEnv(ctx).PATH).toBe(`/usr/bin:/bin:${local}`);
     expect(jobEnv({ ...ctx, env: { ...ctx.env, PATH: `/usr/bin:${local}` } }).PATH).toBe(`/usr/bin:${local}`);
   });
@@ -561,6 +558,17 @@ describe("oasis update", () => {
       "set -o pipefail; curl -fsSL https://antigravity.google/cli/install.sh | bash",
     ]);
     expect(bash.every((c) => c.opts.timeoutMs === 300_000)).toBe(true);
+  });
+
+  it("setup shows the last 5 lines of installer output when it fails", async () => {
+    const r = fakeRunner((cmd, a) => (cmd === "claude" || cmd === "agy" ? absent : cmd === "bash" ? { code: 22, stdout: "o1\no2", stderr: "e1\ne2\ne3\ne4\ne5" } : healthyMac(cmd, a, {})));
+    const io = scriptedIo({ confirms: [true, false] });
+    await SETUP_STEPS[0]!.run(makeCtx(root.dir(), r, io), {});
+    const text = io.out.join("\n");
+    expect(text).toContain("install-claude: failed (exit 22)");
+    expect(text).toContain("e5");
+    expect(text).toContain("e1");
+    expect(text).not.toContain("o2");
   });
 
   it("--schedule on writes the daily LaunchAgent, off removes it", async () => {
@@ -757,6 +765,16 @@ describe("oasis update: node path, git, brew", () => {
     expect(spawned[0]![0]).toBe("/bin/sh");
     expect(spawned[0]![2]).toContain(`kill -0 ${process.ppid}`);
     expect(spawned[0]![2]).toMatch(/kill -0 \d+ 2>\/dev\/null \|\| kill -0 \d+.*launchctl bootout 'gui\/501\/dev\.oasis\.update'.*launchctl bootstrap 'gui\/501'/);
+  });
+
+  it("doctor warns when a loaded claude host last exited non-zero", async () => {
+    const r = fakeRunner((cmd, a, o) => (cmd === "launchctl" && a[0] === "print" ? ok("state = spawn scheduled\n\tlast exit code = 127\n") : healthyMac(cmd, a, o)));
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), r, io);
+    mkdirSync(join(root.dir(), "ws"), { recursive: true });
+    seed(ctx, "ws", join(root.dir(), "ws"), { claude: true });
+    await runDoctor(ctx);
+    expect(io.out.join("\n")).toMatch(/\[warn\] host ws\s+claude host loaded, but its last exit code was 127/);
   });
 
   it("doctor warns on a Cellar-pinned plist whose node still exists", async () => {

@@ -18,7 +18,7 @@ const SOURCE = "/Users/x/.oasis/source/daemon/dist/cli/main.js";
 const NODE = "/usr/local/bin/node";
 /** A job plist as the installer writes it (plistContent): with the root's OASIS_HOME, or none for the default root. */
 const plist = (entry: string, home?: string, node = NODE) =>
-  plistContent({ label: "com.oasis.daemon", args: [node, entry, "start", "--foreground"], logFile: "/l.log", runAtLoad: true, keepAlive: true, env: { PATH: "/usr/bin", ...(home ? { OASIS_HOME: home } : {}) } });
+  plistContent({ label: "com.oasis.daemon", args: [node, entry, "start", "--foreground"], logFile: "/l.log", runAtLoad: true, keepAlive: true, env: { PATH: `/usr/bin:${join(root.dir(), "user", ".local", "bin")}`, ...(home ? { OASIS_HOME: home } : {}) } });
 
 /** A ctx with a live slot, so cliEntry is under app/current. */
 function slotted(over: Partial<CliContext> = {}, runner = fakeRunner((c, a, o) => (c === "launchctl" && a[0] === "print" ? ok() : healthyMac(c, a, o)))) {
@@ -66,6 +66,30 @@ describe("jobs on a stale entry", () => {
     writeFileSync(d, plist(cliEntry(ctx), ctx.paths.root));
     expect(await healPlists(ctx)).toEqual([]);
     expect(readFileSync(d, "utf8")).toBe(plist(cliEntry(ctx), ctx.paths.root));
+    expect(r.lines().some((x) => /bootout|bootstrap/.test(x))).toBe(false);
+  });
+
+  it("heals an old job whose PATH lacks ~/.local/bin, keeps the rest, reloads the loaded one", async () => {
+    const { ctx, r } = slotted();
+    const d = join(ctx.paths.launchAgents, "com.oasis.daemon.plist");
+    const h = join(ctx.paths.launchAgents, "dev.oasis.claude.ws.plist");
+    const old = (label: string) => plistContent({ label, args: ["/usr/bin/env", "claude", "remote-control"], logFile: "/l.log", runAtLoad: true, keepAlive: true, env: { PATH: "/usr/bin:/bin", OASIS_HOME: ctx.paths.root } });
+    writeFileSync(d, old("com.oasis.daemon").replace("/usr/bin/env", ctx.nodePath).replace("claude", cliEntry(ctx)));
+    writeFileSync(h, old("dev.oasis.claude.ws"));
+    const local = join(ctx.paths.userHome, ".local", "bin");
+    expect((await healPlists(ctx)).sort()).toEqual([`com.oasis.daemon: PATH gains ${local}`, `dev.oasis.claude.ws: PATH gains ${local}`]);
+    expect(readFileSync(h, "utf8")).toContain(`<string>/usr/bin:/bin:${local}</string>`);
+    expect(readFileSync(h, "utf8")).toContain("<string>remote-control</string>");
+    expect(r.lines().some((x) => x.startsWith("launchctl bootout"))).toBe(true);
+    expect(await healPlists(ctx)).toEqual([]);
+  });
+
+  it("skipReload still rewrites the PATH but does not reload that job", async () => {
+    const { ctx, r } = slotted();
+    const d = join(ctx.paths.launchAgents, "com.oasis.daemon.plist");
+    writeFileSync(d, plistContent({ label: "com.oasis.daemon", args: [ctx.nodePath, cliEntry(ctx)], logFile: "/l.log", env: { PATH: "/usr/bin", OASIS_HOME: ctx.paths.root } }));
+    await healPlists(ctx, { skipReload: ["com.oasis.daemon"] });
+    expect(readFileSync(d, "utf8")).toContain(".local/bin</string>");
     expect(r.lines().some((x) => /bootout|bootstrap/.test(x))).toBe(false);
   });
 

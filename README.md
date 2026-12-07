@@ -38,7 +38,7 @@ oasis setup
 
 Needs Node 25 or newer and git. Claude and Antigravity sign-in is yours: `oasis setup` prints the login command and never signs in for you.
 
-`oasis setup` installs the Claude Code and Antigravity CLIs only, not the desktop apps, with the vendors' native installers (`curl -fsSL https://claude.ai/install.sh | bash`, `curl -fsSL https://antigravity.google/cli/install.sh | bash`; both put the binary in `~/.local/bin` and self-update, which `oasis update` runs). The CLI alone is a complete install: Oasis looks in `~/.local/bin` when PATH lacks it, adds that folder to the PATH of its LaunchAgents, and never needs the app. Nothing runs without your confirmation.
+`oasis setup` installs the Claude Code and Antigravity CLIs only, not the desktop apps, with the vendors' native installers (`curl -fsSL https://claude.ai/install.sh | bash`, `curl -fsSL https://antigravity.google/cli/install.sh | bash`; both put the binary in `~/.local/bin` and self-update, which `oasis update` runs). The CLI alone is a complete install: Oasis looks in `~/.local/bin` when PATH lacks it, adds that folder to the PATH of its LaunchAgents (`oasis update` heals older jobs; `oasis doctor` warns when a job lacks it or a host last exited non-zero), and never needs the app. Nothing runs without your confirmation.
 
 ## Layout
 
