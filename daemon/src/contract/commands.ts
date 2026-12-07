@@ -53,6 +53,7 @@ export type Command =
   | { cmd: "repo.prs"; args: { workspace: string; repo: string; state: "open" | "merged" | "closed"; cursor?: string; fresh?: boolean } }
   | { cmd: "pr.view"; args: { workspace: string; repo: string; number: number; fresh?: boolean } }
   | { cmd: "github.repos"; args: { fresh?: boolean } }
+  | { cmd: "gh.asset"; args: { url: string } }
   | { cmd: "fs.browse"; args: { path?: string } }
   | { cmd: "fs.list"; args: { workspace: string; path: string; hidden?: boolean } }
   | { cmd: "fs.read"; args: { workspace: string; path: string; offset?: number } }
@@ -74,7 +75,7 @@ export const COMMAND_NAMES = [
   "repo.fetch", "repo.pull", "repo.checkout", "repo.run_check",
   "settings.update",
   "pr.merge", "pr.close",
-  "repo.overview", "repo.prs", "pr.view", "github.repos",
+  "repo.overview", "repo.prs", "pr.view", "github.repos", "gh.asset",
   "fs.browse", "fs.list", "fs.read",
   "repo.graph", "repo.commit",
   "workspace.status",

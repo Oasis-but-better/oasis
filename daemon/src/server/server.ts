@@ -21,7 +21,7 @@ import type { MachineInfo } from "./snapshot.ts";
 import type { Tailnet, TailnetIdentity, TailnetPeer, TailnetSelf, TailnetWho } from "./tailnet.ts";
 
 export const READ_COMMANDS = [
-  "repo.overview", "repo.prs", "pr.view", "github.repos", "fs.browse", "fs.list", "fs.read", "repo.graph", "repo.commit", "workspace.inspect", "workspace.status",
+  "repo.overview", "repo.prs", "pr.view", "github.repos", "gh.asset", "fs.browse", "fs.list", "fs.read", "repo.graph", "repo.commit", "workspace.inspect", "workspace.status",
 ] as const;
 export type ReadCommandName = (typeof READ_COMMANDS)[number];
 
@@ -35,6 +35,7 @@ const READ_ENTITY = {
   "repo.prs": "repo_prs",
   "pr.view": "gh_pr",
   "github.repos": "github_repos",
+  "gh.asset": "gh_asset",
   "fs.browse": "host_dir",
   "fs.list": "fs_dir",
   "fs.read": "fs_file",
@@ -45,9 +46,10 @@ const READ_ENTITY = {
 } as const;
 
 function readId(cmd: ReadCommandName, args: unknown): string {
-  const a = args as { workspace?: string; repo?: string; state?: string; cursor?: string; number?: number; path?: string; offset?: number; sha?: string};
+  const a = args as { workspace?: string; repo?: string; state?: string; cursor?: string; number?: number; path?: string; offset?: number; sha?: string; url?: string };
   switch (cmd) {
     case "github.repos": return "global";
+    case "gh.asset": return a.url ?? "";
     case "fs.browse": return a.path ?? "";
     case "workspace.inspect":
     case "workspace.status": return a.workspace ?? "";

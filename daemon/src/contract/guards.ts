@@ -77,6 +77,7 @@ const commandArgs: Record<Command["cmd"], V> = {
   "repo.prs": shape({ workspace: str, repo: str, state: oneOf("open", "merged", "closed"), cursor: opt(str), fresh: opt(bool) }),
   "pr.view": shape({ workspace: str, repo: str, number: num, fresh: opt(bool) }),
   "github.repos": shape({ fresh: opt(bool) }),
+  "gh.asset": shape({ url: (x) => str(x) && (x as string).length <= 4096 }),
   "fs.browse": shape({ path: opt(str) }),
   "fs.list": shape({ workspace: str, path: str, hidden: opt(bool) }),
   "fs.read": shape({ workspace: str, path: str, offset: opt(num) }),
