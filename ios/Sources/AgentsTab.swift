@@ -38,7 +38,7 @@ struct AgentsTab: View {
                     }
                     if s.paired, !store.listedProviders(for: s.mac).isEmpty {
                         VStack(alignment: .leading, spacing: 26) {
-                            SectionLabel(text: "Agent apps and CLIs on \(store.machineLabel(s.mac))")
+                            SectionLabel(text: "Agent apps and CLIs")
                             Card {
                                 ForEach(Array(store.listedProviders(for: s.mac).enumerated()), id: \.element) { i, p in
                                     if i > 0 { Hairline() }
