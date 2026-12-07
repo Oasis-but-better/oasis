@@ -8,8 +8,11 @@ Oasis does not run agents. Claude (`claude remote-control`) and Antigravity (`ag
 
 ## Commands
 
+Run `oasis` with no arguments in a terminal to open the TUI: nine screens (Overview, Setup, Workspaces, Agents, Update, Skills, Power, Pairing, Logs) that run the commands below, keyboard first, with the keys shown on each screen. Steps that need sudo or a sign-in step aside to the plain terminal and come back. Piped, or with `--help`, `oasis` prints the help. Every command below still works on its own, for scripts.
+
 | Command | Does |
 |---|---|
+| `oasis` | The TUI (a terminal only). |
 | `oasis setup` | Install and check tools (brew, node, git, gh, Tailscale, claude, agy), link skills, write `~/.oasis/config.json`, offer autostart, a power profile and the agent hosts. Safe to rerun. |
 | `oasis doctor` | Check tools, sign-ins, skills links, daemon, power, launchd jobs and disk. Exit 1 on a problem. |
 | `oasis update` | Upgrade tools, claude and agy, pull and re-link `~/skills` (git never prompts; gh's token is used when signed in), repoint launchd jobs whose node path is gone or pinned to a Homebrew Cellar version, update Oasis (restarts the daemon). A brew link-step error with the new version in place is a warning (`brew link --overwrite node`). `--schedule on\|off` runs it daily. |

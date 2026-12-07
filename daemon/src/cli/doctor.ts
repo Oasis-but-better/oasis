@@ -67,7 +67,7 @@ export async function gatherFindings(ctx: CliContext): Promise<Finding[]> {
   if (claudeOn) {
     for (const w of workspaces.filter((x) => x.hosts?.claude)) {
       if (notTrusted(ctx, w.id)) out.push({ status: "fail", label: `host ${w.id}`, detail: "claude exited: Workspace not trusted", hint: `Run: oasis hosts enable claude --workspace ${w.id}` });
-      else if (!(await jobLoaded(ctx, claudeLabel(w.id)))) out.push({ status: "fail", label: `host ${w.id}`, detail: "claude host not loaded", hint: `Run: oasis hosts enable claude --workspace ${w.id}` });
+      else if (!(await jobLoaded(ctx, claudeLabel(ctx.paths, w.id)))) out.push({ status: "fail", label: `host ${w.id}`, detail: "claude host not loaded", hint: `Run: oasis hosts enable claude --workspace ${w.id}` });
       else out.push({ status: "ok", label: `host ${w.id}`, detail: "claude host loaded" });
     }
   }

@@ -24,13 +24,25 @@ export function formatCheck(r: CheckResult): string[] {
   return lines;
 }
 
-/** Returns true when setup finished. False when a required tool is missing. */
-export async function runSetup(ctx: CliContext): Promise<boolean> {
-  const { io, paths, runner } = ctx;
-  io.say("Oasis setup");
+/** What one setup run carries between steps: the tool checks of step 1, used by the skills and hosts steps. */
+export interface SetupRun {
+  results?: CheckResult[];
+}
 
-  io.say();
-  io.say("1/6  Tools");
+export interface SetupStep {
+  id: "tools" | "config" | "skills" | "daemon" | "power" | "hosts";
+  title: string;
+  /** False stops setup (a required tool is missing). */
+  run(ctx: CliContext, run: SetupRun): Promise<boolean>;
+}
+
+/** The checks of this run; a step run on its own (the TUI) checks first. */
+async function checksOf(ctx: CliContext, run: SetupRun): Promise<CheckResult[]> {
+  return (run.results ??= await runChecks(ctx.runner));
+}
+
+async function toolsStep(ctx: CliContext, run: SetupRun): Promise<boolean> {
+  const { io, runner } = ctx;
   let results = await runChecks(runner);
   for (const r of results) for (const l of formatCheck(r)) io.say(l);
   let ranFix = false;
@@ -45,27 +57,31 @@ export async function runSetup(ctx: CliContext): Promise<boolean> {
     results = await runChecks(runner);
     for (const r of results.filter((x) => x.status !== "ok")) for (const l of formatCheck(r)) io.say(l);
   }
+  run.results = results;
   const blockers = blockingFailures(results);
   if (blockers.length > 0) {
     io.say();
     io.say(`Setup stopped: fix ${blockers.map((b) => b.label).join(", ")}, then run: oasis setup`);
     return false;
   }
-  const status = (id: string) => results.find((r) => r.id === id)?.status;
+  return true;
+}
 
-  io.say();
-  io.say("2/6  Config");
+async function configStep(ctx: CliContext): Promise<boolean> {
+  const { io, paths } = ctx;
   const config = existsSync(paths.configFile) ? readConfig(paths) : defaultConfig();
   mkdirSync(paths.logs, { recursive: true });
   mkdirSync(workspacesRoot(paths, config), { recursive: true });
   writeConfig(paths, config);
   io.say(`     ${paths.configFile}`);
   io.say(`     workspaces: ${workspacesRoot(paths, config)}`);
+  return true;
+}
 
-  io.say();
-  io.say("3/6  Skills");
-  const repo = skillsRepoPath(paths, config);
-  if (!existsSync(repo) && status("gh") === "ok" && (await io.confirm(`     Clone ${SKILLS_REPO_SLUG} to ${repo}?`, true))) {
+async function skillsStep(ctx: CliContext, run: SetupRun): Promise<boolean> {
+  const { io, paths, runner } = ctx;
+  const repo = skillsRepoPath(paths, readConfig(paths));
+  if (!existsSync(repo) && (await checksOf(ctx, run)).find((r) => r.id === "gh")?.status === "ok" && (await io.confirm(`     Clone ${SKILLS_REPO_SLUG} to ${repo}?`, true))) {
     const r = await runner.run("gh", ["repo", "clone", SKILLS_REPO_SLUG, repo], { timeoutMs: 5 * 60_000 });
     if (r.code !== 0) io.say(`     clone failed: ${(r.stderr.trim() || `exit ${r.code}`).split("\n").slice(-1)[0]}`);
   }
@@ -75,16 +91,20 @@ export async function runSetup(ctx: CliContext): Promise<boolean> {
   } else {
     io.say(`     no skills repo at ${repo}; clone it there, then run: oasis skills`);
   }
+  return true;
+}
 
-  io.say();
-  io.say("4/6  Daemon (the iPhone app connects to it)");
+async function daemonStep(ctx: CliContext): Promise<boolean> {
+  const { io } = ctx;
   if (await io.confirm("     Start the Oasis daemon at login and restart it after a crash?", true)) {
     if (daemonRunning(ctx)) await stopDaemon(ctx);
     io.say(`     ${(await autostartOn(ctx)).message}`);
   } else io.say(`     daemon: ${(await startDaemon(ctx)).message}`);
+  return true;
+}
 
-  io.say();
-  io.say("5/6  Power");
+async function powerStep(ctx: CliContext): Promise<boolean> {
+  const { io, paths, runner } = ctx;
   const kind = (await readState(runner)).kind;
   const fallback = defaultProfile(kind);
   io.say(`     This Mac is a ${kind}. Profiles: ${PROFILES.join(", ")}. server: awake on power, laptop: macOS defaults, always: never sleeps.`);
@@ -97,9 +117,13 @@ export async function runSetup(ctx: CliContext): Promise<boolean> {
       io.say("     Apply it with: sudo oasis power install");
     } else io.say(`     unknown profile "${answer}"; skipped. Later: oasis power set <profile>`);
   }
+  return true;
+}
 
-  io.say();
-  io.say("6/6  Agent hosts (start sessions from your phone)");
+async function hostsStep(ctx: CliContext, run: SetupRun): Promise<boolean> {
+  const { io, paths } = ctx;
+  const results = await checksOf(ctx, run);
+  const status = (id: string) => results.find((r) => r.id === id)?.status;
   const next = readConfig(paths);
   const hostStep = async (id: "claude" | "agy", name: string, loginCmd: string): Promise<void> => {
     const st = status(id);
@@ -119,6 +143,29 @@ export async function runSetup(ctx: CliContext): Promise<boolean> {
   await hostStep("claude", "Claude Code", "claude auth login");
   await hostStep("agy", "Antigravity", "agy");
   writeConfig(paths, next);
+  return true;
+}
+
+/** The six steps, in order. `oasis setup` runs them all; the TUI runs any one. */
+export const SETUP_STEPS: readonly SetupStep[] = [
+  { id: "tools", title: "Tools", run: toolsStep },
+  { id: "config", title: "Config", run: configStep },
+  { id: "skills", title: "Skills", run: skillsStep },
+  { id: "daemon", title: "Daemon (the iPhone app connects to it)", run: daemonStep },
+  { id: "power", title: "Power", run: powerStep },
+  { id: "hosts", title: "Agent hosts (start sessions from your phone)", run: hostsStep },
+];
+
+/** Returns true when setup finished. False when a required tool is missing. */
+export async function runSetup(ctx: CliContext): Promise<boolean> {
+  const { io } = ctx;
+  io.say("Oasis setup");
+  const run: SetupRun = {};
+  for (const [i, step] of SETUP_STEPS.entries()) {
+    io.say();
+    io.say(`${i + 1}/${SETUP_STEPS.length}  ${step.title}`);
+    if (!(await step.run(ctx, run))) return false;
+  }
 
   io.say();
   io.say("Done. Pair your iPhone with: oasis pair. Check any time with: oasis doctor");

@@ -8,6 +8,7 @@
     "noEmit": true,
     "skipLibCheck": true,
     "verbatimModuleSyntax": true,
+    "jsx": "react-jsx",
     "allowImportingTsExtensions": true,
     "types": ["node"]
   },

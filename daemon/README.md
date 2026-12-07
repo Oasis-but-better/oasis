@@ -1,6 +1,6 @@
 # CLI and daemon
 
-The `oasis` command (`daemon/src/cli/main.ts`) and the daemon the iPhone app connects to (`oasis start`, `src/daemon/`). Node >= 25, TypeScript, runtime dependencies `ws` and `yaml`. Command list: [../README.md](../README.md). The wire contract is [../docs/protocol.md](../docs/protocol.md).
+The `oasis` command (`daemon/src/cli/main.ts`) and the daemon the iPhone app connects to (`oasis start`, `src/daemon/`). Node >= 25, TypeScript, runtime dependencies `ws`, `yaml`, `ink` and `react`. Command list: [../README.md](../README.md). The wire contract is [../docs/protocol.md](../docs/protocol.md).
 
 ```sh
 cd daemon && npm ci
@@ -13,16 +13,17 @@ npx vitest run         # or: ../scripts/verify.sh --full
 
 | File | Does |
 |---|---|
-| `cli/main.ts`, `args.ts` | Command dispatch, argument parsing, readline prompts |
+| `cli/main.ts`, `args.ts` | Command dispatch, argument parsing, readline prompts; no arguments on a terminal opens the TUI |
 | `cli/setup.ts`, `checks.ts` | `oasis setup`: tool checks, fixes, config, skills, power, hosts |
 | `cli/doctor.ts` | `oasis doctor` |
 | `cli/updateCmd.ts`, `update.ts`, `slots.ts`, `gitNet.ts`, `stableNode.ts` | `oasis update`; self-update into two slots (`~/.oasis/app`). `stableNode.ts` maps a Homebrew Cellar node path to `<prefix>/opt/node/bin/node` for plists and spawns; `update` repoints stale job plists (`doctor` fails on a missing one). `gitNet.ts` runs network git with `GIT_TERMINAL_PROMPT=0` and gh as the credential helper when signed in |
 | `cli/skillsCmd.ts`, `../scripts/skills-link.sh` | `oasis skills`; the bash linker (repo from `OASIS_SKILLS_REPO`, default `~/skills`) |
 | `cli/workspaceCmd.ts`, `wsStore.ts`, `workspace/` | Workspaces in the daemon's store; clone or fork through `gh` (`GitHub.cloneRepo`); local-work check before a delete |
-| `cli/hosts.ts`, `hostsCmd.ts`, `trust.ts`, `launchd.ts` | Claude host LaunchAgents (`dev.oasis.claude.<workspace>`), agy host, trust files, plist generation. `createHostsControl` is the one implementation the CLI and the daemon share: `workspace.create\|update\|archive\|delete` call it, and the daemon reads `host_status` (one `launchctl list`, one `agy remote-control status`, log tails) once a minute |
+| `cli/hosts.ts`, `hostsCmd.ts`, `trust.ts`, `launchd.ts` | Claude host LaunchAgents (`dev.oasis.claude.<workspace>`; under an `OASIS_HOME` other than `~/.oasis`, `dev.oasis.<8 hex of the root>.claude.<workspace>`, so a dev or temp home never loads over the live job), agy host, trust files, plist generation. `createHostsControl` is the one implementation the CLI and the daemon share: `workspace.create\|update\|archive\|delete` call it, and the daemon reads `host_status` (one `launchctl list`, one `agy remote-control status`, log tails) once a minute |
 | `cli/daemonctl.ts`, `logs.ts`, `pair.ts`, `qr.ts`, `tailnetStep.ts` | `oasis start\|stop\|restart\|status\|logs\|pair\|autostart`: the daemon process, its LaunchAgent `com.oasis.daemon`, the pairing link and QR |
 | `src/daemon/`, `server/`, `contract/`, `store/` | The daemon: WebSocket server, Tailscale login, snapshot, SQLite store, readiness, keep-awake, machine status |
 | `cli/power.ts` | Power policy: pure `decide`, `pmset` settings, root LaunchDaemon `dev.oasis.power` running the root-owned script `/usr/local/libexec/oasis-power-tick` (bash and macOS built-ins, reads `power.json`) every 30 s; lid-open awake is static `sleep 0`, `disablesleep 1` only for lid-closed awake |
+| `tui/` | `oasis` with no arguments on a terminal (`cli/main.ts` `wantsTui`): the Ink TUI. `App.tsx` is the shell (left nav, keys `1`-`9`, Tab, `q`); `screens/` hold Overview, Setup, Workspaces, Agents, Update, Skills, Power, Pairing and Logs. Each action runs the CLI's own code as a job (`services.ts`, `jobs.ts`): its output streams into the pane below the screen and its questions become prompts there. The shell fits the terminal and follows a resize: header, nav and key legend stay; the screen scrolls (PgUp/PgDn). One job at a time; a refused action says so. `q` or Ctrl+C while a job runs asks first, then stops the runner's programs (`stopChildren` in `cli/runner.ts`). A program that needs the terminal (`sudo oasis power install`, a sign-in a setup fix starts) runs with the TUI unmounted (`run.tsx`); Ctrl+C there cancels it and the TUI comes back. Pairing revokes through the daemon (`device.revoke` with `token`) when it runs. Setup steps are `SETUP_STEPS` in `cli/setup.ts`; update steps are `updateSteps` in `cli/updateCmd.ts`. Tests: `tui.test.tsx` (ink-testing-library, fake runner) |
 | `cli/config.ts`, `paths.ts` | `~/.oasis/config.json`, all paths |
 | `cli/runner.ts` | The one way to run a program; tests inject a fake (`cli/testkit.ts`). `binary` returns stdout as base64, `maxBytes` caps it |
 | `github/asset.ts` | `gh.asset`: GitHub images for the app's Markdown (PR bodies), read with the Mac's gh sign-in; GitHub hosts only, 10 MB cap, the token never leaves the daemon |

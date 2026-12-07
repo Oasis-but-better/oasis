@@ -11,7 +11,7 @@ import { DEFAULT_PERMISSION_MODE, readConfig } from "./config.ts";
 import type { CliContext } from "./context.ts";
 import { installJob, jobEnv, removeJob } from "./launchd.ts";
 import type { PlistSpec } from "./launchd.ts";
-import { claudeLabel, LABEL_PREFIX } from "./paths.ts";
+import { claudeLabel } from "./paths.ts";
 import { trustAgyWorkspace, trustClaudeWorkspace } from "./trust.ts";
 
 /** What a host needs to know about a workspace: its id (the job name), folder and repo folders. */
@@ -29,13 +29,13 @@ export function claudePlacement(ws: WorkspaceEntry): { dir: string; spawn: "work
   return ws.repos?.length === 1 ? { dir: ws.repos[0]!, spawn: "worktree" } : { dir: ws.path, spawn: "same-dir" };
 }
 
-const plistFile = (ctx: CliContext, workspace: string) => join(ctx.paths.launchAgents, `${claudeLabel(workspace)}.plist`);
+const plistFile = (ctx: CliContext, workspace: string) => join(ctx.paths.launchAgents, `${claudeLabel(ctx.paths, workspace)}.plist`);
 const logFile = (ctx: CliContext, workspace: string) => join(ctx.paths.logs, `claude-${workspace}.log`);
 
 export function claudeHostSpec(ctx: CliContext, ws: WorkspaceEntry, config: Config): PlistSpec {
   const { dir, spawn } = claudePlacement(ws);
   return {
-    label: claudeLabel(ws.name),
+    label: claudeLabel(ctx.paths, ws.name),
     args: ["/usr/bin/env", "claude", "remote-control", "--name", ws.name, "--spawn", spawn, "--permission-mode", config.claudePermissionMode ?? DEFAULT_PERMISSION_MODE],
     workingDirectory: dir,
     runAtLoad: true,
@@ -58,7 +58,7 @@ export async function enableClaudeHost(ctx: CliContext, ws: WorkspaceEntry, conf
 }
 
 export async function disableClaudeHost(ctx: CliContext, workspace: string): Promise<boolean> {
-  return removeJob(ctx, plistFile(ctx, workspace), claudeLabel(workspace));
+  return removeJob(ctx, plistFile(ctx, workspace), claudeLabel(ctx.paths, workspace));
 }
 
 /** Add a folder to Antigravity's trusted workspaces, when the owner uses that host. */
@@ -129,7 +129,7 @@ async function loadedJobs(ctx: CliContext): Promise<Map<string, number | null>> 
   if (r.code !== 0) return out;
   for (const line of r.stdout.split("\n")) {
     const [pid, , label] = line.split("\t");
-    if (label?.startsWith(`${LABEL_PREFIX}.claude.`)) out.set(label.trim(), /^\d+$/.test(pid ?? "") ? Number(pid) : null);
+    if (label?.startsWith(`${ctx.paths.hostLabels}.claude.`)) out.set(label.trim(), /^\d+$/.test(pid ?? "") ? Number(pid) : null);
   }
   return out;
 }
@@ -193,7 +193,7 @@ export function createHostsControl(ctx: CliContext): HostsControl {
       const out: Record<string, WorkspaceHostStatus> = {};
       for (const w of workspaces) {
         const on = !w.archived && w.hosts?.claude === true;
-        const pid = jobs.get(claudeLabel(w.id));
+        const pid = jobs.get(claudeLabel(ctx.paths, w.id));
         const running = on && typeof pid === "number";
         const log = on ? tail(logFile(ctx, w.id), 65_536) : "";
         const url = running ? claudeHostUrl(log) : undefined;

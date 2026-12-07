@@ -154,6 +154,25 @@ describe("device.revoke", () => {
   });
 });
 
+describe("device.revoke with a token", () => {
+  it("revokes that device, not the caller, and closes its connections", async () => {
+    await start();
+    const cli = issueToken(store, "cli");
+    const phone = issueToken(store, "iPhone");
+    const a = await hello(cli);
+    const p = await hello(phone);
+    await a.waitType("snapshot");
+    await p.waitType("snapshot");
+    const prefix = listDevices(store).find((d) => d.device === "iPhone")!.hash.slice(0, 12);
+    a.send({ type: "command", id: "rv2", cmd: "device.revoke", args: { device: "cli", token: prefix } });
+    await a.until(() => a.ofType("ack").length > 0, "ack");
+    expect(a.ofType("ack")[0]).toEqual({ type: "ack", id: "rv2", ok: true });
+    await p.until(() => p.closed, "close phone");
+    expect(a.closed).toBe(false);
+    expect(listDevices(store).filter((d) => d.revoked_at === null).map((d) => d.device)).toEqual(["cli"]);
+  });
+});
+
 describe("hello & state frames", () => {
   it("bad token gets error unpaired and close", async () => {
     await start();

@@ -3,6 +3,7 @@
 //   OASIS_USER_HOME  stands in for `~` (workspaces, LaunchAgents, ~/.local/bin)
 //   OASIS_WORKSPACES optional override for the Workspace Home folder
 
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -13,10 +14,18 @@ export const LAUNCHD_LABEL = "com.oasis.daemon";
 export const DEFAULT_PORT = 7878;
 export const UPDATE_LABEL = `${LABEL_PREFIX}.update`;
 export const POWER_LABEL = `${LABEL_PREFIX}.power`;
-export const claudeLabel = (workspace: string): string => `${LABEL_PREFIX}.claude.${workspace}`;
+/** A workspace's Claude host job. Under a root other than `~/.oasis` (dev, tests, a temp home) the label carries `hostLabels`, so it never collides with the live install's job. */
+export const claudeLabel = (paths: Pick<Paths, "hostLabels">, workspace: string): string => `${paths.hostLabels}.claude.${workspace}`;
+
+/** `dev.oasis` for the default root; `dev.oasis.<8 hex of the root>` for any other. */
+export function hostLabelPrefix(root: string, userHome: string): string {
+  return root === join(userHome, ".oasis") ? LABEL_PREFIX : `${LABEL_PREFIX}.${createHash("sha256").update(root).digest("hex").slice(0, 8)}`;
+}
 
 export interface Paths {
   userHome: string;
+  /** Prefix of the Claude host job labels (`claudeLabel`). */
+  hostLabels: string;
   root: string;
   data: string;
   logs: string;
@@ -58,6 +67,7 @@ export function resolvePaths(env: NodeJS.ProcessEnv = process.env): Paths {
   const appDir = join(root, "app");
   return {
     userHome,
+    hostLabels: hostLabelPrefix(root, sudoHome ?? homedir()),
     root,
     data: join(root, "data"),
     logs: join(root, "logs"),

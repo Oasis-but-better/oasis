@@ -57,7 +57,7 @@ Every command is `{"type":"command","id":"<uuid>","cmd":"…","args":{…}}`. Re
 | `settings.update` | Yes | `{ user_name?, merge_method?, keep_awake? ("off" \| "always" \| "timed"; old "while_working" reads as "always"), keep_awake_minutes? (with "timed", 1 to 1440), keep_awake_on_battery?, delete_branch?, worker_homes? }` |
 | `machine.display_off` | No | `{}` -> turns the display off; the Mac stays awake |
 | `github.switch` | No | `{ login }` (a GitHub username) -> `gh auth switch --hostname github.com --user <login>`, then refreshes `github_login` and `github_accounts` |
-| `device.revoke` | Yes | `{ device }` |
+| `device.revoke` | Yes | `{ device, token? }`. Without `token` the caller unpairs itself. `token` (a hash prefix of at least 4, as `oasis pair --list` shows) revokes that device instead and closes its connections; the TUI's Pairing screen uses it |
 | `refresh` | No | `{ what?: ("worker_clis" \| "tools" \| "repos" \| "readiness" \| "machine")[] }` |
 
 ## Joining & Tailnet Trust
