@@ -65,18 +65,22 @@ async function schedule(ctx: CliContext, mode: string | undefined): Promise<numb
   return r.ok ? 0 : 1;
 }
 
-export async function runUpdate(ctx: CliContext, args: Args): Promise<number> {
-  if (args.flags.has("--schedule")) return schedule(ctx, flagStr(args, "--schedule"));
+/** The update steps in order: brew, claude, agy, skills, oasis. The TUI runs them one by one to show progress. */
+export function updateSteps(ctx: CliContext, args: Args): [string, () => Promise<{ ok: boolean; message: string }>][] {
   const ref = flagStr(args, "--ref");
-  const steps: [string, () => Promise<{ ok: boolean; message: string }>][] = [
+  return [
     ["brew", () => brewStep(ctx)],
     ["claude", () => cliStep(ctx, "claude")],
     ["agy", () => cliStep(ctx, "agy")],
     ["skills", () => skillsStep(ctx)],
     ["oasis", () => updateSelf(ctx, { ...(ref ? { ref } : {}), noFetch: args.flags.has("--no-fetch"), restart: () => restartDaemon(ctx), isRunning: () => daemonRunning(ctx) })],
   ];
+}
+
+export async function runUpdate(ctx: CliContext, args: Args): Promise<number> {
+  if (args.flags.has("--schedule")) return schedule(ctx, flagStr(args, "--schedule"));
   let code = 0;
-  for (const [, run] of steps) {
+  for (const [, run] of updateSteps(ctx, args)) {
     const r = await run();
     ctx.io.say(r.message);
     if (!r.ok) code = 1;

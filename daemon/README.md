@@ -1,6 +1,6 @@
 # CLI and daemon
 
-The `oasis` command (`daemon/src/cli/main.ts`) and the daemon the iPhone app connects to (`oasis start`, `src/daemon/`). Node >= 25, TypeScript, runtime dependencies `ws` and `yaml`. Command list: [../README.md](../README.md). The wire contract is [../docs/protocol.md](../docs/protocol.md).
+The `oasis` command (`daemon/src/cli/main.ts`) and the daemon the iPhone app connects to (`oasis start`, `src/daemon/`). Node >= 25, TypeScript, runtime dependencies `ws`, `yaml`, `ink` and `react`. Command list: [../README.md](../README.md). The wire contract is [../docs/protocol.md](../docs/protocol.md).
 
 ```sh
 cd daemon && npm ci
@@ -13,7 +13,7 @@ npx vitest run         # or: ../scripts/verify.sh --full
 
 | File | Does |
 |---|---|
-| `cli/main.ts`, `args.ts` | Command dispatch, argument parsing, readline prompts |
+| `cli/main.ts`, `args.ts` | Command dispatch, argument parsing, readline prompts; no arguments on a terminal opens the TUI |
 | `cli/setup.ts`, `checks.ts` | `oasis setup`: tool checks, fixes, config, skills, power, hosts |
 | `cli/doctor.ts` | `oasis doctor` |
 | `cli/updateCmd.ts`, `update.ts`, `slots.ts` | `oasis update`; self-update into two slots (`~/.oasis/app`) |
@@ -23,6 +23,7 @@ npx vitest run         # or: ../scripts/verify.sh --full
 | `cli/daemonctl.ts`, `logs.ts`, `pair.ts`, `qr.ts`, `tailnetStep.ts` | `oasis start\|stop\|restart\|status\|logs\|pair\|autostart`: the daemon process, its LaunchAgent `com.oasis.daemon`, the pairing link and QR |
 | `src/daemon/`, `server/`, `contract/`, `store/` | The daemon: WebSocket server, Tailscale login, snapshot, SQLite store, readiness, keep-awake, machine status |
 | `cli/power.ts` | Power policy: pure `decide`, `pmset` settings, root LaunchDaemon `dev.oasis.power` running the root-owned script `/usr/local/libexec/oasis-power-tick` (bash and macOS built-ins, reads `power.json`) every 30 s; lid-open awake is static `sleep 0`, `disablesleep 1` only for lid-closed awake |
+| `tui/` | `oasis` with no arguments on a terminal (`cli/main.ts` `wantsTui`): the Ink TUI. `App.tsx` is the shell (left nav, keys `1`-`9`, Tab, `q`); `screens/` hold Overview, Setup, Workspaces, Agents, Update, Skills, Power, Pairing and Logs. Each action runs the CLI's own code as a job (`services.ts`, `jobs.ts`): its output streams into the pane below the screen and its questions become prompts there. A program that needs the terminal (`sudo oasis power install`, a sign-in a setup fix starts) runs with the TUI unmounted (`run.tsx`), then the TUI comes back. Setup steps are `SETUP_STEPS` in `cli/setup.ts`; update steps are `updateSteps` in `cli/updateCmd.ts`. Tests: `tui.test.tsx` (ink-testing-library, fake runner) |
 | `cli/config.ts`, `paths.ts` | `~/.oasis/config.json`, all paths |
 | `cli/runner.ts` | The one way to run a program; tests inject a fake (`cli/testkit.ts`). `binary` returns stdout as base64, `maxBytes` caps it |
 | `github/asset.ts` | `gh.asset`: GitHub images for the app's Markdown (PR bodies), read with the Mac's gh sign-in; GitHub hosts only, 10 MB cap, the token never leaves the daemon |

@@ -27,6 +27,8 @@ import { expandPath } from "../workspace/manager.ts";
 
 export const HELP = `oasis: one-time Mac setup, power policy, updates, skills and workspaces
 
+  oasis                      in a terminal: the TUI (every command below, on screens)
+
   oasis setup                install and check tools, link skills, write config, offer power and hosts
   oasis start [--foreground] start the daemon the iPhone app connects to (detached by default)
   oasis stop | restart | status
@@ -117,6 +119,9 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
   }
 }
 
+/** `oasis` with no arguments on a terminal opens the TUI; piped, or with any argument, it is the one-off CLI. */
+export const wantsTui = (argv: readonly string[], tty: boolean): boolean => argv.length === 0 && tty;
+
 function terminalIo(): Io {
   let rl: ReturnType<typeof createInterface> | undefined;
   const ask = (q: string) => new Promise<string>((res) => (rl ??= createInterface({ input: process.stdin, output: process.stdout })).question(q, res));
@@ -166,7 +171,11 @@ export function realContext(): CliContext {
 
 const invoked = process.argv[1] !== undefined && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url;
 if (invoked) {
-  runCli(process.argv.slice(2), realContext()).then(
+  const argv = process.argv.slice(2);
+  const run = wantsTui(argv, process.stdin.isTTY === true && process.stdout.isTTY === true)
+    ? import("../tui/run.tsx").then((m) => m.runTui(realContext()))
+    : runCli(argv, realContext());
+  run.then(
     (code) => process.exit(code),
     (e: unknown) => {
       console.error(`oasis: ${(e as Error).message}`);

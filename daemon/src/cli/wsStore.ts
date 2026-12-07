@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
-import type { CommandArgs, CommandName, Workspace } from "../contract/index.ts";
+import type { CommandArgs, CommandName, SnapshotFrame, Workspace } from "../contract/index.ts";
 import { createBus } from "../core/index.ts";
 import { CommandError } from "../github/exec.ts";
 import type { Runner as GhRunner } from "../github/exec.ts";
@@ -116,4 +116,32 @@ function viaDaemon(ctx: CliContext, cmd: string, args: unknown, timeoutMs: numbe
 /** Run a workspace command: over the daemon's connection when it runs, else in this process. */
 export function workspaceCommand<C extends CommandName>(ctx: CliContext, cmd: C, args: CommandArgs<C>, timeoutMs = 5 * 60_000): Promise<Ack> {
   return daemonRunning(ctx) ? viaDaemon(ctx, cmd, args, timeoutMs) : direct(ctx, cmd, args);
+}
+
+/** The daemon's `snapshot` over its local connection (the TUI reads workspaces, host state and agent CLIs from it). Undefined when the daemon does not run or answer. */
+export function daemonSnapshot(ctx: CliContext, timeoutMs = 10_000): Promise<SnapshotFrame | undefined> {
+  if (!daemonRunning(ctx)) return Promise.resolve(undefined);
+  const token = cliToken(ctx);
+  return new Promise((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${portOf(ctx)}`);
+    const done = (s: SnapshotFrame | undefined) => {
+      clearTimeout(timer);
+      ws.removeAllListeners();
+      ws.on("error", () => undefined);
+      ws.close();
+      resolve(s);
+    };
+    const timer = setTimeout(() => done(undefined), timeoutMs);
+    ws.on("error", () => done(undefined));
+    ws.on("open", () => ws.send(JSON.stringify({ type: "hello", token, app_version: ctx.version })));
+    ws.on("message", (data) => {
+      try {
+        const f = JSON.parse(data.toString()) as { type?: string };
+        if (f.type === "snapshot") done(f as SnapshotFrame);
+        else if (f.type === "error") done(undefined);
+      } catch {
+        // not JSON: ignore
+      }
+    });
+  });
 }
