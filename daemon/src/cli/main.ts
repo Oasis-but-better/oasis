@@ -18,6 +18,7 @@ import { runHosts } from "./hostsCmd.ts";
 import { resolvePaths } from "./paths.ts";
 import { runPower } from "./power.ts";
 import { COMMAND_HELP } from "./help.ts";
+import { stableNodePath } from "./stableNode.ts";
 import { realRunner } from "./runner.ts";
 import { runSetup } from "./setup.ts";
 import { runSkills } from "./skillsCmd.ts";
@@ -150,7 +151,7 @@ export function realContext(): CliContext {
     clock: systemClock,
     uid: process.getuid?.() ?? 501,
     hostname: hostname().replace(/\.local$/, ""),
-    nodePath: process.execPath,
+    nodePath: stableNodePath(process.execPath),
     entry: realpathSync(fileURLToPath(import.meta.url)),
     version: buildVersion(pkg.version),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
