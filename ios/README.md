@@ -53,7 +53,7 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 | `Sources/App.swift` | App entry, `Nav` (lane, workspace, pushed routes), navigation stack, toast banner |
 | `Sources/Lanes.swift` | Workspace, Agents and Settings tabs; the Workspace tab's root list (grouped by Mac only when several Macs have workspaces; offline dot), New workspace and Archived |
 | `Sources/WorkspaceLane.swift` | Workspace page (`Route.workspace`, pushed from the list): one repo inline; several repos as rows that push each repo page (`Route.repo`), plus Browse files |
-| `Sources/AgentsTab.swift` | Agents tab: one Workspaces list with compact Claude and Antigravity switches (Mac name only with several Macs; a tap opens the workspace page), then agent apps and CLIs per Mac (version, account, plan); Macs with nothing to show are skipped |
+| `Sources/AgentsTab.swift` | Agents tab: one Workspaces list with compact Claude and Antigravity switches (Mac name only with several Macs; a tap opens the workspace page), then agent apps and CLIs (version, account, plan) per Mac that has workspaces, or every Mac reporting them when none has |
 | `Sources/MarkdownView.swift` | Markdown blocks as views; images inline (Markdown and HTML `<img>`, table cells too) with a Quick Look viewer on tap; GitHub images through the Mac's `gh.asset`, other https images directly, relative paths in a workspace file through `fs.read` (images only, 10 MB cap); PR link chip |
 | `Tests/` | `OasisTests`: Markdown parser (HTML, images, relative paths), tab navigation, workspace refs |
 | `Sources/Onboarding.swift` | Multi-step Mac setup & Tailscale connect flow |

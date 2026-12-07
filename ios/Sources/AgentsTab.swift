@@ -1,20 +1,22 @@
 import SwiftUI
 
 /// The Agents tab: one Workspaces list with each active workspace's Claude and Antigravity switches, then the agent
-/// apps and CLIs per Mac. Macs with nothing to show are skipped. A tap on a workspace opens its page.
+/// apps and CLIs per Mac that has workspaces (every Mac that reports them, when none has workspaces). A tap on a workspace opens its page.
 struct AgentsTab: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
         let groups = workspaceGroups(store.activeWorkspaces, macs: store.machines.map(\.id))
         let list = groups.flatMap(\.workspaces)
-        let macs = store.machines.filter { m in !store.workerClis(for: m.id).isEmpty || groups.contains { $0.mac == m.id } }
+        // Macs with workspaces; with none anywhere, the Macs that report agent apps. A second pairing with nothing on it stays out.
+        let withWorkspaces = store.machines.filter { m in groups.contains { $0.mac == m.id } }
+        let macs = withWorkspaces.isEmpty ? store.machines.filter { !store.workerClis(for: $0.id).isEmpty } : withWorkspaces
         Page {
             if store.machines.isEmpty {
                 EmptyState(icon: "brain", title: "No Mac yet", detail: "Pair a Mac to switch its agents.")
             }
             if !list.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 26) {
                     SectionLabel(text: "Workspaces")
                     Card {
                         ForEach(Array(list.enumerated()), id: \.element.ref) { i, w in
@@ -25,11 +27,8 @@ struct AgentsTab: View {
                 }
             }
             ForEach(macs) { m in
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 8) {
-                        SectionLabel(text: macs.count > 1 ? "Agent apps and CLIs on \(m.label)" : "Agent apps and CLIs")
-                        if macs.count > 1 { StatusDot(color: store.link(of: m.id).color) }
-                    }
+                VStack(alignment: .leading, spacing: 26) {
+                    SectionLabel(text: macs.count > 1 ? "Agent apps and CLIs on \(m.label)" : "Agent apps and CLIs")
                     Card {
                         ForEach(Array(store.listedProviders(for: m.id).enumerated()), id: \.element) { i, p in
                             if i > 0 { Hairline() }

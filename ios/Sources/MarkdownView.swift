@@ -81,9 +81,9 @@ private struct MdImageThumb: View {
             if let ui = loaded {
                 Button { viewing = viewerFile(ui) } label: {
                     Image(uiImage: ui).resizable().scaledToFit()
-                        .frame(maxWidth: min(ui.size.width, compact ? 160 : .infinity), maxHeight: compact ? 320 : 480, alignment: .leading)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(T.hairline, lineWidth: 0.5))
+                        .frame(maxWidth: min(ui.size.width, compact ? 160 : .infinity), maxHeight: compact ? 320 : 480, alignment: .leading)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(image.alt.isEmpty ? "Image" : image.alt)
