@@ -78,8 +78,12 @@ export async function gatherFindings(ctx: CliContext): Promise<Finding[]> {
   if (existsSync(join(paths.launchAgents, `${UPDATE_LABEL}.plist`))) {
     out.push((await jobLoaded(ctx, UPDATE_LABEL)) ? { status: "ok", label: "update job", detail: "daily update loaded" } : { status: "fail", label: "update job", detail: "plist present, not loaded", hint: "Run: oasis update --schedule on" });
   }
-  for (const p of stalePlists(ctx).filter((x) => x.missing)) {
-    out.push({ status: "fail", label: "job node", detail: `${p.label} runs ${p.node}, which is gone`, hint: "Run: oasis update" });
+  for (const p of stalePlists(ctx)) {
+    out.push(
+      p.missing
+        ? { status: "fail", label: "job node", detail: `${p.label} runs ${p.node}, which is gone`, hint: "Run: oasis update" }
+        : { status: "warn", label: "job node", detail: `${p.label} is pinned to a Homebrew Cellar path (${p.node})`, hint: "Run: oasis update" },
+    );
   }
   out.push(
     daemonRunning(ctx)

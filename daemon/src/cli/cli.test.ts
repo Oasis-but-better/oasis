@@ -12,7 +12,7 @@ import { Store } from "../store/index.ts";
 import type { CliContext } from "./context.ts";
 import { startDaemon } from "../daemon/daemon.ts";
 import { runDoctor } from "./doctor.ts";
-import { plistContent } from "./launchd.ts";
+import { healPlists, plistContent } from "./launchd.ts";
 import { COMMAND_HELP } from "./help.ts";
 import { runCli } from "./main.ts";
 import { realRunner } from "./runner.ts";
@@ -463,6 +463,7 @@ describe("oasis update: node path, git, brew", () => {
     await runCli(["update", "--no-fetch"], ctx);
     const pull = r.calls.find((c) => c.cmd === "git" && c.args.includes("pull"))!;
     expect(pull.opts.env?.GIT_TERMINAL_PROMPT).toBe("0");
+    expect(pull.opts.env?.GIT_SSH_COMMAND).toBe("ssh -o BatchMode=yes");
     expect(pull.args.slice(0, 4)).toEqual(["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]);
     expect(io.out.join("\n")).toMatch(/skills: git pull failed: .*Invalid username or token\. Fix: run gh auth login/);
   });
@@ -510,7 +511,7 @@ describe("oasis update: node path, git, brew", () => {
   });
 
   it("update repoints plists with a missing or Cellar-pinned node, and doctor fails on a missing one", async () => {
-    const r = fakeRunner(healthyMac);
+    const r = fakeRunner((cmd, a, o) => (cmd === "launchctl" && a[0] === "print" && !a[1]!.endsWith("com.oasis.daemon") ? bad("not loaded", 113) : cmd === "launchctl" && a[0] === "print" ? ok() : healthyMac(cmd, a, o)));
     const ctx = makeCtx(root.dir(), r, scriptedIo(), { nodePath: "/opt/homebrew/opt/node/bin/node" });
     mkdirSync(ctx.paths.launchAgents, { recursive: true });
     const gone = join(ctx.paths.launchAgents, "com.oasis.daemon.plist");
@@ -518,7 +519,7 @@ describe("oasis update: node path, git, brew", () => {
     const host = join(ctx.paths.launchAgents, "dev.oasis.claude.ws.plist");
     const plist = (first: string) => `<plist><dict><key>ProgramArguments</key>\n<array>\n<string>${first}</string>\n<string>x</string></array></dict></plist>`;
     writeFileSync(gone, plist("/opt/homebrew/Cellar/node/25.8.1_1/bin/node"));
-    writeFileSync(sched, plist("/opt/homebrew/opt/node/bin/node"));
+    writeFileSync(sched, plist("/opt/homebrew/Cellar/node/25.8.1_1/bin/node"));
     writeFileSync(host, plist("/usr/bin/env"));
     const io = scriptedIo();
     const dctx = { ...ctx, io };
@@ -526,9 +527,42 @@ describe("oasis update: node path, git, brew", () => {
     expect(io.out.join("\n")).toContain("com.oasis.daemon runs /opt/homebrew/Cellar/node/25.8.1_1/bin/node, which is gone");
     expect(io.out.join("\n")).toContain("Run: oasis update");
     await runCli(["update", "--no-fetch"], ctx);
+    const l = r.lines();
+    expect(l).toContain("launchctl bootout gui/501/com.oasis.daemon");
+    expect(l.some((x) => x.startsWith("launchctl bootstrap gui/501 ") && x.endsWith("com.oasis.daemon.plist"))).toBe(true);
     expect(readFileSync(gone, "utf8")).toContain("<string>/opt/homebrew/opt/node/bin/node</string>");
     expect(readFileSync(gone, "utf8")).toContain("<string>x</string>");
     expect(readFileSync(host, "utf8")).toContain("<string>/usr/bin/env</string>");
+    expect(readFileSync(sched, "utf8")).toContain("<string>/opt/homebrew/opt/node/bin/node</string>");
+    expect(l.some((x) => x.includes("dev.oasis.update") && /bootout|bootstrap/.test(x))).toBe(false);
+  });
+
+  it("a job does not boot itself out; a detached script reloads it after exit", async () => {
+    const r = fakeRunner((cmd, a) => (cmd === "launchctl" && a[0] === "print" ? ok() : undefined));
+    const spawned: string[][] = [];
+    const ctx = makeCtx(root.dir(), r, scriptedIo(), { nodePath: "/opt/homebrew/opt/node/bin/node", spawnDetached: (c, a) => (spawned.push([c, ...a]), 1) });
+    ctx.env.XPC_SERVICE_NAME = "dev.oasis.update";
+    mkdirSync(ctx.paths.launchAgents, { recursive: true });
+    const file = join(ctx.paths.launchAgents, "dev.oasis.update.plist");
+    writeFileSync(file, "<plist><dict><key>ProgramArguments</key><array><string>/opt/homebrew/Cellar/node/25.8.1_1/bin/node</string></array></dict></plist>");
+    await healPlists(ctx);
+    expect(readFileSync(file, "utf8")).toContain("/opt/homebrew/opt/node/bin/node");
+    expect(r.lines().some((x) => x.startsWith("launchctl bootout"))).toBe(false);
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]![0]).toBe("/bin/sh");
+    expect(spawned[0]![2]).toMatch(/kill -0 \d+.*launchctl bootout 'gui\/501\/dev\.oasis\.update'.*launchctl bootstrap 'gui\/501'/);
+  });
+
+  it("doctor warns on a Cellar-pinned plist whose node still exists", async () => {
+    const node = join(root.dir(), "Cellar", "node", "25.8.1_1", "bin", "node");
+    mkdirSync(join(node, ".."), { recursive: true });
+    writeFileSync(node, "");
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), fakeRunner(healthyMac), io);
+    mkdirSync(ctx.paths.launchAgents, { recursive: true });
+    writeFileSync(join(ctx.paths.launchAgents, "com.oasis.daemon.plist"), `<plist><dict><key>ProgramArguments</key><array><string>${node}</string></array></dict></plist>`);
+    await runDoctor(ctx);
+    expect(io.out.join("\n")).toMatch(/\[warn\] job node\s+com\.oasis\.daemon is pinned to a Homebrew Cellar path/);
   });
 });
 

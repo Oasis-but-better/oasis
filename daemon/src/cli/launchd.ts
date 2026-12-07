@@ -176,15 +176,25 @@ export function stalePlists(ctx: CliContext): StalePlist[] {
   return out;
 }
 
-/** Point every stale plist at `ctx.nodePath` and reload the jobs that were loaded. */
+/** Point every stale plist at `ctx.nodePath` and reload the jobs that were loaded.
+ *  The job this process runs in (XPC_SERVICE_NAME) is not booted out from inside: its plist is rewritten and a detached
+ *  script reloads it once this process has exited. */
 export async function healPlists(ctx: CliContext): Promise<string[]> {
   const out: string[] = [];
   for (const p of stalePlists(ctx)) {
     writeFileSync(p.file, readFileSync(p.file, "utf8").replace(FIRST_ARG, (_m, a: string, _o: string, c: string) => `${a}${esc(ctx.nodePath)}${c}`));
     if (await jobLoaded(ctx, p.label)) {
-      await ctx.runner.run("launchctl", ["bootout", `${target(ctx, "user")}/${p.label}`]);
-      await waitUnloaded(ctx, p.label, "user");
-      await ctx.runner.run("launchctl", ["bootstrap", target(ctx, "user"), p.file]);
+      const dom = target(ctx, "user");
+      if (ctx.env.XPC_SERVICE_NAME === p.label) {
+        const q = (x: string) => `'${x.replace(/'/g, "'\\''")}'`;
+        const script = `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; sleep 2; launchctl bootout ${q(`${dom}/${p.label}`)}; launchctl bootstrap ${q(dom)} ${q(p.file)}`;
+        mkdirSync(ctx.paths.logs, { recursive: true });
+        ctx.spawnDetached("/bin/sh", ["-c", script], join(ctx.paths.logs, "reload.log"), ctx.env);
+      } else {
+        await ctx.runner.run("launchctl", ["bootout", `${dom}/${p.label}`]);
+        await waitUnloaded(ctx, p.label, "user");
+        await ctx.runner.run("launchctl", ["bootstrap", dom, p.file]);
+      }
     }
     out.push(`${p.label}: node ${p.node} -> ${ctx.nodePath}`);
   }
