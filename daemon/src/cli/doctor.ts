@@ -7,12 +7,13 @@ import { readConfig } from "./config.ts";
 import { listWorkspaces } from "./wsStore.ts";
 import type { CliContext } from "./context.ts";
 import { notTrusted } from "./hosts.ts";
-import { jobLoaded, stalePlists } from "./launchd.ts";
+import { jobLastExit, jobLoaded, stalePlists } from "./launchd.ts";
 import { daemonRunning } from "./daemonctl.ts";
 import { autostartEnabled } from "./launchd.ts";
 import { claudeLabel, LAUNCHD_LABEL, POWER_LABEL, UPDATE_LABEL } from "./paths.ts";
 import { decide, defaultProfile, profilePolicy, readPolicy, readState, sleepDisabled } from "./power.ts";
 import { runSkills } from "./skillsCmd.ts";
+import { runTool } from "./runner.ts";
 
 export interface Finding {
   status: "ok" | "warn" | "fail";
@@ -39,7 +40,7 @@ export async function gatherFindings(ctx: CliContext): Promise<Finding[]> {
   const config = readConfig(paths);
   const out: Finding[] = [];
 
-  for (const r of await runChecks(runner)) {
+  for (const r of await runChecks(runner, undefined, paths.userHome)) {
     out.push({ status: r.status === "ok" ? "ok" : "fail", label: r.label, detail: r.detail, ...(r.hint ? { hint: r.hint } : {}) });
   }
 
@@ -68,11 +69,16 @@ export async function gatherFindings(ctx: CliContext): Promise<Finding[]> {
     for (const w of workspaces.filter((x) => x.hosts?.claude)) {
       if (notTrusted(ctx, w.id)) out.push({ status: "fail", label: `host ${w.id}`, detail: "claude exited: Workspace not trusted", hint: `Run: oasis hosts enable claude --workspace ${w.id}` });
       else if (!(await jobLoaded(ctx, claudeLabel(ctx.paths, w.id)))) out.push({ status: "fail", label: `host ${w.id}`, detail: "claude host not loaded", hint: `Run: oasis hosts enable claude --workspace ${w.id}` });
-      else out.push({ status: "ok", label: `host ${w.id}`, detail: "claude host loaded" });
+      else {
+        const exit = await jobLastExit(ctx, claudeLabel(ctx.paths, w.id));
+        out.push(exit !== undefined && exit !== 0
+          ? { status: "warn", label: `host ${w.id}`, detail: `claude host loaded, but its last exit code was ${exit}`, hint: `See the log: ${join(paths.logs, `claude-${w.id}.log`)}` }
+          : { status: "ok", label: `host ${w.id}`, detail: "claude host loaded" });
+      }
     }
   }
   if (agyOn) {
-    const r = await runner.run("agy", ["remote-control", "status"], { timeoutMs: 20_000 });
+    const r = await runTool(runner, paths.userHome, "agy", ["remote-control", "status"], { timeoutMs: 20_000 });
     out.push(r.code === 0 ? { status: "ok", label: "agy host", detail: r.stdout.trim().split("\n")[0] || "running" } : { status: "fail", label: "agy host", detail: r.notFound ? "agy not installed" : "not running", hint: "Run: oasis hosts enable agy" });
   }
   if (existsSync(join(paths.launchAgents, `${UPDATE_LABEL}.plist`))) {
@@ -86,6 +92,7 @@ export async function gatherFindings(ctx: CliContext): Promise<Finding[]> {
           : { status: "warn", label: "job node", detail: `${p.label} is pinned to a Homebrew Cellar path (${p.node})`, hint: "Run: oasis update" },
       );
     }
+    if (p.path !== undefined) out.push({ status: "warn", label: "job PATH", detail: `${p.label} lacks ~/.local/bin on its PATH (claude and agy install there)`, hint: "Run: oasis update" });
     if (p.entry) out.push({ status: "fail", label: "job entry", detail: `${p.label === LAUNCHD_LABEL ? "daemon" : p.label} job runs ${p.entry}, not the installed build`, hint: "Run: oasis update" });
   }
   out.push(

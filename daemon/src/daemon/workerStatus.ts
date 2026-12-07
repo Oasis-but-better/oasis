@@ -5,7 +5,7 @@
 import { homedir } from "node:os";
 import type { WorkerCliStatus, WorkerModel, WorkerProvider } from "../contract/index.ts";
 import type { Runner } from "../cli/runner.ts";
-import { agyUsageOk } from "../cli/checks.ts";
+import { AGY_INSTALL, agyUsageOk, CLAUDE_INSTALL } from "../cli/checks.ts";
 import { readDesktopApp, resolveCli, type AppFs } from "./desktopApps.ts";
 import { HOME_ENV } from "./workerHomes.ts";
 
@@ -21,7 +21,7 @@ interface Probe {
   provider: WorkerProvider;
   bin: string;
   hint: string;
-  /** What to install when neither the desktop app nor the CLI is there: the app first, then the CLI. */
+  /** What to install when neither the CLI nor the desktop app is there: the CLI. */
   install: string;
   /** What to say when the desktop app is installed but no CLI was found. */
   appOnly: string;
@@ -54,8 +54,8 @@ export function parseAgyModels(text: string): WorkerModel[] {
 export const PROBES: readonly Probe[] = [
   {
     provider: "claude-code", bin: "claude", hint: "Run claude auth login on the Mac",
-    install: "Install the Claude app on the Mac, or the claude CLI",
-    appOnly: "The Claude app is installed, but no claude CLI was found. Install the claude CLI on the Mac",
+    install: `Install the Claude Code CLI on the Mac: ${CLAUDE_INSTALL}`,
+    appOnly: `The Claude app is installed, but no claude CLI was found. Install the CLI on the Mac: ${CLAUDE_INSTALL}`,
     async signIn(run, at) {
       const r = await run.run(at.bin, ["auth", "status"], { timeoutMs: 20_000, ...(at.env ? { env: at.env } : {}) });
       try {
@@ -74,8 +74,8 @@ export const PROBES: readonly Probe[] = [
   },
   {
     provider: "antigravity", bin: "agy", hint: "Open agy on the Mac and sign in",
-    install: "Install the Antigravity app and the agy CLI on the Mac",
-    appOnly: "The Antigravity app is installed. Oasis also needs the agy CLI on the Mac for sign-in and usage",
+    install: `Install the Antigravity CLI on the Mac: ${AGY_INSTALL}`,
+    appOnly: `The Antigravity app is installed, but no agy CLI was found. Install the CLI on the Mac: ${AGY_INSTALL}`,
     async signIn(run, at) {
       // `/usage` runs no model; it reports quota only when signed in. The CLI does not report a tier.
       const r = await run.run(at.bin, ["-p", "/usage", "--output-format", "json"], { timeoutMs: 40_000 });

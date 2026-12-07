@@ -93,7 +93,7 @@ describe("setupChecks", () => {
     expect(c.xcode).toMatchObject({ status: "warn", detail: "Xcode 26.1, no iOS simulator" });
     expect(c["claude-code"]).toMatchObject({ status: "ok", detail: "Signed in as me@example.com · Max 20x" });
     expect(c.antigravity).toMatchObject({ status: "warn", detail: "Not installed" });
-    expect(c.antigravity?.hint).toBe("Install the Antigravity app from antigravity.google, and the agy CLI");
+    expect(c.antigravity?.hint).toBe("Install the Antigravity CLI: curl -fsSL https://antigravity.google/cli/install.sh | bash");
   });
 
   it("says the app is installed when only its CLI is missing, not 'Not installed'", () => {
@@ -104,6 +104,6 @@ describe("setupChecks", () => {
       ],
       vendors: ["antigravity"],
     }).map((x) => [x.id, x]));
-    expect(c.antigravity).toMatchObject({ status: "warn", detail: "Antigravity app installed, no CLI", hint: "Install the agy CLI. Oasis needs it for sign-in and usage" });
+    expect(c.antigravity).toMatchObject({ status: "warn", detail: "Antigravity app installed, no CLI", hint: "Install the Antigravity CLI: curl -fsSL https://antigravity.google/cli/install.sh | bash" });
   });
 });

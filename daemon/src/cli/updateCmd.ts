@@ -10,6 +10,7 @@ import { daemonRunning, restartDaemon } from "./daemonctl.ts";
 import type { CliContext } from "./context.ts";
 import { GH_FIX, gitNet, noPromptEnv } from "./gitNet.ts";
 import { healPlists, installJob, jobEnv, removeJob } from "./launchd.ts";
+import { runTool } from "./runner.ts";
 import { LAUNCHD_LABEL, UPDATE_LABEL } from "./paths.ts";
 import { SKILLS_REPO_SLUG } from "./setup.ts";
 import { runSkills } from "./skillsCmd.ts";
@@ -54,7 +55,7 @@ async function upgradedAndLinked(ctx: CliContext, name: string): Promise<boolean
 }
 
 async function cliStep(ctx: CliContext, bin: string): Promise<{ ok: boolean; message: string }> {
-  const r = await ctx.runner.run(bin, ["update"]);
+  const r = await runTool(ctx.runner, ctx.paths.userHome, bin, ["update"]);
   if (r.notFound) return { ok: true, message: `${bin}: not installed, skipped` };
   return r.code === 0 ? { ok: true, message: `${bin}: ${tail(r.stdout) || "updated"}` } : { ok: false, message: `${bin} update failed: ${tail(r.stderr || r.stdout)}` };
 }

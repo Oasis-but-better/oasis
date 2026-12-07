@@ -5,6 +5,7 @@ import { chownSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, wr
 import { basename, dirname, join, relative, sep } from "node:path";
 import type { CliContext } from "./context.ts";
 import { LAUNCHD_LABEL, UPDATE_LABEL } from "./paths.ts";
+import { localBinDir } from "./runner.ts";
 import { cliEntry } from "./slots.ts";
 import { isCellarPinned } from "./stableNode.ts";
 
@@ -55,9 +56,12 @@ ${rows.join("\n")}
 `;
 }
 
-/** The environment every job gets: PATH plus the Oasis path overrides. */
+/** The environment every job gets: PATH (always with `~/.local/bin`) plus the Oasis path overrides. */
 export function jobEnv(ctx: CliContext): Record<string, string> {
   const env: Record<string, string> = { PATH: ctx.env.PATH ?? "/usr/bin:/bin:/usr/sbin:/sbin" };
+  // The native installers put claude and agy in ~/.local/bin, which launchd's PATH lacks. Always there, so a job written before the install works after it.
+  const local = localBinDir(ctx.paths.userHome);
+  if (!env.PATH!.split(":").includes(local)) env.PATH = `${env.PATH}:${local}`;
   for (const k of ["OASIS_HOME", "OASIS_USER_HOME"]) {
     const v = ctx.env[k];
     if (v) env[k] = v;
@@ -85,6 +89,14 @@ export const jobLoaded = async (ctx: CliContext, label: string, d: Domain = "use
 /** `bootout` returns before the job is gone; a `bootstrap` in that window fails with error 5. Wait up to ~10 s. */
 export async function waitUnloaded(ctx: CliContext, label: string, d: Domain): Promise<void> {
   for (let i = 0; i < 20 && (await jobLoaded(ctx, label, d)); i++) await ctx.sleep(500);
+}
+
+/** The last exit code launchd reports for a loaded job; undefined when it never exited or is not loaded. */
+export async function jobLastExit(ctx: CliContext, label: string, d: Domain = "user"): Promise<number | undefined> {
+  const r = await ctx.runner.run("launchctl", ["print", `${target(ctx, d)}/${label}`], { timeoutMs: 10_000 });
+  if (r.code !== 0) return undefined;
+  const m = /last exit code = (-?\d+)/.exec(r.stdout);
+  return m ? Number(m[1]) : undefined;
 }
 
 /** Write the plist, then load it (unloading an older copy first). A loaded job with the same plist is left running. */
@@ -146,6 +158,7 @@ export async function autostartOff(ctx: CliContext): Promise<{ ok: boolean; mess
 
 const FIRST_ARG = /(<key>ProgramArguments<\/key>\s*<array>\s*<string>)([^<]*)(<\/string>)/;
 const SECOND_ARG = /(<key>ProgramArguments<\/key>\s*<array>\s*<string>[^<]*<\/string>\s*<string>)([^<]*)(<\/string>)/;
+const PATH_VALUE = /(<key>PATH<\/key>\s*<string>)([^<]*)(<\/string>)/;
 const unesc = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
 export interface StalePlist {
@@ -159,6 +172,8 @@ export interface StalePlist {
   missing: boolean;
   /** Set when the job runs a `main.js` other than `cliEntry(ctx)`: the one it runs now. */
   entry?: string;
+  /** The job's PATH lacks `~/.local/bin` (where claude and agy install): the PATH it has now. */
+  path?: string;
 }
 
 /** The root a plist belongs to: its OASIS_HOME, else the default `~/.oasis`. */
@@ -193,7 +208,10 @@ export function stalePlists(ctx: CliContext): StalePlist[] {
       const cur = e ? unesc(e[2]!) : "";
       if (cur.startsWith("/") && cur.endsWith("/dist/cli/main.js") && cur !== want) entry = cur;
     }
-    if (nodeStale || entry) out.push({ file, label, node, nodeStale, missing: nodeStale && missing, ...(entry ? { entry } : {}) });
+    let path: string | undefined;
+    const pm = PATH_VALUE.exec(xml);
+    if (pm && plistRoot(ctx, xml) === ctx.paths.root && !unesc(pm[2]!).split(":").includes(localBinDir(ctx.paths.userHome))) path = unesc(pm[2]!);
+    if (nodeStale || entry || path !== undefined) out.push({ file, label, node, nodeStale, missing: nodeStale && missing, ...(entry ? { entry } : {}), ...(path !== undefined ? { path } : {}) });
   }
   return out;
 }
@@ -208,6 +226,7 @@ export async function healPlists(ctx: CliContext, opts: { skipReload?: string[] 
     let xml = readFileSync(p.file, "utf8");
     if (p.nodeStale) xml = xml.replace(FIRST_ARG, (_m, a: string, _o: string, c: string) => `${a}${esc(ctx.nodePath)}${c}`);
     if (p.entry) xml = xml.replace(SECOND_ARG, (_m, a: string, _o: string, c: string) => `${a}${esc(cliEntry(ctx))}${c}`);
+    if (p.path !== undefined) xml = xml.replace(PATH_VALUE, (_m, a: string, _o: string, c: string) => `${a}${esc(`${p.path}:${localBinDir(ctx.paths.userHome)}`)}${c}`);
     writeFileSync(p.file, xml);
     if (!opts.skipReload?.includes(p.label) && (await jobLoaded(ctx, p.label))) {
       const dom = target(ctx, "user");
@@ -224,6 +243,7 @@ export async function healPlists(ctx: CliContext, opts: { skipReload?: string[] 
     }
     if (p.nodeStale) out.push(`${p.label}: node ${p.node} -> ${ctx.nodePath}`);
     if (p.entry) out.push(`${p.label}: entry ${p.entry} -> ${cliEntry(ctx)}`);
+    if (p.path !== undefined) out.push(`${p.label}: PATH gains ${localBinDir(ctx.paths.userHome)}`);
   }
   return out;
 }

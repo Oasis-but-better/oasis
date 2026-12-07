@@ -6,7 +6,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { DesktopAppInfo, WorkerProvider } from "../contract/index.ts";
-import type { Runner, RunResult } from "../cli/runner.ts";
+import { localBinDir, type Runner, type RunResult } from "../cli/runner.ts";
 
 /** The file system, injected so tests need no real apps. */
 export interface AppFs {
@@ -112,12 +112,18 @@ export function bundledCliPath(provider: WorkerProvider, fs: AppFs = realAppFs, 
 }
 
 /**
- * The program to run for a CLI, and its `--version` result. PATH first: `bin` as the Mac has it. Only when PATH has
- * no such program, the CLI bundled in the vendor's app, if there is one.
+ * The program to run for a CLI, and its `--version` result. PATH first: `bin` as the Mac has it. Then `~/.local/bin/<bin>`,
+ * where the native installers put the CLI (launchd's PATH lacks it). Last, the CLI bundled in the vendor's app, if there is one.
+ * The CLI alone counts as installed; the desktop app is never needed.
  */
 export async function resolveCli(run: Runner, provider: WorkerProvider, bin: string, fs?: AppFs, home?: string): Promise<{ bin: string; version: RunResult }> {
   const onPath = await run.run(bin, ["--version"], { timeoutMs: 15_000 });
   if (!onPath.notFound) return { bin, version: onPath };
+  const local = join(localBinDir(home ?? homedir()), bin);
+  if ((fs ?? realAppFs).exists(local)) {
+    const r = await run.run(local, ["--version"], { timeoutMs: 15_000 });
+    if (!r.notFound) return { bin: local, version: r };
+  }
   const bundled = bundledCliPath(provider, fs, home);
   if (!bundled) return { bin, version: onPath };
   return { bin: bundled, version: await run.run(bundled, ["--version"], { timeoutMs: 15_000 }) };

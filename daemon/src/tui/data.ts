@@ -7,6 +7,7 @@ import { AGENT_CLIS, checkAgentCli, checkTailscale, type CheckResult } from "../
 import { readConfig, skillsRepoPath, type Config } from "../cli/config.ts";
 import type { CliContext } from "../cli/context.ts";
 import { daemonRunning, portOf, readPid } from "../cli/daemonctl.ts";
+import { runTool } from "../cli/runner.ts";
 import { createHostsControl } from "../cli/hosts.ts";
 import { autostartEnabled, jobLoaded } from "../cli/launchd.ts";
 import { UPDATE_LABEL } from "../cli/paths.ts";
@@ -103,14 +104,14 @@ export interface AgentInfo {
 
 export async function agentInfo(ctx: CliContext): Promise<AgentInfo> {
   const { rows, source, workers } = await workspaceRows(ctx);
-  const agy = await ctx.runner.run("agy", ["remote-control", "status"], { timeoutMs: 20_000 });
+  const agy = await runTool(ctx.runner, ctx.paths.userHome, "agy", ["remote-control", "status"], { timeoutMs: 20_000 });
   const agyHost = agy.notFound ? "agy not installed" : (agy.stdout.trim() || agy.stderr.trim() || `exit ${agy.code}`).split("\n")[0]!;
   const clis = await Promise.all(
     AGENT_CLIS.map(async (c) => {
       const w = workers?.find((x) => x.provider === c.id);
       if (w) return { id: c.id, label: c.label, installed: w.installed, signedIn: w.signed_in, ...(w.version ? { version: w.version } : {}), hint: w.signed_in ? undefined : c.loginHint };
-      const r = await checkAgentCli(ctx.runner, c);
-      const v = r.status === "missing" ? "" : (await ctx.runner.run(c.id, ["--version"], { timeoutMs: 15_000 })).stdout.trim().split("\n")[0] ?? "";
+      const r = await checkAgentCli(ctx.runner, c, ctx.paths.userHome);
+      const v = r.status === "missing" ? "" : (await runTool(ctx.runner, ctx.paths.userHome, c.id, ["--version"], { timeoutMs: 15_000 })).stdout.trim().split("\n")[0] ?? "";
       return { id: c.id, label: c.label, installed: r.status !== "missing", signedIn: r.status === "ok", ...(v ? { version: v } : {}), hint: r.status === "ok" ? undefined : r.hint };
     }),
   );

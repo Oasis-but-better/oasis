@@ -1,6 +1,8 @@
 // What this Mac has: tools and sign-ins. Pure logic over a Runner, so tests use a fake.
 
+import { homedir } from "node:os";
 import type { Runner } from "./runner.ts";
+import { runTool } from "./runner.ts";
 
 export type CheckStatus = "ok" | "missing" | "warn";
 
@@ -15,6 +17,7 @@ export interface CheckResult {
 }
 
 export const MIN_NODE_MAJOR = 25;
+const INSTALL_TIMEOUT_MS = 5 * 60_000;
 
 const TAILSCALE_APP = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 
@@ -70,6 +73,10 @@ export async function checkTailscale(runner: Runner): Promise<CheckResult> {
   }
 }
 
+/** The vendors' native installers: the CLI alone, in `~/.local/bin`, no desktop app. Both self-update (`claude update`, `agy update`). */
+export const CLAUDE_INSTALL = "curl -fsSL https://claude.ai/install.sh | bash";
+export const AGY_INSTALL = "curl -fsSL https://antigravity.google/cli/install.sh | bash";
+
 interface AgentCli {
   id: string;
   label: string;
@@ -84,7 +91,7 @@ interface AgentCli {
 export const AGENT_CLIS: readonly AgentCli[] = [
   {
     id: "claude", label: "Claude Code", login: ["auth", "status"], loginHint: "Run: claude auth login",
-    installHint: "Run: npm i -g @anthropic-ai/claude-code",
+    installHint: `Run: ${CLAUDE_INSTALL}`,
   },
   {
     id: "agy",
@@ -93,7 +100,7 @@ export const AGENT_CLIS: readonly AgentCli[] = [
     login: ["-p", "/usage", "--output-format", "json"],
     loginOk: agyUsageOk,
     loginHint: "Run: agy, and sign in",
-    installHint: "Run: brew install --cask antigravity (the agy CLI comes with the app)",
+    installHint: `Run: ${AGY_INSTALL}`,
   },
 ];
 
@@ -106,24 +113,25 @@ export function agyUsageOk(stdout: string): boolean {
   }
 }
 
-export async function checkAgentCli(runner: Runner, cli: AgentCli): Promise<CheckResult> {
+/** `home`: where `~/.local/bin` is looked up when PATH has no such CLI. */
+export async function checkAgentCli(runner: Runner, cli: AgentCli, home: string = homedir()): Promise<CheckResult> {
   const base = { id: cli.id, label: cli.label, required: false } as const;
-  const v = await present(runner, cli.id, ["--version"]);
-  if (!v.installed) return { ...base, status: "missing", detail: "not installed", hint: cli.installHint };
-  const l = await runner.run(cli.id, cli.login, { timeoutMs: 20_000 });
+  const v = await runTool(runner, home, cli.id, ["--version"], { timeoutMs: 15_000 });
+  if (v.notFound) return { ...base, status: "missing", detail: "not installed", hint: cli.installHint };
+  const l = await runTool(runner, home, cli.id, cli.login, { timeoutMs: 20_000 });
   return l.code === 0 && (cli.loginOk?.(l.stdout) ?? true)
     ? { ...base, status: "ok", detail: "installed, logged in" }
     : { ...base, status: "warn", detail: "installed, not logged in", hint: cli.loginHint };
 }
 
-export async function runChecks(runner: Runner, nodeVersion?: string): Promise<CheckResult[]> {
+export async function runChecks(runner: Runner, nodeVersion?: string, home: string = homedir()): Promise<CheckResult[]> {
   return [
     checkNode(nodeVersion),
     await checkBrew(runner),
     await checkGit(runner),
     await checkGh(runner),
     await checkTailscale(runner),
-    ...(await Promise.all(AGENT_CLIS.map((c) => checkAgentCli(runner, c)))),
+    ...(await Promise.all(AGENT_CLIS.map((c) => checkAgentCli(runner, c, home)))),
   ];
 }
 
@@ -138,9 +146,11 @@ export interface Fix {
   cmd: string;
   args: string[];
   interactive: boolean;
+  /** Overrides the runner default for a slow step. */
+  timeoutMs?: number;
 }
 
-/** Fixes for failed checks, in order. Claude and Antigravity sign-in is never run for the owner: the check prints the login command. `brew` is needed for the installs, so those are dropped without it. */
+/** Fixes for failed checks, in order. Claude and Antigravity sign-in is never run for the owner: the check prints the login command. Node, gh and Tailscale installs need `brew`, so those are dropped without it. Claude Code and Antigravity install as CLIs only, with the vendors' native installers. */
 export function fixesFor(results: readonly CheckResult[]): Fix[] {
   const by = (id: string) => results.find((r) => r.id === id);
   const hasBrew = by("brew")?.status === "ok";
@@ -150,7 +160,7 @@ export function fixesFor(results: readonly CheckResult[]): Fix[] {
   if (by("gh")?.status === "warn") out.push({ id: "login-gh", label: "Sign in to GitHub (gh auth login)", cmd: "gh", args: ["auth", "login"], interactive: true });
   if (by("tailscale")?.status === "missing" && hasBrew) out.push({ id: "install-tailscale", label: "Install Tailscale (brew install --cask tailscale)", cmd: "brew", args: ["install", "--cask", "tailscale"], interactive: false });
   if (by("tailscale")?.status === "warn") out.push({ id: "open-tailscale", label: "Open Tailscale to sign in", cmd: "open", args: ["-a", "Tailscale"], interactive: false });
-  if (by("claude")?.status === "missing") out.push({ id: "install-claude", label: "Install Claude Code (npm i -g @anthropic-ai/claude-code)", cmd: "npm", args: ["install", "-g", "@anthropic-ai/claude-code"], interactive: false });
-  if (by("agy")?.status === "missing" && hasBrew) out.push({ id: "install-agy", label: "Install Antigravity (brew install --cask antigravity)", cmd: "brew", args: ["install", "--cask", "antigravity"], interactive: false });
+  if (by("claude")?.status === "missing") out.push({ id: "install-claude", label: "Install the Claude Code CLI (native installer)", cmd: "bash", args: ["-c", `set -o pipefail; ${CLAUDE_INSTALL}`], interactive: false, timeoutMs: INSTALL_TIMEOUT_MS });
+  if (by("agy")?.status === "missing") out.push({ id: "install-agy", label: "Install the Antigravity CLI (native installer)", cmd: "bash", args: ["-c", `set -o pipefail; ${AGY_INSTALL}`], interactive: false, timeoutMs: INSTALL_TIMEOUT_MS });
   return out;
 }

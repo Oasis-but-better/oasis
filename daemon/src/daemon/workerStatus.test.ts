@@ -113,12 +113,23 @@ describe("desktop apps", () => {
     expect(s[0]).toMatchObject({ installed: false, app: { name: "Claude" }, hint: expect.stringContaining("Claude app is installed") });
   });
 
-  it("says to install the app first when neither app nor CLI is there", async () => {
+  it("counts the CLI alone as installed, from ~/.local/bin, with or without the app", async () => {
+    const bin = `${HOME}/.local/bin/agy`;
+    const t = { [`${bin} --version`]: ok("1.5.14\n"), [`${bin} -p /usage --output-format json`]: ok(JSON.stringify({ status: "SUCCESS", response: "Limit Remaining: 80%" })) };
+    const alone = await probeWorkerClis(runner(t), now, HOME, {}, ["antigravity"], files(bin));
+    expect(alone[0]).toMatchObject({ installed: true, version: "1.5.14", signed_in: true });
+    expect(alone[0]).not.toHaveProperty("app");
+    expect(alone[0]!.hint).toBeUndefined();
+    const withApp = await probeWorkerClis(runner(t), now, HOME, {}, ["antigravity"], files(bin, "/Applications/Antigravity.app/Contents/Info.plist"));
+    expect(withApp[0]).toMatchObject({ installed: true, signed_in: true });
+  });
+
+  it("says to install the CLI when neither app nor CLI is there", async () => {
     const s = await probeWorkerClis(runner({}), now, HOME, {}, ["claude-code", "antigravity"], noApps);
     expect(s.map((c) => c.app)).toEqual([undefined, undefined]);
     expect(s.map((c) => c.hint)).toEqual([
-      "Install the Claude app on the Mac, or the claude CLI",
-      "Install the Antigravity app and the agy CLI on the Mac",
+      "Install the Claude Code CLI on the Mac: curl -fsSL https://claude.ai/install.sh | bash",
+      "Install the Antigravity CLI on the Mac: curl -fsSL https://antigravity.google/cli/install.sh | bash",
     ]);
   });
 });

@@ -8,6 +8,7 @@ import { jobLoaded } from "./launchd.ts";
 import { listWorkspaces, workspaceCommand } from "./wsStore.ts";
 import { claudeLabel } from "./paths.ts";
 import { notTrusted } from "./hosts.ts";
+import { runTool } from "./runner.ts";
 
 export interface HostChoice {
   claude: boolean;
@@ -48,7 +49,7 @@ export async function runHosts(ctx: CliContext, sub: string | undefined, which: 
       }
     }
     if (!which || which === "agy") {
-      const r = await ctx.runner.run("agy", ["remote-control", "status"], { timeoutMs: 20_000 });
+      const r = await runTool(ctx.runner, ctx.paths.userHome, "agy", ["remote-control", "status"], { timeoutMs: 20_000 });
       io.say(`agy host default: ${config.hosts.agy ? "on" : "off"}`);
       for (const w of targets) io.say(`  ${w.id}: ${w.hosts?.agy ? "on" : "off"}`);
       io.say(`agy host: ${r.notFound ? "agy not installed" : (r.stdout.trim() || r.stderr.trim() || `exit ${r.code}`)}`);
