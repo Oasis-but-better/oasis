@@ -430,7 +430,7 @@ describe("oasis update", () => {
     });
     const io = scriptedIo();
     const ctx = makeCtx(root.dir(), r, io);
-    mkdirSync(join(ctx.paths.userHome, "skills"), { recursive: true });
+    mkdirSync(join(ctx.paths.userHome, "skills", ".git"), { recursive: true });
     expect(await runCli(["update", "--no-fetch"], ctx)).toBe(1);
     const lines = r.lines();
     expect(lines).toContain("brew upgrade --formula node");
@@ -462,7 +462,7 @@ describe("oasis update: node path, git, brew", () => {
     const r = fakeRunner((cmd) => (cmd === "git" ? bad("remote: Invalid username or token") : undefined));
     const io = scriptedIo();
     const ctx = makeCtx(root.dir(), r, io);
-    mkdirSync(skillsDir(ctx), { recursive: true });
+    mkdirSync(join(skillsDir(ctx), ".git"), { recursive: true });
     await runCli(["update", "--no-fetch"], ctx);
     const pull = r.calls.find((c) => c.cmd === "git" && c.args.includes("pull"))!;
     expect(pull.opts.env?.GIT_TERMINAL_PROMPT).toBe("0");
@@ -471,10 +471,53 @@ describe("oasis update: node path, git, brew", () => {
     expect(io.out.join("\n")).toMatch(/skills: git pull failed: .*Invalid username or token\. Fix: run gh auth login/);
   });
 
+  it("a pull failure that is not about credentials gets no gh hint", async () => {
+    const r = fakeRunner((cmd) => (cmd === "git" ? bad("fatal: Not possible to fast-forward, aborting.") : undefined));
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), r, io);
+    mkdirSync(join(skillsDir(ctx), ".git"), { recursive: true });
+    await runCli(["update", "--no-fetch"], ctx);
+    const text = io.out.join("\n");
+    expect(text).toContain("skills: git pull failed: fatal: Not possible to fast-forward");
+    expect(text).not.toContain("gh auth login");
+  });
+
+  it("a missing skills repo is cloned with gh, then linked", async () => {
+    const r = fakeRunner();
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), r, io);
+    await runCli(["update", "--no-fetch"], ctx);
+    expect(r.lines()).toContain(`gh repo clone Oasis-but-better/skills ${skillsDir(ctx)}`);
+    expect(r.lines().some((l) => l.startsWith("bash ") && l.includes("skills-link.sh"))).toBe(true);
+    expect(r.calls.some((c) => c.cmd === "git" && c.args.includes("pull"))).toBe(false);
+    expect(io.out.join("\n")).toContain("skills: cloned and linked");
+  });
+
+  it("a missing skills repo without gh sign-in fails with the fix, cloning nothing", async () => {
+    const r = fakeRunner((cmd, a) => (cmd === "gh" && a[0] === "auth" ? bad("not logged in") : undefined));
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), r, io);
+    expect(await runCli(["update", "--no-fetch"], ctx)).toBe(1);
+    expect(io.out.join("\n")).toContain(`skills: no repo at ${skillsDir(ctx)}. Run: gh auth login, then oasis update`);
+    expect(r.calls.some((c) => c.args.includes("clone"))).toBe(false);
+  });
+
+  it("a skills folder that is not a git repo is reported and left alone", async () => {
+    const r = fakeRunner();
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), r, io);
+    mkdirSync(skillsDir(ctx), { recursive: true });
+    writeFileSync(join(skillsDir(ctx), "keep.txt"), "x");
+    await runCli(["update", "--no-fetch"], ctx);
+    expect(io.out.join("\n")).toContain(`${skillsDir(ctx)} exists but is not a git repo`);
+    expect(existsSync(join(skillsDir(ctx), "keep.txt"))).toBe(true);
+    expect(r.calls.some((c) => c.args.includes("clone") || c.args.includes("pull"))).toBe(false);
+  });
+
   it("without gh sign-in, git keeps the user's helper but still never prompts", async () => {
     const r = fakeRunner((cmd, a) => (cmd === "gh" && a[0] === "auth" ? bad("not logged in") : undefined));
     const ctx = makeCtx(root.dir(), r);
-    mkdirSync(skillsDir(ctx), { recursive: true });
+    mkdirSync(join(skillsDir(ctx), ".git"), { recursive: true });
     await runCli(["update", "--no-fetch"], ctx);
     const pull = r.calls.find((c) => c.cmd === "git" && c.args.includes("pull"))!;
     expect(pull.args).toEqual(["-C", skillsDir(ctx), "pull", "--ff-only"]);

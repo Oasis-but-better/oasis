@@ -11,6 +11,7 @@ import type { CliContext } from "./context.ts";
 import { GH_FIX, gitNet } from "./gitNet.ts";
 import { healPlists, installJob, jobEnv, removeJob } from "./launchd.ts";
 import { LAUNCHD_LABEL, UPDATE_LABEL } from "./paths.ts";
+import { SKILLS_REPO_SLUG } from "./setup.ts";
 import { runSkills } from "./skillsCmd.ts";
 import { cliEntry } from "./slots.ts";
 import { updateSelf } from "./update.ts";
@@ -58,12 +59,28 @@ async function cliStep(ctx: CliContext, bin: string): Promise<{ ok: boolean; mes
   return r.code === 0 ? { ok: true, message: `${bin}: ${tail(r.stdout) || "updated"}` } : { ok: false, message: `${bin} update failed: ${tail(r.stderr || r.stdout)}` };
 }
 
+const AUTH_FAILURE = /authenticat|credential|invalid username|token|password|terminal prompts disabled|permission denied|could not read username|\b40[13]\b/i;
+
+/** Pull the skills repo, then link. A missing repo is cloned when gh is signed in; a folder that is not a git repo is left alone. */
 async function skillsStep(ctx: CliContext): Promise<{ ok: boolean; message: string }> {
   const repo = skillsRepoPath(ctx.paths, readConfig(ctx.paths));
-  const pull = await gitNet(ctx, ["-C", repo, "pull", "--ff-only"]);
-  if (pull.code !== 0) return { ok: false, message: `skills: git pull failed: ${tail(pull.stderr || pull.stdout)}. ${GH_FIX}` };
+  let verb = "pulled";
+  if (!existsSync(repo)) {
+    if ((await ctx.runner.run("gh", ["auth", "status"], { timeoutMs: 15_000 })).code !== 0) return { ok: false, message: `skills: no repo at ${repo}. Run: gh auth login, then oasis update` };
+    const c = await ctx.runner.run("gh", ["repo", "clone", SKILLS_REPO_SLUG, repo], { timeoutMs: 5 * 60_000 });
+    if (c.code !== 0) return { ok: false, message: `skills: clone of ${SKILLS_REPO_SLUG} to ${repo} failed: ${tail(c.stderr || c.stdout)}` };
+    verb = "cloned";
+  } else if (!existsSync(join(repo, ".git"))) {
+    return { ok: false, message: `skills: ${repo} exists but is not a git repo. Move it aside or set skillsRepo in ${ctx.paths.configFile}, then run oasis update` };
+  } else {
+    const pull = await gitNet(ctx, ["-C", repo, "pull", "--ff-only"]);
+    if (pull.code !== 0) {
+      const why = tail(pull.stderr || pull.stdout);
+      return { ok: false, message: `skills: git pull failed: ${why}${AUTH_FAILURE.test(why) ? `. ${GH_FIX}` : ""}` };
+    }
+  }
   const link = await runSkills(ctx, { repo, quiet: true });
-  return link.code === 0 ? { ok: true, message: "skills: pulled and linked" } : { ok: false, message: `skills: link failed: ${tail(link.output)}` };
+  return link.code === 0 ? { ok: true, message: `skills: ${verb} and linked` } : { ok: false, message: `skills: link failed: ${tail(link.output)}` };
 }
 
 async function schedule(ctx: CliContext, mode: string | undefined): Promise<number> {
