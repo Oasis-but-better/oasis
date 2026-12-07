@@ -39,6 +39,16 @@ enum Mapper {
             }
         }
         let primary = j["repo"]?.string ?? repos.first ?? "local"
+        func host(_ key: String) -> AgentHost {
+            let st = j["host_status"]?[key]
+            return AgentHost(
+                on: st?["on"]?.bool ?? j["hosts"]?[key]?.bool ?? false,
+                running: st?["running"]?.bool ?? false,
+                url: st?["url"]?.string.flatMap(URL.init(string:)),
+                error: st?["error"]?.string,
+                instance: st?["instance"]?.string
+            )
+        }
         return Workspace(
             id: id,
             name: j["name"]?.string ?? id,
@@ -48,7 +58,9 @@ enum Mapper {
             repos: repos.isEmpty ? [primary] : repos,
             archived: j["archived"]?.bool ?? false,
             checks: checks,
-            repoPaths: repoPaths
+            repoPaths: repoPaths,
+            claude: host("claude"),
+            agy: host("agy")
         )
     }
 

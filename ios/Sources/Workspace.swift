@@ -23,6 +23,7 @@ struct WorkspaceReposTab: View {
                 }
         } else {
             Page(spacing: 22) {
+                AgentsSection(ws: ws)
                 SectionLabel(text: "Local folder")
                 Card {
                     Row(icon: "folder", title: ws.name, detail: ws.folder) {

@@ -231,6 +231,9 @@ struct Workspace: Identifiable, Hashable {
     var checks: [String: String] = [:]
     /// Each repo's absolute path on the Mac, from the daemon.
     var repoPaths: [String: String] = [:]
+    /// The agents' remote-control hosts for this workspace.
+    var claude = AgentHost()
+    var agy = AgentHost()
 
     var ref: WorkspaceRef { WorkspaceRef(machine: machine, id: id) }
     var allRepos: [String] { repos.isEmpty ? [repo] : repos }
@@ -624,10 +627,12 @@ final class AppStore {
 
     // MARK: Workspace commands
 
-    func createWorkspace(name: String, source: JSON, machine: String) async throws -> String {
+    func createWorkspace(name: String, source: JSON, machine: String, claude: Bool = false, agy: Bool = false) async throws -> String {
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
         let m = liveMachine(machine)
-        let result = try await live.commandAsync("workspace.create", .obj(["name": .string(name), "source": source]), machine: m, timeoutSeconds: 120)
+        var args: [String: JSON] = ["name": .string(name), "source": source]
+        if claude || agy { args["hosts"] = .obj(["claude": .bool(claude), "agy": .bool(agy)]) }
+        let result = try await live.commandAsync("workspace.create", .obj(args), machine: m, timeoutSeconds: 180)
         return result?["workspace"]?.string ?? name.lowercased().replacingOccurrences(of: " ", with: "-")
     }
 

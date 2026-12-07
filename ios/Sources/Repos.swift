@@ -327,6 +327,7 @@ struct RepoView: View {
 
     var body: some View {
         Page {
+            AgentsSection(ws: ws)
             if ws.isMultiRepo {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
