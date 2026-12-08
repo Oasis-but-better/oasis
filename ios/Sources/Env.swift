@@ -118,6 +118,7 @@ extension AppStore {
 
     func loadRepoEnv(_ ws: WorkspaceRef, _ repo: String) {
         guard let live else { return }
+        repoEnvErrors["\(ws.machine)|\(ws.id)|\(repo)"] = nil
         live.read("env.status", .obj(["workspace": .string(ws.id), "repo": .string(repo)]), machine: ws.machine) { [weak self] err in
             self?.repoEnvErrors["\(ws.machine)|\(ws.id)|\(repo)"] = err
         }
@@ -268,7 +269,8 @@ struct EnvView: View {
             else { HeaderSpacer() }
         }
         .environment(\.machine, machine)
-        .task(id: workspace) { store.loadRepoEnv(workspace, repo) }
+        // Again when the Mac comes back: a read sent before the link was live fails.
+        .task(id: store.link(of: machine) == .live) { if store.link(of: machine) == .live { store.loadRepoEnv(workspace, repo) } }
         .task {
             // `-envCopy 1` (screenshots): open the copy sheet from the first other Mac once it is known.
             guard UserDefaults.standard.bool(forKey: "envCopy"), let ws else { return }
@@ -368,13 +370,15 @@ struct EnvView: View {
         let names = envDrift(file).onlyEnv
         if !names.isEmpty && file.exists {
             Card {
-                Row(icon: "plus", title: envDriftLabel(count: names.count, template: envTemplateName(file)),
-                    detail: names.joined(separator: ", "), detailLines: 3, iconColor: T.warning) {
-                    Button { addDrift(file, names) } label: {
-                        if syncing { ProgressView().controlSize(.small) } else { Text("Add to template") }
+                Row(icon: "warning-triangle", title: envDriftLabel(count: names.count, template: envTemplateName(file)),
+                    detail: names.joined(separator: ", "), detailLines: 3, iconColor: T.warning) { EmptyView() }
+                Hairline(inset: 16)
+                Button { addDrift(file, names) } label: {
+                    Row(icon: "plus", title: "Add to \(envTemplateName(file))", iconColor: T.accent, titleColor: T.accent) {
+                        if syncing { ProgressView().controlSize(.small) } else { EmptyView() }
                     }
-                    .buttonStyle(.oasis(.secondary)).disabled(syncing)
                 }
+                .buttonStyle(.plain).disabled(syncing)
             }
             .needsMac("Changing the template")
         }
