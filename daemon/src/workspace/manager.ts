@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import type { Repo } from "../contract/index.ts";
 import type { GitHub } from "../github/gh.ts";
+import { seedEnvFromTemplates } from "./env.ts";
 import { checkUnpushedWork, defaultBranch, git, hasRemote, hasUnpushedWork, isRepo, originSlug, remoteSlug, type UnpushedWork } from "../github/git.ts";
 
 /** A segment starts with a letter, digit or underscore: no `.`, `..`, leading `-` or `.`. */
@@ -113,6 +114,7 @@ export class WorkspaceManager {
       throw new Error(`${dest} already exists`);
     }
     await this.gh.cloneRepo(slug, name, folder);
+    await seedEnvFromTemplates(dest).catch(() => undefined);
     return this.describe(workspace, dest, slug);
   }
 

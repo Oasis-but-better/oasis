@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { runCli } from "../../cli/main.ts";
 import { listGithubRepos, workspaceCommand } from "../../cli/wsStore.ts";
 import type { GithubRepo, WorkspaceHostStatus } from "../../contract/index.ts";
+import { EnvView } from "./WorkspaceEnv.tsx";
 import { useLoad, workspaceRows, type WorkspaceRow } from "../data.ts";
 import { runCommand, runJob, useServices } from "../services.ts";
 import { Choose, Dim, FilterList, Legend, Rows, TextField, Title, useKeys, useScreenSize, useSelection } from "../ui.tsx";
@@ -26,6 +27,7 @@ type Mode =
   | { k: "pick" }
   | { k: "name"; kind: Kind; repos?: string[] }
   | { k: "source"; kind: Kind; name: string }
+  | { k: "env"; ws: WorkspaceRow }
   | { k: "rename"; ws: WorkspaceRow }
   | { k: "actions"; ws: WorkspaceRow };
 
@@ -112,6 +114,7 @@ export function Workspaces() {
           { label: `Claude host ${w.hosts?.claude ? "off" : "on"}`, run: () => toggleHost(w, "claude") },
           { label: `Antigravity host ${w.hosts?.agy ? "off" : "on"}`, run: () => toggleHost(w, "agy") },
         ]),
+    { label: "Environment", run: () => setMode({ k: "env", ws: w }) },
     { label: "Rename", run: () => setMode({ k: "rename", ws: w }) },
     { label: w.archived ? "Restore" : "Archive", run: () => archive(w) },
     { label: "Remove", run: () => remove(w) },
@@ -129,6 +132,7 @@ export function Workspaces() {
     if (key.return) return ws ? setMode({ k: "actions", ws }) : at === rows.length ? setMode({ k: "kind" }) : load.reload();
     if (!ws) return;
     if ((input === "c" || input === "g") && !ws.archived) return toggleHost(ws, input === "c" ? "claude" : "agy");
+    if (input === "v") return setMode({ k: "env", ws });
     if (input === "e") return setMode({ k: "rename", ws });
     if (input === "a") return archive(ws);
     if (input === "x") return remove(ws);
@@ -216,6 +220,7 @@ export function Workspaces() {
             onCancel={list}
           />
         ) : null}
+        {mode.k === "env" ? <EnvView ws={mode.ws} onClose={list} /> : null}
         {mode.k === "rename" ? (
           <TextField
             label={`Rename ${mode.ws.name} to:`}
@@ -234,7 +239,7 @@ export function Workspaces() {
         ) : null}
       </Box>
       {mode.k === "list" ? (
-        <Legend keys={[["Enter", "actions"], ["n", "new"], ["c", "Claude host"], ["g", "Antigravity host"], ["e", "rename"], ["a", ws?.archived ? "restore" : "archive"], ["x", "remove"], ["u", "refresh"]]} />
+        <Legend keys={[["Enter", "actions"], ["n", "new"], ["c", "Claude host"], ["g", "Antigravity host"], ["v", "env"], ["e", "rename"], ["a", ws?.archived ? "restore" : "archive"], ["x", "remove"], ["u", "refresh"]]} />
       ) : null}
     </Box>
   );

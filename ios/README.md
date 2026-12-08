@@ -29,7 +29,7 @@ OASIS_DEV_HOME=~/.oasis-dev2 OASIS_DEV_PORT=7880 OASIS_DEV_WORKSPACES=~/Scratch/
 xcrun simctl launch <sim> dev.oasis.app -connectHost "127.0.0.1:7879,127.0.0.1:7880" -connectToken "$(cat ~/.oasis-dev/dev-token),$(cat ~/.oasis-dev2/dev-token)"
 ```
 
-Live dev daemons: `-connectHost "127.0.0.1:7879,127.0.0.1:7880" -connectToken "<token1>,<token2>"` pairs with one or more Macs at launch. Start screens: `-start lane:workspace|agents|settings` (Workspace is the default), `tab:<anything>` (opens the Workspace tab), `workspace:<mac>/<id>` (pushes the workspace page on the list), `repo:<mac>/<id>|<owner/repo>` (in a multi-repo workspace, then pushes that repo's page), `workspaceSettings:<mac>/<id>`, `files:<mac>/<id>`, `commitGraph:<mac>/<id>|<repo>`, `repoPRs:<mac>/<id>|<repo>|<state>`. A bare `<id>` resolves to the first active workspace with that id, in paired-Mac order. Link: `oasis://workspace?mac=<machine id>&id=<id>[&repo=]`.
+Live dev daemons: `-connectHost "127.0.0.1:7879,127.0.0.1:7880" -connectToken "<token1>,<token2>"` pairs with one or more Macs at launch. Start screens: `-start lane:workspace|agents|settings` (Workspace is the default), `tab:<anything>` (opens the Workspace tab), `workspace:<mac>/<id>` (pushes the workspace page on the list), `repo:<mac>/<id>|<owner/repo>` (in a multi-repo workspace, then pushes that repo's page), `workspaceSettings:<mac>/<id>`, `files:<mac>/<id>`, `commitGraph:<mac>/<id>|<repo>`, `repoPRs:<mac>/<id>|<repo>|<state>`, `env:<mac>/<id>|<repo>` (pushes the Environment screen; add `-envCopy 1` to open its Copy sheet from the first other Mac). A bare `<id>` resolves to the first active workspace with that id, in paired-Mac order. Link: `oasis://workspace?mac=<machine id>&id=<id>[&repo=]`.
 
 Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 
@@ -75,5 +75,6 @@ Needs Xcode 26+ (iOS 26 SDK) and `brew install xcodegen`.
 | `Sources/FilePreviewJSON.swift` | Pure ordered JSON parser (key order and number text kept, depth limit) and lazy tree rows (Foundation only) |
 | `Sources/FilePreviewSyntax.swift` | Pure line-by-line syntax tokenizer with state across lines (Foundation only) |
 | `Sources/FilePreviewText.swift` | Pure helpers: file kind by extension, CRLF-safe line split, find (Foundation only) |
+| `Sources/Env.swift` | Workspace env files: `EnvView` (per-file key rows with masked fields, reveal via `env.reveal`, save via `env.set`, "Copy from <Mac>" sheet), `env.status` mapping (`repo_env`, memory only) and the pure `envLabel`, `envCopyPlan`, `envChanges`. Values live in `@State` and are cleared when the screen closes or the app leaves the foreground |
 | `Sources/CommitGraph.swift` | `GraphHub`, topological lane commit graph (`repo.graph`) & commit diff viewer (`repo.commit`) |
 | `Sources/Live/` | WebSocket client (`DaemonConnection`), wire framing (`Wire`), entity mappers (`Projection`), disk cache (`DiskCache`), `Keychain`, Bonjour (`MacBrowser`), pairing UI (`LivePairing`), sync engine (`LiveSync`) |

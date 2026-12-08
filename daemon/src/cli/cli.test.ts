@@ -1,6 +1,7 @@
 // CLI tests. Every program runs through a fake Runner and every path sits under a temp dir:
 // no real launchctl, pmset, brew, gh or git clone, and nothing touches the real home.
 
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -921,6 +922,83 @@ describe("oasis doctor", () => {
     expect(text).toContain("claude exited: Workspace not trusted");
     expect(text).toContain("1.0 GB free");
     expect(text).toContain("Auto-login");
+  });
+});
+
+describe("oasis env", () => {
+  const SECRET = "cli-secret-VALUE-91";
+  /** A temp git repo that ignores .env, in a workspace of the temp store. */
+  function envRepo(ctx: CliContext, files: Record<string, string> = { ".env.example": "API_KEY=\nREGION=eu\nDB=\n" }): string {
+    const repo = join(root.dir(), "user", "Workspaces", "pebble", "api");
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(join(repo, ".gitignore"), "/.env\n");
+    for (const [f, t] of Object.entries(files)) writeFileSync(join(repo, f), t);
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } });
+    seed(ctx, "pebble", dirname(repo), {}, [repo]);
+    return repo;
+  }
+
+  it("lists what is set and what is missing, per repo and per key", async () => {
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), fakeRunner(), io);
+    const repo = envRepo(ctx);
+    writeFileSync(join(repo, ".env"), "API_KEY=abc\nDB=\n");
+    expect(await runCli(["env"], ctx)).toBe(0);
+    expect(io.out).toEqual(["pebble  me/api  .env  1 of 3 set  missing: REGION, DB"]);
+    io.out.length = 0;
+    expect(await runCli(["env", "pebble", "api"], ctx)).toBe(0);
+    expect(io.out).toEqual(["pebble  me/api  .env  1 of 3 set  missing: REGION, DB", "  API_KEY  set", "  REGION  template only", "  DB  missing"]);
+    expect(io.out.join("\n")).not.toContain("abc");
+  });
+
+  it("says when a repo has no env file and refuses unknown names", async () => {
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), fakeRunner(), io);
+    envRepo(ctx, {});
+    await runCli(["env"], ctx);
+    expect(io.out).toEqual(["pebble  me/api  no env file"]);
+    expect(await runCli(["env", "nope"], ctx)).toBe(1);
+    expect(await runCli(["env", "pebble", "nope"], ctx)).toBe(1);
+  });
+
+  it("set takes the value from the secret prompt, writes it, and never prints it", async () => {
+    const io = scriptedIo({ secrets: [SECRET] });
+    const ctx = makeCtx(root.dir(), fakeRunner(), io);
+    const repo = envRepo(ctx);
+    expect(await runCli(["env", "set", "pebble", "api", "API_KEY"], ctx)).toBe(0);
+    expect(readFileSync(join(repo, ".env"), "utf8")).toContain(`API_KEY=${SECRET}`);
+    expect(statSync(join(repo, ".env")).mode & 0o777).toBe(0o600);
+    expect(io.out).toEqual(["set API_KEY in pebble/me/api .env"]);
+    expect(io.out.join("\n")).not.toContain(SECRET);
+    // Nothing reached the store either.
+    const dbs = readdirSync(ctx.paths.data).filter((f) => statSync(join(ctx.paths.data, f)).isFile());
+    expect(dbs.map((f) => readFileSync(join(ctx.paths.data, f)).toString("latin1")).join("")).not.toContain(SECRET);
+  });
+
+  it("refuses KEY=value and extra words on the command line without echoing them", async () => {
+    const io = scriptedIo({ secrets: [SECRET] });
+    const ctx = makeCtx(root.dir(), fakeRunner(), io);
+    const repo = envRepo(ctx);
+    expect(await runCli(["env", "set", "pebble", "api", `API_KEY=${SECRET}`], ctx)).toBe(1);
+    expect(await runCli(["env", "set", "pebble", "api", "API_KEY", SECRET], ctx)).toBe(1);
+    expect(io.out.join("\n")).toContain("usage: oasis env");
+    expect(io.out.join("\n")).not.toContain(SECRET);
+    expect(existsSync(join(repo, ".env"))).toBe(false);
+  });
+
+  it("needs --file when a repo has several env files, and --exclude when git does not ignore the file", async () => {
+    const io = scriptedIo({ secrets: ["v", "v"] });
+    const ctx = makeCtx(root.dir(), fakeRunner(), io);
+    const repo = envRepo(ctx, { ".env.example": "A=\n" });
+    mkdirSync(join(repo, "svc"));
+    writeFileSync(join(repo, "svc", ".env.example"), "B=\n");
+    expect(await runCli(["env", "set", "pebble", "api", "B"], ctx)).toBe(1);
+    expect(io.out.join("\n")).toContain("pass --file: .env, svc/.env");
+    expect(await runCli(["env", "set", "pebble", "api", "B", "--file", "svc/.env"], ctx)).toBe(1);
+    expect(io.out.join("\n")).toContain("env_not_ignored: svc/.env");
+    expect(existsSync(join(repo, "svc", ".env"))).toBe(false);
+    expect(await runCli(["env", "set", "pebble", "api", "B", "--file", "svc/.env", "--exclude"], ctx)).toBe(0);
+    expect(readFileSync(join(repo, ".git", "info", "exclude"), "utf8")).toContain("/svc/.env");
   });
 });
 

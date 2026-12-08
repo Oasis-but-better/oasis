@@ -13,6 +13,17 @@ describe("frame guards", () => {
     expect(parseClientFrame("not json").ok).toBe(false);
   });
 
+  it("checks env.set values: bad keys and non-string values fail, null passes", () => {
+    const set = (values: unknown) => parseClientFrame({ type: "command", id: "e", cmd: "env.set", args: { workspace: "w", repo: "o/r", path: ".env", values } }).ok;
+    expect(set({ A_1: "x", B: null, C: "" })).toBe(true);
+    expect(set({ "1A": "x" })).toBe(false);
+    expect(set({ "A B": "x" })).toBe(false);
+    expect(set({ A: 5 })).toBe(false);
+    expect(set({ A: ["x"] })).toBe(false);
+    expect(set("x")).toBe(false);
+    expect(parseClientFrame({ type: "command", id: "e", cmd: "env.reveal", args: { workspace: "w", repo: "o/r" } }).ok).toBe(false);
+  });
+
   it("parses server frames", () => {
     expect(parseServerFrame({ type: "ack", id: "u1", ok: true }).ok).toBe(true);
     expect(parseServerFrame({ type: "error", code: "unpaired" }).ok).toBe(true);

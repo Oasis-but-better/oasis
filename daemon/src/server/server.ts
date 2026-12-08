@@ -21,8 +21,17 @@ import type { MachineInfo } from "./snapshot.ts";
 import type { Tailnet, TailnetIdentity, TailnetPeer, TailnetSelf, TailnetWho } from "./tailnet.ts";
 
 export const READ_COMMANDS = [
-  "repo.overview", "repo.prs", "pr.view", "github.repos", "gh.asset", "fs.browse", "fs.list", "fs.read", "repo.graph", "repo.commit", "workspace.inspect", "workspace.status",
+  "repo.overview", "repo.prs", "pr.view", "github.repos", "gh.asset", "fs.browse", "fs.list", "fs.read", "repo.graph", "repo.commit", "workspace.inspect", "workspace.status", "env.status",
 ] as const;
+/** Commands whose reply carries values: answered to the requester only, never stored, never cached by id. */
+export const ENV_COMMANDS = ["env.reveal", "env.set"] as const;
+
+/** The env commands. Their results go only in the ack to the requester. */
+export interface EnvCommands {
+  reveal(args: never): Promise<Record<string, unknown>>;
+  set(args: never): Promise<Record<string, unknown>>;
+}
+
 export type ReadCommandName = (typeof READ_COMMANDS)[number];
 
 /** Answers read commands. The returned value becomes the `state` frame's `value`. */
@@ -43,6 +52,7 @@ const READ_ENTITY = {
   "repo.commit": "repo_commit",
   "workspace.inspect": "workspace_inspect",
   "workspace.status": "workspace_status",
+  "env.status": "repo_env",
 } as const;
 
 function readId(cmd: ReadCommandName, args: unknown): string {
@@ -53,6 +63,7 @@ function readId(cmd: ReadCommandName, args: unknown): string {
     case "fs.browse": return a.path ?? "";
     case "workspace.inspect":
     case "workspace.status": return a.workspace ?? "";
+    case "env.status":
     case "repo.overview": return `${a.workspace}|${a.repo}`;
     case "repo.prs": return `${a.workspace}|${a.repo}|${a.state}|${a.cursor ?? "0"}`;
     case "pr.view": return `${a.workspace}|${a.repo}|${a.number}`;
@@ -71,6 +82,7 @@ export interface ServerOptions {
   clock?: Clock;
   handlers?: readonly CommandHandler<CommandName, never>[];
   reader?: ReadCommandReader;
+  env?: EnvCommands;
   workerClis?: () => WorkerCliStatus[];
   tools?: () => ToolStatus[];
   readiness?: () => ReadinessCheck[];
@@ -224,6 +236,17 @@ export function createServer(opts: ServerOptions): OasisServer {
     }
   }
 
+  /** `env.reveal` and `env.set`: no store, no command cache. A repeated id runs again. */
+  async function onEnv(c: Conn, f: TypedCommandFrame) {
+    if (!opts.env) return send(c, { type: "ack", id: f.id, ok: false, error: `no env support for ${f.cmd}` });
+    try {
+      const result = f.cmd === "env.reveal" ? await opts.env.reveal(f.args as never) : await opts.env.set(f.args as never);
+      send(c, { type: "ack", id: f.id, ok: true, result });
+    } catch (e) {
+      send(c, { type: "ack", id: f.id, ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
   function onRevoke(c: Conn, f: TypedCommandFrame) {
     if (!c.tokenHash) return send(c, { type: "ack", id: f.id, ok: false, error: "remove the device from your tailnet" });
     // `token` (a hash prefix, as `oasis pair --list` shows it) revokes that device; without it the caller unpairs itself.
@@ -253,6 +276,7 @@ export function createServer(opts: ServerOptions): OasisServer {
     if (f.type === "hello") return onHello(c, f);
     if (!c.authed || (c.tokenHash && !store.isTokenValid(c.tokenHash))) return fail(c, "unpaired", undefined, true);
     if ((READ_COMMANDS as readonly string[]).includes(f.cmd)) return void onRead(c, f);
+    if ((ENV_COMMANDS as readonly string[]).includes(f.cmd)) return void onEnv(c, f);
     if (f.cmd === "device.revoke") return onRevoke(c, f);
     void dispatch(f, "ios", c.tokenHash ?? c.tailnet?.node).then((ack) => send(c, ack));
   }

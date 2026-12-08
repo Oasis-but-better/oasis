@@ -7,6 +7,8 @@ export interface Io {
   say(line?: string): void;
   ask(question: string): Promise<string>;
   confirm(question: string, defaultYes?: boolean): Promise<boolean>;
+  /** A value that must not show or be kept: no echo, never in the output. */
+  secret?(question: string): Promise<string>;
 }
 
 export interface CliContext {

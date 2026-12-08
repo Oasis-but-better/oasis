@@ -1,8 +1,9 @@
 // Local git helpers. Real `git` always; tests use real temp repos.
 
 import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { execRunner } from "./exec.ts";
+import { appendFile, mkdir, readFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { CommandError, execRunner } from "./exec.ts";
 
 const run = execRunner("git");
 
@@ -13,6 +14,38 @@ export async function git(cwd: string, ...args: string[]): Promise<string> {
 /** `git` with extra environment variables. Output untrimmed: a diff keeps its last newline. */
 export async function gitEnv(cwd: string, env: Record<string, string>, ...args: string[]): Promise<string> {
   return (await run(args, { cwd, env })).stdout;
+}
+
+/** True when git ignores `rel` (a path that need not exist yet). Exit 1 is "not ignored"; any other failure is rethrown. */
+export async function isIgnored(dir: string, rel: string): Promise<boolean> {
+  try {
+    await git(dir, "check-ignore", "-q", "--", rel);
+    return true;
+  } catch (e) {
+    if (e instanceof CommandError && e.code === 1) return false;
+    throw e;
+  }
+}
+
+/** True when `rel` is in the index. `ls-files --error-unmatch` exits 1 for an untracked path. */
+export async function isTracked(dir: string, rel: string): Promise<boolean> {
+  try {
+    await git(dir, "ls-files", "--error-unmatch", "--", rel);
+    return true;
+  } catch (e) {
+    if (e instanceof CommandError && e.code === 1) return false;
+    throw e;
+  }
+}
+
+/** Adds `/<rel>` to this clone's `info/exclude` (never committed, never `.gitignore`), once. */
+export async function excludeLocally(dir: string, rel: string): Promise<void> {
+  const file = resolve(dir, await git(dir, "rev-parse", "--git-path", "info/exclude"));
+  const entry = `/${rel}`;
+  const text = await readFile(file, "utf8").catch(() => "");
+  if (text.split("\n").some((l) => l.trim() === entry)) return;
+  await mkdir(dirname(file), { recursive: true });
+  await appendFile(file, `${text === "" || text.endsWith("\n") ? "" : "\n"}${entry}\n`);
 }
 
 export function isRepo(dir: string): boolean {

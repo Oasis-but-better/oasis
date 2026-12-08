@@ -41,15 +41,17 @@ export const healthyMac: Handler = (cmd, args) => {
   return undefined;
 };
 
-export function scriptedIo(answers: { asks?: string[]; confirms?: boolean[] } = {}): Io & { out: string[] } {
+export function scriptedIo(answers: { asks?: string[]; confirms?: boolean[]; secrets?: string[] } = {}): Io & { out: string[] } {
   const out: string[] = [];
   const asks = [...(answers.asks ?? [])];
   const confirms = [...(answers.confirms ?? [])];
+  const secrets = [...(answers.secrets ?? [])];
   return {
     out,
     say: (l = "") => void out.push(l),
     ask: async () => asks.shift() ?? "",
     confirm: async (_q, d = true) => confirms.shift() ?? d,
+    secret: async () => secrets.shift() ?? "",
   };
 }
 

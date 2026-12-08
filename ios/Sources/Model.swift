@@ -33,6 +33,7 @@ enum Route: Hashable {
     case file(workspace: WorkspaceRef, path: String)
     case commitGraph(workspace: WorkspaceRef, repo: String)
     case commit(workspace: WorkspaceRef, repo: String, sha: String)
+    case env(workspace: WorkspaceRef, repo: String)
     case settings(SettingsPage)
 }
 
@@ -235,6 +236,8 @@ struct Workspace: Identifiable, Hashable {
     var checks: [String: String] = [:]
     /// Each repo's absolute path on the Mac, from the daemon.
     var repoPaths: [String: String] = [:]
+    /// Each repo's env summary (counts only), from the daemon.
+    var repoEnv: [String: EnvSummary] = [:]
     /// The agents' remote-control hosts for this workspace.
     var claude = AgentHost()
     var agy = AgentHost()
@@ -352,6 +355,9 @@ final class AppStore {
 
     var live: LiveSync?
     let repoHub = RepoHub()
+    /// `env.status` replies by `machine|workspace|repo`: key names and set flags, never values. Memory only.
+    var repoEnvs: [String: RepoEnvInfo] = [:]
+    var repoEnvErrors: [String: String] = [:]
     let hostSwitches = HostSwitches()
     let fileHub = FileHub()
     let assetHub = AssetHub()

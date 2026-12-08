@@ -1,7 +1,8 @@
 // TUI tests: ink-testing-library over a temp home and a fake runner. No real launchctl, brew, sudo or ~.
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { dirname, join } from "node:path";
 import { render } from "ink-testing-library";
 import { describe, expect, it } from "vitest";
 import type { CliContext } from "../cli/context.ts";
@@ -168,6 +169,42 @@ describe("arrows and Enter", () => {
     await h.press(ENTER);
     await until(() => h.svc.jobs.get().status === "ok");
     expect(listWorkspaces(h.ctx).find((w) => w.id === "pebble")?.hosts?.claude).toBe(true);
+    h.ui.unmount();
+  });
+
+  it("Workspaces: v opens Environment; keys show set or missing; the typed value is masked and never shown", async () => {
+    const SECRET = "tui-secret-VALUE-55";
+    const repo = join(root.dir(), "user", "Workspaces", "pebble", "api");
+    const h = start("workspaces", (ctx) => {
+      mkdirSync(repo, { recursive: true });
+      writeFileSync(join(repo, ".gitignore"), "/.env\n");
+      writeFileSync(join(repo, ".env.example"), "API_KEY=\nREGION=eu\n");
+      writeFileSync(join(repo, ".env"), "REGION=us\n");
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } });
+      const store = new Store({ dataDir: ctx.paths.data, clock: ctx.clock });
+      try {
+        store.upsert("workspaces", "pebble", { id: "pebble", name: "pebble", folder: dirname(repo), repos: [{ id: "me/api", workspace: "pebble", path: repo, check: null, default_branch: "main" }], archived: false, managed: false, hosts: {} }, "pebble");
+      } finally {
+        store.close();
+      }
+    });
+    await until(() => h.frame().includes("pebble"));
+    await h.press("v");
+    await until(() => h.frame().includes("Environment: me/api"));
+    await until(() => /REGION\s+set/.test(h.frame())); // keys load after the title
+    expect(h.frame()).toMatch(/API_KEY\s+missing|API_KEY\s+template only/);
+    expect(h.frame()).toMatch(/REGION\s+set/);
+    await h.press(ENTER);
+    await until(() => h.frame().includes("API_KEY in .env:"));
+    for (const ch of SECRET) await h.press(ch);
+    expect(h.frame()).toContain("•".repeat(SECRET.length));
+    expect(h.frame()).not.toContain(SECRET);
+    await h.press(ENTER);
+    await until(() => h.svc.jobs.get().status === "ok");
+    expect(h.frame()).not.toContain(SECRET);
+    expect(h.svc.jobs.get().lines).toEqual(["set API_KEY in me/api .env"]);
+    expect(readFileSync(join(repo, ".env"), "utf8")).toContain(`API_KEY=${SECRET}`);
+    await until(() => /API_KEY\s+set/.test(h.frame()));
     h.ui.unmount();
   });
 

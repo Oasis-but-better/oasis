@@ -3,7 +3,7 @@
 
 import { open, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { FsChunk, FsDir, FsEntry, HostDir, HostFsEntry, Repo, Workspace } from "../contract/index.ts";
 import type { Clock } from "../core/interfaces.ts";
 import type { Store } from "../store/index.ts";
@@ -13,6 +13,9 @@ import { git as realGit, hasRemote, isRepo, originSlug } from "../github/git.ts"
 export const FS_CHUNK = 1024 * 1024;
 /** Entries per folder; a bigger folder is cut (names sorted, folders first). */
 export const FS_LIST_MAX = 2000;
+
+/** `fs.read` never returns a `.env`: its values are read through `env.reveal`. */
+export const ENV_FILE_REFUSAL = "env_file: Open it in Environment";
 
 export type GitFn = (cwd: string, ...args: string[]) => Promise<string>;
 
@@ -139,7 +142,9 @@ export class FileReader {
 
   async read(a: { workspace: string; path: string; offset?: number }): Promise<FsChunk> {
     const ws = this.workspace(a.workspace);
+    if (basename(a.path) === ".env") throw new Error(ENV_FILE_REFUSAL);
     const { root, abs } = await this.resolve(ws, a.path);
+    if (basename(abs) === ".env") throw new Error(ENV_FILE_REFUSAL);
     const st = await stat(abs);
     if (!st.isFile()) throw new Error(`not a file: ${a.path}`);
     const offset = Math.max(0, Math.floor(a.offset ?? 0));

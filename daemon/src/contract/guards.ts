@@ -32,6 +32,8 @@ const githubLogin: V = (x) => str(x) && GITHUB_LOGIN_RE.test(x);
 const gitSha: V = (x) => str(x) && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(x);
 /** A branch name is checked by git itself; here only the shape that could pass as an option. */
 const branchName: V = (x) => str(x) && x.length > 0 && x.length <= 255 && !x.startsWith("-");
+/** A key in an env file's `KEY=value` line. */
+export const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const hostsShape: V = shape({ claude: opt(bool), agy: opt(bool) });
 
 const commandArgs: Record<Command["cmd"], V> = {
@@ -85,6 +87,13 @@ const commandArgs: Record<Command["cmd"], V> = {
   "repo.commit": shape({ workspace: str, repo: str, sha: str }),
   "device.revoke": shape({ device: str, token: opt(str) }),
   "workspace.status": shape({ workspace: idText }),
+  "env.status": shape({ workspace: str, repo: str }),
+  "env.reveal": shape({ workspace: str, repo: str, path: str }),
+  "env.set": shape({
+    workspace: str, repo: str, path: str,
+    values: recOf((k) => str(k) && ENV_KEY_RE.test(k), (v) => v === null || str(v)),
+    exclude: opt(bool),
+  }),
   "machine.display_off": isObj,
   "github.switch": shape({ login: githubLogin }),
   "refresh": shape({ what: opt(arr(oneOf(...REFRESH_KINDS))) }),

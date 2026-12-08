@@ -86,6 +86,17 @@ export interface Repo {
   /** null = "Not set". */
   check: string | null;
   default_branch: string;
+  /** Count of env files and keys. Added by the daemon on the way out, never stored. */
+  env?: RepoEnvSummary;
+}
+
+export interface RepoEnvSummary {
+  /** Env files found in the repo. */
+  files: number;
+  /** Keys with a non-empty value in `.env`. */
+  set: number;
+  /** Keys across the files (template and `.env`). */
+  total: number;
 }
 
 export interface Workspace {
@@ -434,6 +445,34 @@ export interface WorkspaceStatus {
   read_at: string;
 }
 
+// ---- Environment files: key names and flags only; a value never leaves the Mac except in an `env.reveal` ack ----
+
+export interface EnvKey {
+  key: string;
+  /** Non-empty value in `.env`. */
+  set: boolean;
+  in_template: boolean;
+  in_env: boolean;
+}
+
+export interface EnvFile {
+  /** The `.env` path, relative to the repo (`.env`, `api/.env`). */
+  path: string;
+  /** The template it is seeded from, relative to the repo. */
+  template?: string;
+  exists: boolean;
+  ignored: boolean;
+  tracked: boolean;
+  keys: EnvKey[];
+}
+
+export interface RepoEnv {
+  workspace: string;
+  repo: string;
+  files: EnvFile[];
+  read_at: string;
+}
+
 /** Entities a `state` frame can upsert. */
 export interface EntityMap {
   workspace: Workspace;
@@ -458,6 +497,7 @@ export interface EntityMap {
   workspace_status: WorkspaceStatus;
   repo_graph: RepoGraphPage;
   repo_commit: RepoCommitDetail;
+  repo_env: RepoEnv;
 }
 
 export type EntityName = keyof EntityMap;
@@ -466,5 +506,5 @@ export const ENTITY_NAMES = [
   "workspace", "setting",
   "worker_cli", "tool", "readiness", "keep_awake", "machine_status", "github_login", "github_accounts", "github_repos",
   "repo_overview", "repo_prs", "gh_pr", "gh_asset", "repo_check", "fs_dir", "fs_file", "host_dir", "workspace_inspect", "workspace_status",
-  "repo_graph", "repo_commit",
+  "repo_graph", "repo_commit", "repo_env",
 ] as const satisfies readonly EntityName[];

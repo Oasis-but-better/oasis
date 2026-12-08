@@ -13,11 +13,12 @@ import type { Runner as GhRunner } from "../github/exec.ts";
 import { SETTINGS_ID, createRepoAndPrHandlers, execRunner, GitHub, RepoReader } from "../github/index.ts";
 import { createServer, createTailnet, type MachineInfo, type OasisServer, type Tailnet } from "../server/index.ts";
 import { Store } from "../store/index.ts";
-import { FileReader, WorkspaceManager, createWorkspaceHandlers, healMovedWorkspaces, type HostsControl } from "../workspace/index.ts";
+import { FileReader, WorkspaceManager, createEnvService, createWorkspaceHandlers, healMovedWorkspaces, type HostsControl } from "../workspace/index.ts";
 import { resolvePaths } from "../cli/paths.ts";
 import { holdsAwake, readPolicy } from "../cli/power.ts";
 import type { Runner } from "../cli/runner.ts";
 import type { AppFs } from "./desktopApps.ts";
+import { createEnvSummaries } from "./envSummaries.ts";
 import { createGithubAuth } from "./githubAuth.ts";
 import { createGithubLogin } from "./githubLogin.ts";
 import { KeepAwake, realSpawner, type AwakeSpawner } from "./keepAwake.ts";
@@ -157,9 +158,14 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
 
     // Host status: one poll for all workspaces, kept in memory. Snapshots read the cache, never launchctl.
     let hostStatus: Record<string, WorkspaceHostStatus> = {};
+    const envSummaries = createEnvSummaries({ store, bus });
+    stops.push(() => envSummaries.stop());
+    const envService = createEnvService({ store, bus, clock });
     const listWs = () => store.list<Workspace>("workspaces");
     // `on` comes from the stored flags (a change shows at once); `running` and the rest from the poll.
-    const decorate = (w: Workspace): Workspace => {
+    const decorate = (base: Workspace): Workspace => {
+      const w: Workspace = { ...base, repos: (base.repos ?? []).map((r) => { const e = envSummaries.get(base.id, r.id); return e ? { ...r, env: e } : r; }) };
+      if (!opts.hosts) return w;
       const c = hostStatus[w.id];
       const claudeOn = w.hosts?.claude === true && !w.archived;
       const agyOn = w.hosts?.agy === true && !w.archived;
@@ -202,7 +208,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         awake?.evaluate();
         await checkReadiness();
       },
-      repos: async () => repos.clear(),
+      repos: async () => (repos.clear(), await envSummaries.refresh()),
       machine: async () => {
         await Promise.all([readStatus(), readHosts().catch(() => undefined)]);
       },
@@ -291,15 +297,30 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         clock,
         workspaces,
         files: new FileReader({ store, clock, userHome }),
+        env: {
+          status: async (a) => {
+            const r = await envService.status(a);
+            void envSummaries.refresh();
+            return r;
+          },
+        },
         ...(opts.cliRunner ? { assets: new AssetReader({ runner: opts.cliRunner }) } : {}),
         ...(githubLogin ? { githubLogin: githubLogin.get } : {}),
       }),
+      env: {
+        reveal: (a) => envService.reveal(a),
+        set: async (a) => {
+          const r = await envService.set(a);
+          await envSummaries.refresh();
+          return r;
+        },
+      },
       workerClis: () => workerClis,
       tools: () => tools,
       readiness: () => readiness,
       keepAwake: () => awake?.state,
       machineStatus: () => machineStatus,
-      ...(opts.hosts ? { decorateWorkspace: decorate } : {}),
+      decorateWorkspace: decorate,
       ...(githubLogin ? { githubLogin: githubLogin.get, githubAccounts: githubLogin.accounts } : {}),
     });
 
@@ -307,6 +328,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       void readStatus().catch(() => undefined);
       stops.push(startEvery(() => void readStatus().catch(() => undefined), STATUS_EVERY_MS));
     }
+    void envSummaries.refresh();
+    stops.push(startEvery(() => void envSummaries.refresh(), STATUS_EVERY_MS));
     if (opts.hosts) {
       void readHosts().catch(() => undefined);
       stops.push(startEvery(() => void readHosts().catch(() => undefined), STATUS_EVERY_MS));
