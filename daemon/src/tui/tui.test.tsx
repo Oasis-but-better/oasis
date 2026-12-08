@@ -69,9 +69,12 @@ function start(screen: ScreenId = "overview", prepare: (ctx: CliContext) => void
   const ui = render(<App services={svc} initial={screen} {...(size ? { size } : {})} focus={focus} />);
   const frame = () => ui.lastFrame() ?? "";
   // Each key on its own, as a person types.
+  // It returns once the screen shows the key (or 250 ms pass for a key that changes nothing), then lets the effects settle.
   const press = async (keys: string) => {
+    const before = ui.lastFrame();
     ui.stdin.write(keys);
-    await sleep(60);
+    for (let t = 0; t < 250 && ui.lastFrame() === before; t += 10) await sleep(10);
+    await sleep(40);
   };
   return { ctx, runner, svc, suspended, exited: () => exited, ui, frame, press };
 }
@@ -205,6 +208,107 @@ describe("arrows and Enter", () => {
     expect(h.svc.jobs.get().lines).toEqual(["set API_KEY in me/api .env"]);
     expect(readFileSync(join(repo, ".env"), "utf8")).toContain(`API_KEY=${SECRET}`);
     await until(() => /API_KEY\s+set/.test(h.frame()));
+    h.ui.unmount();
+  });
+
+  it("Environment: a adds a key, d deletes one, t syncs the template; the value never shows", async () => {
+    const SECRET = "tui-secret-VALUE-77";
+    const repo = join(root.dir(), "user", "Workspaces", "pebble", "api");
+    const h = start("workspaces", (ctx) => {
+      mkdirSync(repo, { recursive: true });
+      writeFileSync(join(repo, ".gitignore"), "/.env\n");
+      writeFileSync(join(repo, ".env.example"), "API_KEY=\nREGION=eu\n");
+      writeFileSync(join(repo, ".env"), `REGION=us\nONLY_ENV=${SECRET}\n`);
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } });
+      const store = new Store({ dataDir: ctx.paths.data, clock: ctx.clock });
+      try {
+        store.upsert("workspaces", "pebble", { id: "pebble", name: "pebble", folder: dirname(repo), repos: [{ id: "me/api", workspace: "pebble", path: repo, check: null, default_branch: "main" }], archived: false, managed: false, hosts: {} }, "pebble");
+      } finally {
+        store.close();
+      }
+    });
+    await until(() => h.frame().includes("pebble"));
+    await h.press("v");
+    await until(() => /ONLY_ENV\s+set/.test(h.frame()));
+    // t: the only-in-.env key goes to the template as a name.
+    await h.press("t");
+    await until(() => h.svc.jobs.get().prompt !== undefined);
+    await h.press("y");
+    await until(() => h.svc.jobs.get().status === "ok");
+    expect(readFileSync(join(repo, ".env.example"), "utf8")).toBe("API_KEY=\nREGION=eu\nONLY_ENV=\n");
+    // a: name, then the masked value, then the template question (declined).
+    await h.press("a");
+    await until(() => h.frame().includes("New key in"));
+    for (const ch of "NEWKEY") await h.press(ch);
+    await h.press(ENTER);
+    await until(() => h.frame().includes("NEWKEY in"));
+    for (const ch of SECRET) await h.press(ch);
+    expect(h.frame()).toContain("•".repeat(SECRET.length));
+    expect(h.frame()).not.toContain(SECRET);
+    await h.press(ENTER);
+    await until(() => h.svc.jobs.get().prompt !== undefined);
+    await h.press("n");
+    await until(() => h.svc.jobs.get().status === "ok");
+    expect(readFileSync(join(repo, ".env"), "utf8")).toContain(`NEWKEY=${SECRET}`);
+    expect(readFileSync(join(repo, ".env.example"), "utf8")).not.toContain("NEWKEY");
+    expect(h.frame()).not.toContain(SECRET);
+    // d: the selected key (first row, API_KEY is not in .env; move to REGION) is deleted after a confirm, then the template question.
+    await until(() => /NEWKEY\s+set/.test(h.frame()));
+    await h.press(DOWN);
+    await h.press("d");
+    await until(() => h.svc.jobs.get().prompt !== undefined);
+    await h.press("y");
+    await until(() => h.svc.jobs.get().prompt !== undefined);
+    await h.press("y");
+    await until(() => h.svc.jobs.get().status === "ok");
+    expect(readFileSync(join(repo, ".env"), "utf8")).not.toContain("REGION");
+    expect(readFileSync(join(repo, ".env.example"), "utf8")).not.toContain("REGION");
+    expect(JSON.stringify(h.svc.jobs.get().lines)).not.toContain(SECRET);
+    expect(h.frame()).not.toContain(SECRET);
+    h.ui.unmount();
+  });
+
+  it("Environment: an invalid key name or an empty value shows a reason, and writes no .env", async () => {
+    const repo = join(root.dir(), "user", "Workspaces", "pebble", "api");
+    const h = start("workspaces", (ctx) => {
+      mkdirSync(repo, { recursive: true });
+      writeFileSync(join(repo, ".gitignore"), "/.env\n");
+      writeFileSync(join(repo, ".env.example"), "API_KEY=\n");
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } });
+      const store = new Store({ dataDir: ctx.paths.data, clock: ctx.clock });
+      try {
+        store.upsert("workspaces", "pebble", { id: "pebble", name: "pebble", folder: dirname(repo), repos: [{ id: "me/api", workspace: "pebble", path: repo, check: null, default_branch: "main" }], archived: false, managed: false, hosts: {} }, "pebble");
+      } finally {
+        store.close();
+      }
+    });
+    await until(() => h.frame().includes("pebble"));
+    await h.press("v");
+    await until(() => /API_KEY\s+template only/.test(h.frame()));
+    await h.press("a");
+    await until(() => h.frame().includes("New key in"));
+    for (const ch of "1BAD") await h.press(ch);
+    await h.press(ENTER);
+    await until(() => h.svc.jobs.get().lines.some((l) => l.includes("A key name starts with")));
+    await until(() => h.svc.jobs.get().status !== "running");
+    await h.press("a");
+    await until(() => h.frame().includes("New key in"));
+    for (const ch of "OK.KEY") await h.press(ch);
+    await h.press(ENTER);
+    await until(() => h.frame().includes("OK.KEY in"));
+    await h.press(ENTER);
+    await until(() => h.svc.jobs.get().lines.some((l) => l.includes("OK.KEY needs a value")));
+    expect(existsSync(join(repo, ".env"))).toBe(false);
+    // d on a template-only key removes it from the template only and creates no .env.
+    await until(() => h.svc.jobs.get().status !== "running");
+    await h.press("d");
+    await until(() => h.svc.jobs.get().prompt !== undefined);
+    await h.press("y");
+    await until(() => h.svc.jobs.get().prompt !== undefined);
+    await h.press("y");
+    await until(() => h.svc.jobs.get().status === "ok");
+    expect(existsSync(join(repo, ".env"))).toBe(false);
+    expect(readFileSync(join(repo, ".env.example"), "utf8")).toBe("");
     h.ui.unmount();
   });
 

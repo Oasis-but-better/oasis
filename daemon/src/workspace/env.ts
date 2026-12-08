@@ -1,11 +1,11 @@
-// Env files of a repo: parse and write `.env` text, find the files, check the git rules, and the three env commands.
+// Env files of a repo: parse and write `.env` text, find the files, check the git rules, and the four env commands.
 // A value is read from or written to the `.env` file and nowhere else: not the store, the bus, a log or an error.
 
 import { randomBytes } from "node:crypto";
 import { chmod, lstat, open, readdir, readFile, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { CommandArgs, EnvFile, EnvKey, RepoEnv, RepoEnvSummary, Workspace } from "../contract/index.ts";
-import { ENV_KEY_RE } from "../contract/guards.ts";
+import { ENV_KEY_PATTERN, ENV_KEY_RE } from "../contract/guards.ts";
 import type { Bus, Clock } from "../core/index.ts";
 import { excludeLocally, isIgnored, isTracked } from "../github/git.ts";
 import type { Store } from "../store/index.ts";
@@ -16,8 +16,8 @@ export type DotenvLine =
   | { kind: "other"; text: string }
   | { kind: "pair"; text: string; key: string; value: string; exported: boolean };
 
-const PAIR = /^\s*(export\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=(\s*)(.*)$/;
-const PAIR_PREFIX = /^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.]*\s*=\s*/;
+const PAIR = new RegExp(`^\\s*(export\\s+)?(${ENV_KEY_PATTERN})\\s*=(\\s*)(.*)$`);
+const PAIR_PREFIX = new RegExp(`^\\s*(?:export\\s+)?${ENV_KEY_PATTERN}\\s*=\\s*`);
 
 /** Index of the closing quote in `body` (the text after the opening one), or -1. */
 function closeQuote(body: string, quote: string): number {
@@ -95,6 +95,29 @@ export function validateEnvValues(values: Record<string, string | null>): void {
   }
 }
 
+export const ENV_MAX_FILE = 256 * 1024;
+
+/**
+ * A whole `.env` file as typed (`env.set` with `content`): at most 256 KiB, no NUL, and every line a `KEY=value` pair
+ * whose key passes the key rule, a comment or blank. Throws with a line number and never with a value.
+ */
+export function validateEnvContent(content: string): void {
+  if (Buffer.byteLength(content) > ENV_MAX_FILE) throw new Error("file is longer than 256 KiB");
+  if (content.includes("\0")) throw new Error("file has a NUL byte");
+  let line = 1;
+  for (const l of parseDotenv(content)) {
+    const t = l.text.trim();
+    if (l.kind === "other" && t !== "" && !t.startsWith("#")) {
+      const key = /^(?:export\s+)?([^=\s#]+)\s*=/.exec(t)?.[1];
+      // The text is never echoed: a broken line may be part of a value.
+      if (key && !ENV_KEY_RE.test(key)) throw new Error(`line ${line}: a key must start with a letter or _ and hold only letters, digits, _ or .`);
+      if (key) throw new Error(`line ${line}: a quote is not closed`);
+      throw new Error(`line ${line} is not KEY=value or a comment`);
+    }
+    line += l.text.split("\n").length;
+  }
+}
+
 /** The ` # note` after a value (unquoted or quoted), kept when the value changes. */
 function inlineComment(raw: string): string {
   const r = raw.replace(/\r$/, "");
@@ -107,6 +130,7 @@ function inlineComment(raw: string): string {
 export function setDotenvValues(lines: readonly DotenvLine[], values: Record<string, string | null>): DotenvLine[] {
   validateEnvValues(values);
   let out = [...lines];
+  const cr = lines.some((l) => l.text.endsWith("\r")) ? "\r" : ""; // a new line follows the file's line ending
   for (const [key, v] of Object.entries(values)) {
     if (v === null) {
       out = out.filter((l) => !(l.kind === "pair" && l.key === key));
@@ -123,7 +147,7 @@ export function setDotenvValues(lines: readonly DotenvLine[], values: Record<str
     });
     if (found) continue;
     const at = out.length > 0 && out[out.length - 1]!.kind === "other" && out[out.length - 1]!.text === "" ? out.length - 1 : out.length;
-    out.splice(at, 0, { kind: "pair", text: `${key}=${encodeValue(v)}`, key, value: v, exported: false });
+    out.splice(at, 0, { kind: "pair", text: `${key}=${encodeValue(v)}${cr}`, key, value: v, exported: false });
   }
   return out;
 }
@@ -182,10 +206,10 @@ export async function resolveEnvTarget(repoDir: string, rel: string): Promise<{ 
 }
 
 /** Write through a 0600 temp file in the same folder, then rename over the target and chmod 0600. */
-export async function writeEnvFile(abs: string, content: string | Buffer): Promise<void> {
+export async function writeEnvFile(abs: string, content: string | Buffer, mode = 0o600): Promise<void> {
   const tmp = join(dirname(abs), `.${basename(abs)}.oasis-${randomBytes(6).toString("hex")}.tmp`);
   try {
-    const fh = await open(tmp, "wx", 0o600);
+    const fh = await open(tmp, "wx", mode);
     try {
       await fh.writeFile(content);
       await fh.sync();
@@ -193,7 +217,7 @@ export async function writeEnvFile(abs: string, content: string | Buffer): Promi
       await fh.close();
     }
     await rename(tmp, abs);
-    await chmod(abs, 0o600);
+    await chmod(abs, mode);
   } catch (e) {
     await rm(tmp, { force: true });
     throw e;
@@ -247,23 +271,74 @@ export async function envSummary(repoDir: string): Promise<RepoEnvSummary> {
 
 // ---- Read and write ----
 
-/** The values of one `.env` file. A missing file has none. */
-export async function revealEnv(repoDir: string, path: string): Promise<{ path: string; values: Record<string, string> }> {
+/** The values of one `.env` file, and its text as written (for the app's file editor). A missing file has none. */
+export async function revealEnv(repoDir: string, path: string): Promise<{ path: string; values: Record<string, string>; content: string }> {
   const { abs, rel } = await resolveEnvTarget(repoDir, path);
-  return { path: rel, values: Object.fromEntries(valuesOf(parseDotenv((await readText(abs)) ?? ""))) };
+  const content = (await readText(abs)) ?? "";
+  return { path: rel, values: Object.fromEntries(valuesOf(parseDotenv(content))), content };
 }
 
-/** Change keys in one `.env` file. A tracked file is refused; so is an unignored one, unless `exclude` adds it to the local git exclude. */
-export async function setEnv(repoDir: string, a: { path: string; values: Record<string, string | null>; exclude?: boolean }): Promise<EnvFile> {
-  validateEnvValues(a.values);
+/**
+ * Change keys in one `.env` file (`values`), or replace the whole file (`content`, exactly one of the two).
+ * A tracked file is refused; so is an unignored one, unless `exclude` adds it to the local git exclude.
+ */
+export async function setEnv(
+  repoDir: string,
+  a: { path: string; values?: Record<string, string | null>; content?: string; exclude?: boolean },
+): Promise<EnvFile> {
+  if ((a.values === undefined) === (a.content === undefined)) throw new Error("env.set needs values or content, not both");
+  if (a.content !== undefined) validateEnvContent(a.content);
+  else validateEnvValues(a.values!);
   const { abs, rel } = await resolveEnvTarget(repoDir, a.path);
+  const current = await readText(abs);
+  if (current === undefined && a.values && Object.values(a.values).every((v) => v === null)) {
+    // Nothing to remove from a missing file: write nothing, so no empty `.env` appears.
+    return describeFile(repoDir, (await discoverEnvFiles(repoDir)).find((t) => t.path === rel) ?? { path: rel }, true);
+  }
   if (await isTracked(repoDir, rel)) throw new Error(`env_tracked: ${rel} is tracked by git`);
   if (!(await isIgnored(repoDir, rel))) {
     if (a.exclude !== true) throw new Error(`env_not_ignored: ${rel} is not ignored by git`);
     await excludeLocally(repoDir, rel);
   }
-  const next = serializeDotenv(setDotenvValues(parseDotenv((await readText(abs)) ?? ""), a.values));
+  const next = a.content ?? serializeDotenv(setDotenvValues(parseDotenv(current ?? ""), a.values!));
   await writeEnvFile(abs, next);
+  const target = (await discoverEnvFiles(repoDir)).find((t) => t.path === rel) ?? { path: rel };
+  return describeFile(repoDir, target, true);
+}
+
+/**
+ * Add or remove key names in the template next to a `.env`: `add` appends `KEY=` lines (a key already there is skipped),
+ * `remove` deletes every line of a key. Creates `.env.example` when there is no template and `add` is not empty.
+ * The template is meant to be tracked, so its git state is not checked. It never gets a value, and Oasis never stages it.
+ */
+export async function templateEnv(repoDir: string, a: { path: string; add?: string[]; remove?: string[] }): Promise<EnvFile> {
+  const add = [...new Set(a.add ?? [])];
+  const remove = [...new Set(a.remove ?? [])];
+  validateEnvValues(Object.fromEntries([...add, ...remove].map((k) => [k, null])));
+  const { abs, rel } = await resolveEnvTarget(repoDir, a.path);
+  const dir = dirname(abs);
+  let tpl: string | undefined;
+  for (const name of TEMPLATES) {
+    const st = await lstat(join(dir, name)).catch(() => undefined);
+    if (!st) continue;
+    if (!st.isFile()) throw new Error(`path not allowed: ${dirname(rel) === "." ? name : `${dirname(rel)}/${name}`}`);
+    tpl = join(dir, name);
+    break;
+  }
+  if (!tpl && add.length > 0) tpl = join(dir, ".env.example");
+  if (tpl) {
+    const text = (await readText(tpl)) ?? "";
+    const lines = parseDotenv(text);
+    const have = new Set(lines.flatMap((l) => (l.kind === "pair" ? [l.key] : [])));
+    const fresh = add.filter((k) => !have.has(k) || remove.includes(k));
+    let next = setDotenvValues(lines, Object.fromEntries(remove.map((k) => [k, null])));
+    if (fresh.length > 0) next = setDotenvValues(next, Object.fromEntries(fresh.map((k) => [k, ""])));
+    const out = serializeDotenv(next);
+    if (out !== text || !(await lstat(tpl).then(() => true, () => false))) {
+      const mode = await lstat(tpl).then((s) => s.mode & 0o777, () => 0o644);
+      await writeEnvFile(tpl, out, mode);
+    }
+  }
   const target = (await discoverEnvFiles(repoDir)).find((t) => t.path === rel) ?? { path: rel };
   return describeFile(repoDir, target, true);
 }
@@ -287,11 +362,12 @@ export async function seedEnvFromTemplates(repoDir: string): Promise<void> {
 
 export interface EnvService {
   status(a: CommandArgs<"env.status">): Promise<RepoEnv>;
-  reveal(a: CommandArgs<"env.reveal">): Promise<{ path: string; values: Record<string, string> }>;
+  reveal(a: CommandArgs<"env.reveal">): Promise<{ path: string; values: Record<string, string>; content: string }>;
   set(a: CommandArgs<"env.set">): Promise<{ file: EnvFile }>;
+  template(a: CommandArgs<"env.template">): Promise<{ file: EnvFile }>;
 }
 
-/** The three env commands over the workspaces in the store. `set` publishes the new key flags (never values) as `repo_env`. */
+/** The four env commands over the workspaces in the store. `set` publishes the new key flags (never values) as `repo_env`. */
 export function createEnvService(deps: { store: Store; bus: Bus; clock: Clock }): EnvService {
   const dirOf = (workspace: string, repo: string): string => {
     const ws = deps.store.get<Workspace>("workspaces", workspace);
@@ -307,7 +383,14 @@ export function createEnvService(deps: { store: Store; bus: Bus; clock: Clock })
     status,
     reveal: (a) => revealEnv(dirOf(a.workspace, a.repo), a.path),
     async set(a) {
-      const file = await setEnv(dirOf(a.workspace, a.repo), { path: a.path, values: a.values, ...(a.exclude ? { exclude: true } : {}) });
+      const file = await setEnv(dirOf(a.workspace, a.repo), {
+        path: a.path, ...(a.content !== undefined ? { content: a.content } : { values: a.values ?? {} }), ...(a.exclude ? { exclude: true } : {}),
+      });
+      deps.bus.emit("state", { entity: "repo_env", id: `${a.workspace}|${a.repo}`, value: await status(a) });
+      return { file };
+    },
+    async template(a) {
+      const file = await templateEnv(dirOf(a.workspace, a.repo), { path: a.path, ...(a.add ? { add: a.add } : {}), ...(a.remove ? { remove: a.remove } : {}) });
       deps.bus.emit("state", { entity: "repo_env", id: `${a.workspace}|${a.repo}`, value: await status(a) });
       return { file };
     },

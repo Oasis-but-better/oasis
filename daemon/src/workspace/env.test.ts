@@ -1,11 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
+import { ENV_KEY_RE } from "../contract/guards.ts";
 import { GitHub } from "../github/gh.ts";
 import { commitFile, fakeGh, makeRemote, sh, tmp } from "../github/testkit.ts";
 import {
   discoverEnvFiles, encodeValue, envFiles, envSummary, parseDotenv, resolveEnvTarget, revealEnv, seedEnvFromTemplates, serializeDotenv,
-  setDotenvValues, setEnv,
+  setDotenvValues, setEnv, templateEnv, validateEnvContent,
 } from "./env.ts";
 import { WorkspaceManager } from "./manager.ts";
 
@@ -24,6 +25,13 @@ describe("parseDotenv", () => {
     const v = Object.fromEntries(pairs.map((l) => [l.key + (l.exported ? "!" : ""), l.value]));
     expect(v).toMatchObject({ "A!": "1", B: "single $x", C: 'dq "q" \\ tab\t', D: "bare", M: "line1\nline2", W: "win", SPACED: "v", A: "2", LAST: "end" });
     expect(pairs.some((l) => l.key === "U")).toBe(false);
+  });
+
+  it("reads dotted keys, and the writer and guards accept them", () => {
+    expect(parseDotenv("DOT.KEY=1")[0]).toMatchObject({ kind: "pair", key: "DOT.KEY", value: "1" });
+    expect(serializeDotenv(setDotenvValues(parseDotenv("DOT.KEY=1\n"), { "DOT.KEY": "2", "A.B": "c" }))).toBe("DOT.KEY=2\nA.B=c\n");
+    expect(ENV_KEY_RE.test("DOT.KEY")).toBe(true);
+    expect(ENV_KEY_RE.test(".DOT")).toBe(false);
   });
 
   it("treats a # after the equals sign and a space as an empty value", () => {
@@ -147,6 +155,12 @@ describe("setEnv", () => {
     expect(statSync(join(dir, ".env")).mode & 0o777).toBe(0o600);
     expect(Object.keys(await revealEnv(dir, ".env").then((r) => r.values))).toEqual(["A", "C"]);
   });
+  it("unsetting keys of a missing .env writes nothing", async () => {
+    rmSync(join(dir, ".env"), { force: true });
+    const f = await setEnv(dir, { path: ".env", values: { A: null } });
+    expect(existsSync(join(dir, ".env"))).toBe(false);
+    expect(f.exists).toBe(false);
+  });
   it("fails env_tracked for a tracked .env", async () => {
     writeFileSync(join(dir, ".gitignore"), "");
     commitFile(dir, "sub/.env", "A=1\n");
@@ -164,9 +178,96 @@ describe("setEnv", () => {
     expect(sh(dir, "status", "--porcelain")).not.toContain("svc");
     expect(readFileSync(join(dir, ".gitignore"), "utf8")).toBe("/.env\n");
   });
+  it("replaces the whole file with content: comments and order as typed, mode 0600", async () => {
+    writeFileSync(join(dir, ".env"), "A=old\n", { mode: 0o644 });
+    const typed = "# db\nexport A=1\n\n# note\nB='two words'\nM=\"l1\nl2\"\n";
+    const f = await setEnv(dir, { path: ".env", content: typed });
+    expect(readFileSync(join(dir, ".env"), "utf8")).toBe(typed);
+    expect(statSync(join(dir, ".env")).mode & 0o777).toBe(0o600);
+    expect(f.keys.map((k) => k.key)).toEqual(["A", "B", "M"]);
+    expect(JSON.stringify(f)).not.toContain("two words");
+    rmSync(join(dir, ".env"));
+    await setEnv(dir, { path: ".env", content: "N=1\n" });
+    expect(readFileSync(join(dir, ".env"), "utf8")).toBe("N=1\n");
+  });
+  it("refuses bad content without echoing it, and keeps the file", async () => {
+    writeFileSync(join(dir, ".env"), "A=1\n");
+    const bad = async (content: string, msg: string) => {
+      const e = await setEnv(dir, { path: ".env", content }).catch((x: Error) => x);
+      expect(e).toBeInstanceOf(Error);
+      expect((e as Error).message).toContain(msg);
+      expect((e as Error).message).not.toContain("secretish");
+    };
+    await bad("A=1\nsecretish+x/y=2\n", "line 2: a key must start");
+    await bad("# c\nsecretish words\n", "line 2 is not KEY=value");
+    await bad("A=\"secretish\nB=2\n", "line 1: a quote is not closed");
+    await bad("A=secretish\0\n", "NUL");
+    await bad(`A=${"x".repeat(256 * 1024)}`, "256 KiB");
+    await expect(setEnv(dir, { path: ".env", content: "A=1", values: { A: "2" } })).rejects.toThrow("not both");
+    await expect(setEnv(dir, { path: "../.env", content: "A=1" })).rejects.toThrow("path not allowed");
+    expect(readFileSync(join(dir, ".env"), "utf8")).toBe("A=1\n");
+  });
+  it("content follows the tracked and ignore rules", async () => {
+    writeFileSync(join(dir, ".gitignore"), "");
+    commitFile(dir, "sub/.env", "A=1\n");
+    await expect(setEnv(dir, { path: "sub/.env", content: "A=2\n" })).rejects.toThrow("env_tracked");
+    mkdirSync(join(dir, "svc"));
+    await expect(setEnv(dir, { path: "svc/.env", content: "A=1\n" })).rejects.toThrow("env_not_ignored");
+    await setEnv(dir, { path: "svc/.env", content: "A=1\n", exclude: true });
+    expect(readFileSync(join(dir, "svc/.env"), "utf8")).toBe("A=1\n");
+  });
+  it("validateEnvContent counts lines across a multiline value", () => {
+    expect(() => validateEnvContent("M='a\nb\nc'\nbad line\n")).toThrow("line 4 is not KEY=value");
+    expect(() => validateEnvContent("")).not.toThrow();
+    expect(() => validateEnvContent("A=1\r\n# c\r\n\r\n")).not.toThrow();
+  });
   it("leaves no temp file behind", async () => {
     await setEnv(dir, { path: ".env", values: { A: "1" } });
     expect(sh(dir, "ls-files", "--others", "--ignored", "--exclude-standard")).toBe(".env");
+  });
+});
+
+describe("templateEnv", () => {
+  it("adds KEY= lines, skips keys already there and never copies a value", async () => {
+    write(".env", "A=secret-a\nNEW=secret-new\n");
+    const f = await templateEnv(dir, { path: ".env", add: ["A", "NEW", "NEW"] });
+    expect(readFileSync(join(dir, ".env.example"), "utf8")).toBe("A=\nB=\nNEW=\n");
+    expect(JSON.stringify(f)).not.toContain("secret");
+    expect(f.keys.map((k) => [k.key, k.in_template])).toEqual([["A", true], ["B", true], ["NEW", true]]);
+    expect(readFileSync(join(dir, ".env"), "utf8")).toBe("A=secret-a\nNEW=secret-new\n");
+  });
+  it("removes a key's lines and leaves every other line byte-identical", async () => {
+    write(".env.example", "# head\r\nA=\r\n\nB='x y'\nA=again\nC=");
+    await templateEnv(dir, { path: ".env", remove: ["A"] });
+    expect(readFileSync(join(dir, ".env.example"), "utf8")).toBe("# head\r\n\nB='x y'\nC=");
+  });
+  it("adds a key with the file's line ending", async () => {
+    writeFileSync(join(dir, ".env.example"), "A=\r\nB=\r\n");
+    await templateEnv(dir, { path: ".env", add: ["C"] });
+    expect(readFileSync(join(dir, ".env.example"), "utf8")).toBe("A=\r\nB=\r\nC=\r\n");
+    writeFileSync(join(dir, ".env"), "A=1\r\n");
+    await setEnv(dir, { path: ".env", values: { N: "x" } });
+    expect(readFileSync(join(dir, ".env"), "utf8")).toBe("A=1\r\nN=x\r\n");
+  });
+  it("creates .env.example in the .env's folder when there is no template, and nothing when only removing", async () => {
+    mkdirSync(join(dir, "svc"));
+    await templateEnv(dir, { path: "svc/.env", remove: ["A"] });
+    expect(existsSync(join(dir, "svc/.env.example"))).toBe(false);
+    const f = await templateEnv(dir, { path: "svc/.env", add: ["K"] });
+    expect(readFileSync(join(dir, "svc/.env.example"), "utf8")).toBe("K=\n");
+    expect(f).toMatchObject({ path: "svc/.env", template: "svc/.env.example" });
+    expect(statSync(join(dir, "svc/.env.example")).mode & 0o777).toBe(0o644);
+  });
+  it("refuses a symlinked template, bad paths and bad keys", async () => {
+    const out = tmp("oasis-env-out-");
+    writeFileSync(join(out, "t"), "X=\n");
+    mkdirSync(join(dir, "ln"));
+    symlinkSync(join(out, "t"), join(dir, "ln/.env.example"));
+    await expect(templateEnv(dir, { path: "ln/.env", add: ["Y"] })).rejects.toThrow("path not allowed");
+    expect(readFileSync(join(out, "t"), "utf8")).toBe("X=\n");
+    await expect(templateEnv(dir, { path: "../.env", add: ["Y"] })).rejects.toThrow("path not allowed");
+    await expect(templateEnv(dir, { path: ".git/.env", add: ["Y"] })).rejects.toThrow("path not allowed");
+    await expect(templateEnv(dir, { path: ".env", add: ["a b"] })).rejects.toThrow("bad env key");
   });
 });
 

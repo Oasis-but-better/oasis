@@ -32,8 +32,9 @@ const githubLogin: V = (x) => str(x) && GITHUB_LOGIN_RE.test(x);
 const gitSha: V = (x) => str(x) && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(x);
 /** A branch name is checked by git itself; here only the shape that could pass as an option. */
 const branchName: V = (x) => str(x) && x.length > 0 && x.length <= 255 && !x.startsWith("-");
-/** A key in an env file's `KEY=value` line. */
-export const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** A key in an env file's `KEY=value` line: a letter or `_`, then letters, digits, `_` or `.`. The parser, the guards and the writer all use this one rule. */
+export const ENV_KEY_PATTERN = "[A-Za-z_][A-Za-z0-9_.]*";
+export const ENV_KEY_RE = new RegExp(`^${ENV_KEY_PATTERN}$`);
 const hostsShape: V = shape({ claude: opt(bool), agy: opt(bool) });
 
 const commandArgs: Record<Command["cmd"], V> = {
@@ -89,10 +90,17 @@ const commandArgs: Record<Command["cmd"], V> = {
   "workspace.status": shape({ workspace: idText }),
   "env.status": shape({ workspace: str, repo: str }),
   "env.reveal": shape({ workspace: str, repo: str, path: str }),
-  "env.set": shape({
+  // Exactly one of `values` (keys to change) and `content` (the whole new file).
+  "env.set": (x) => shape({
     workspace: str, repo: str, path: str,
-    values: recOf((k) => str(k) && ENV_KEY_RE.test(k), (v) => v === null || str(v)),
+    values: opt(recOf((k) => str(k) && ENV_KEY_RE.test(k), (v) => v === null || str(v))),
+    content: opt(str),
     exclude: opt(bool),
+  })(x) && ((x as { values?: unknown }).values === undefined) !== ((x as { content?: unknown }).content === undefined),
+  "env.template": shape({
+    workspace: str, repo: str, path: str,
+    add: opt(arr((k) => str(k) && ENV_KEY_RE.test(k as string))),
+    remove: opt(arr((k) => str(k) && ENV_KEY_RE.test(k as string))),
   }),
   "machine.display_off": isObj,
   "github.switch": shape({ login: githubLogin }),

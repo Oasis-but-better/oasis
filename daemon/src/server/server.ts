@@ -24,12 +24,13 @@ export const READ_COMMANDS = [
   "repo.overview", "repo.prs", "pr.view", "github.repos", "gh.asset", "fs.browse", "fs.list", "fs.read", "repo.graph", "repo.commit", "workspace.inspect", "workspace.status", "env.status",
 ] as const;
 /** Commands whose reply carries values: answered to the requester only, never stored, never cached by id. */
-export const ENV_COMMANDS = ["env.reveal", "env.set"] as const;
+export const ENV_COMMANDS = ["env.reveal", "env.set", "env.template"] as const;
 
 /** The env commands. Their results go only in the ack to the requester. */
 export interface EnvCommands {
   reveal(args: never): Promise<Record<string, unknown>>;
   set(args: never): Promise<Record<string, unknown>>;
+  template(args: never): Promise<Record<string, unknown>>;
 }
 
 export type ReadCommandName = (typeof READ_COMMANDS)[number];
@@ -236,11 +237,11 @@ export function createServer(opts: ServerOptions): OasisServer {
     }
   }
 
-  /** `env.reveal` and `env.set`: no store, no command cache. A repeated id runs again. */
+  /** `env.reveal`, `env.set` and `env.template`: no store, no command cache. A repeated id runs again. */
   async function onEnv(c: Conn, f: TypedCommandFrame) {
     if (!opts.env) return send(c, { type: "ack", id: f.id, ok: false, error: `no env support for ${f.cmd}` });
     try {
-      const result = f.cmd === "env.reveal" ? await opts.env.reveal(f.args as never) : await opts.env.set(f.args as never);
+      const result = f.cmd === "env.reveal" ? await opts.env.reveal(f.args as never) : f.cmd === "env.set" ? await opts.env.set(f.args as never) : await opts.env.template(f.args as never);
       send(c, { type: "ack", id: f.id, ok: true, result });
     } catch (e) {
       send(c, { type: "ack", id: f.id, ok: false, error: e instanceof Error ? e.message : String(e) });

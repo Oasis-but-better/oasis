@@ -1002,6 +1002,83 @@ describe("oasis env", () => {
   });
 });
 
+describe("oasis env unset and template", () => {
+  const SECRET = "cli-secret-VALUE-92";
+  function envRepo(ctx: CliContext): string {
+    const repo = join(root.dir(), "user", "Workspaces", "pebble", "api");
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(join(repo, ".gitignore"), "/.env\n");
+    writeFileSync(join(repo, ".env.example"), "# keys\nAPI_KEY=\nREGION=eu\n");
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } });
+    seed(ctx, "pebble", dirname(repo), {}, [repo]);
+    return repo;
+  }
+
+  it("set --template adds the key name to the template, never the value", async () => {
+    const io = scriptedIo({ secrets: [SECRET] });
+    const ctx = makeCtx(root.dir(), fakeRunner(), io);
+    const repo = envRepo(ctx);
+    expect(await runCli(["env", "set", "pebble", "api", "NEWKEY", "--template"], ctx)).toBe(0);
+    expect(readFileSync(join(repo, ".env"), "utf8")).toContain(`NEWKEY=${SECRET}`);
+    expect(readFileSync(join(repo, ".env.example"), "utf8")).toBe("# keys\nAPI_KEY=\nREGION=eu\nNEWKEY=\n");
+    expect(io.out.join("\n")).not.toContain(SECRET);
+  });
+
+  it("unset removes a key; --template removes it from the template too", async () => {
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), fakeRunner(), io);
+    const repo = envRepo(ctx);
+    writeFileSync(join(repo, ".env"), `API_KEY=${SECRET}\nREGION=us\n`);
+    expect(await runCli(["env", "unset", "pebble", "api", "REGION"], ctx)).toBe(0);
+    expect(readFileSync(join(repo, ".env"), "utf8")).toBe(`API_KEY=${SECRET}\n`);
+    expect(readFileSync(join(repo, ".env.example"), "utf8")).toContain("REGION=eu");
+    expect(await runCli(["env", "unset", "pebble", "api", "API_KEY", "--template"], ctx)).toBe(0);
+    expect(readFileSync(join(repo, ".env.example"), "utf8")).toBe("# keys\nREGION=eu\n");
+    expect(await runCli(["env", "unset", "pebble", "api", "A=1"], ctx)).toBe(1);
+    expect(io.out.join("\n")).not.toContain(SECRET);
+  });
+
+  it("unset of a key that is not in .env, or with no .env, prints a line, exits 1 and creates no .env", async () => {
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), fakeRunner(), io);
+    const repo = envRepo(ctx);
+    expect(await runCli(["env", "unset", "pebble", "api", "REGION"], ctx)).toBe(1);
+    expect(io.out).toEqual(["REGION is not in .env"]);
+    expect(existsSync(join(repo, ".env"))).toBe(false);
+    writeFileSync(join(repo, ".env"), "API_KEY=x\n");
+    io.out.length = 0;
+    expect(await runCli(["env", "unset", "pebble", "api", "REGION"], ctx)).toBe(1);
+    expect(io.out).toEqual(["REGION is not in .env"]);
+    expect(readFileSync(join(repo, ".env"), "utf8")).toBe("API_KEY=x\n");
+  });
+
+  it("template --remove with no template prints a line and exits 1", async () => {
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), fakeRunner(), io);
+    const repo = envRepo(ctx);
+    rmSync(join(repo, ".env.example"));
+    writeFileSync(join(repo, ".env"), "A=1\n");
+    expect(await runCli(["env", "template", "pebble", "api", "--remove", "A"], ctx)).toBe(1);
+    expect(io.out).toEqual(["no template next to .env"]);
+    expect(existsSync(join(repo, ".env.example"))).toBe(false);
+  });
+
+  it("template adds every only-in-.env key without a value, and --remove removes keys", async () => {
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), fakeRunner(), io);
+    const repo = envRepo(ctx);
+    writeFileSync(join(repo, ".env"), `API_KEY=x\nA_ONLY=${SECRET}\nB_ONLY=1\n`);
+    expect(await runCli(["env", "template", "pebble", "api"], ctx)).toBe(0);
+    expect(readFileSync(join(repo, ".env.example"), "utf8")).toBe("# keys\nAPI_KEY=\nREGION=eu\nA_ONLY=\nB_ONLY=\n");
+    expect(io.out.join("\n")).not.toContain(SECRET);
+    io.out.length = 0;
+    expect(await runCli(["env", "template", "pebble", "api"], ctx)).toBe(0);
+    expect(io.out[0]).toContain("nothing to add");
+    expect(await runCli(["env", "template", "pebble", "api", "--remove", "A_ONLY", "--remove", "B_ONLY"], ctx)).toBe(0);
+    expect(readFileSync(join(repo, ".env.example"), "utf8")).toBe("# keys\nAPI_KEY=\nREGION=eu\n");
+  });
+});
+
 describe("oasis main", () => {
   it("prints help and rejects unknown commands", async () => {
     const io = scriptedIo();

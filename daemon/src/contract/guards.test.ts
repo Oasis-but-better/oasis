@@ -16,12 +16,33 @@ describe("frame guards", () => {
   it("checks env.set values: bad keys and non-string values fail, null passes", () => {
     const set = (values: unknown) => parseClientFrame({ type: "command", id: "e", cmd: "env.set", args: { workspace: "w", repo: "o/r", path: ".env", values } }).ok;
     expect(set({ A_1: "x", B: null, C: "" })).toBe(true);
+    expect(set({ "DOT.KEY": "x" })).toBe(true);
+    expect(set({ ".A": "x" })).toBe(false);
     expect(set({ "1A": "x" })).toBe(false);
     expect(set({ "A B": "x" })).toBe(false);
     expect(set({ A: 5 })).toBe(false);
     expect(set({ A: ["x"] })).toBe(false);
     expect(set("x")).toBe(false);
     expect(parseClientFrame({ type: "command", id: "e", cmd: "env.reveal", args: { workspace: "w", repo: "o/r" } }).ok).toBe(false);
+  });
+
+  it("checks env.set content: exactly one of values and content", () => {
+    const set = (args: object) => parseClientFrame({ type: "command", id: "e", cmd: "env.set", args: { workspace: "w", repo: "o/r", path: ".env", ...args } }).ok;
+    expect(set({ content: "A=1\n" })).toBe(true);
+    expect(set({ content: "" })).toBe(true);
+    expect(set({ content: 5 })).toBe(false);
+    expect(set({ content: "A=1", values: { A: "1" } })).toBe(false);
+    expect(set({})).toBe(false);
+  });
+
+  it("checks env.template keys", () => {
+    const t = (args: unknown) => parseClientFrame({ type: "command", id: "e", cmd: "env.template", args }).ok;
+    const base = { workspace: "w", repo: "o/r", path: ".env" };
+    expect(t({ ...base, add: ["A"], remove: ["B_1"] })).toBe(true);
+    expect(t(base)).toBe(true);
+    expect(t({ ...base, add: ["1A"] })).toBe(false);
+    expect(t({ ...base, remove: "A" })).toBe(false);
+    expect(t({ ...base, add: [5] })).toBe(false);
   });
 
   it("parses server frames", () => {
