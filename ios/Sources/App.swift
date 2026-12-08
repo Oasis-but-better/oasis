@@ -120,6 +120,12 @@ final class Nav {
                 lane = .workspace
                 if let r = ws(parts[0]) { open(r, then: .commitGraph(workspace: r, repo: parts[1])) }
             }
+        case let s where s.hasPrefix("env:"):
+            let parts = String(s.dropFirst(4)).split(separator: "|", maxSplits: 1).map(String.init)
+            if parts.count == 2 {
+                lane = .workspace
+                if let r = ws(parts[0]) { open(r, then: .env(workspace: r, repo: parts[1])) }
+            }
         case let s where s.hasPrefix("repoPRs:"):
             let parts = String(s.dropFirst(8)).split(separator: "|", maxSplits: 2).map(String.init)
             if parts.count >= 2 {
@@ -277,6 +283,7 @@ struct ScreenStack: View {
                                 case .file(let ws, let path): FilePreviewView(workspace: ws, path: path)
                                 case .commitGraph(let ws, let repo): CommitGraphView(workspace: ws, repo: repo)
                                 case .commit(let ws, let repo, let sha): CommitDetailView(workspace: ws, repo: repo, sha: sha)
+                                case .env(let ws, let repo): EnvView(workspace: ws, repo: repo)
                                 case .settings(let page): SettingsPageView(page: page)
                                 }
                             }

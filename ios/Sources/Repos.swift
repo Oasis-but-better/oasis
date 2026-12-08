@@ -407,7 +407,10 @@ private struct RepoSummaryRow: View {
         let o = store.repoOverview(ws.ref, repo)
         Row(icon: "github", title: repo.repoName,
             detail: o.map { ["\($0.counts?.open ?? $0.prs.count) open PRs", repoStatusLine($0.status)].joined(separator: "\n") }, detailLines: nil) {
-            if o == nil { ProgressView().controlSize(.small) } else { Chevron() }
+            HStack(spacing: 8) {
+                if let env = ws.repoEnv[repo], env.set < env.total { Tag(text: "Env \(env.set)/\(env.total)", color: T.warning) }
+                if o == nil { ProgressView().controlSize(.small) } else { Chevron() }
+            }
         }
         .task { store.loadRepoOverview(ws.ref, repo) }
     }
@@ -494,6 +497,18 @@ private struct RepoDetail: View {
             Button { push(.files(workspace: ws.ref, path: ws.dir(of: repo))) } label: { Row(icon: "folder", title: "Browse files") { Chevron() } }.buttonStyle(.plain)
             Hairline()
             Button { push(.commitGraph(workspace: ws.ref, repo: repo)) } label: { Row(icon: "git-merge", title: "Commit graph", detail: "Branches & commit history") { Chevron() } }.buttonStyle(.plain)
+            if let env = ws.repoEnv[repo] {
+                Hairline()
+                Button { push(.env(workspace: ws.ref, repo: repo)) } label: {
+                    Row(icon: "key", title: "Environment", detail: env.files == 0 ? "No env file" : envLabel(env)) {
+                        HStack(spacing: 8) {
+                            if env.set < env.total { Tag(text: "\(env.total - env.set) missing", color: T.warning) }
+                            Chevron()
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 
