@@ -24,7 +24,7 @@ export function useKeys(handler: (input: string, key: Key) => void): void {
   useInput(handler, { isActive: free && focus && job.prompt === undefined });
 }
 
-function useModal(): void {
+export function useModal(): void {
   const { open } = useContext(ModalContext);
   useEffect(() => open(), [open]);
 }
@@ -112,11 +112,13 @@ export interface TextFieldProps {
   label: string;
   initial?: string;
   placeholder?: string;
+  /** Show `•` for each character: a value that must not be read off the screen. */
+  mask?: boolean;
   onSubmit: (value: string) => void;
   onCancel: () => void;
 }
 
-export function TextField({ label, initial = "", placeholder, onSubmit, onCancel }: TextFieldProps) {
+export function TextField({ label, initial = "", placeholder, mask = false, onSubmit, onCancel }: TextFieldProps) {
   const [value, setValue] = useState(initial);
   useModal();
   useInput((input, key) => {
@@ -131,7 +133,7 @@ export function TextField({ label, initial = "", placeholder, onSubmit, onCancel
     <Box flexDirection="column">
       <Box>
         <Text>{label} </Text>
-        <Text>{value}</Text>
+        <Text>{mask ? "•".repeat(value.length) : value}</Text>
         <Text inverse> </Text>
         {value === "" && placeholder ? <Text dimColor> {placeholder}</Text> : null}
       </Box>
