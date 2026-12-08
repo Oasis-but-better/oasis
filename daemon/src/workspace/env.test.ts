@@ -6,7 +6,7 @@ import { GitHub } from "../github/gh.ts";
 import { commitFile, fakeGh, makeRemote, sh, tmp } from "../github/testkit.ts";
 import {
   discoverEnvFiles, encodeValue, envFiles, envSummary, parseDotenv, resolveEnvTarget, revealEnv, seedEnvFromTemplates, serializeDotenv,
-  setDotenvValues, setEnv, templateEnv,
+  setDotenvValues, setEnv, templateEnv, validateEnvContent,
 } from "./env.ts";
 import { WorkspaceManager } from "./manager.ts";
 
@@ -177,6 +177,49 @@ describe("setEnv", () => {
     expect(readFileSync(join(dir, "svc/.env"), "utf8")).toBe("A=2\n");
     expect(sh(dir, "status", "--porcelain")).not.toContain("svc");
     expect(readFileSync(join(dir, ".gitignore"), "utf8")).toBe("/.env\n");
+  });
+  it("replaces the whole file with content: comments and order as typed, mode 0600", async () => {
+    writeFileSync(join(dir, ".env"), "A=old\n", { mode: 0o644 });
+    const typed = "# db\nexport A=1\n\n# note\nB='two words'\nM=\"l1\nl2\"\n";
+    const f = await setEnv(dir, { path: ".env", content: typed });
+    expect(readFileSync(join(dir, ".env"), "utf8")).toBe(typed);
+    expect(statSync(join(dir, ".env")).mode & 0o777).toBe(0o600);
+    expect(f.keys.map((k) => k.key)).toEqual(["A", "B", "M"]);
+    expect(JSON.stringify(f)).not.toContain("two words");
+    rmSync(join(dir, ".env"));
+    await setEnv(dir, { path: ".env", content: "N=1\n" });
+    expect(readFileSync(join(dir, ".env"), "utf8")).toBe("N=1\n");
+  });
+  it("refuses bad content without echoing it, and keeps the file", async () => {
+    writeFileSync(join(dir, ".env"), "A=1\n");
+    const bad = async (content: string, msg: string) => {
+      const e = await setEnv(dir, { path: ".env", content }).catch((x: Error) => x);
+      expect(e).toBeInstanceOf(Error);
+      expect((e as Error).message).toContain(msg);
+      expect((e as Error).message).not.toContain("secretish");
+    };
+    await bad("A=1\nsecretish+x/y=2\n", "line 2: a key must start");
+    await bad("# c\nsecretish words\n", "line 2 is not KEY=value");
+    await bad("A=\"secretish\nB=2\n", "line 1: a quote is not closed");
+    await bad("A=secretish\0\n", "NUL");
+    await bad(`A=${"x".repeat(256 * 1024)}`, "256 KiB");
+    await expect(setEnv(dir, { path: ".env", content: "A=1", values: { A: "2" } })).rejects.toThrow("not both");
+    await expect(setEnv(dir, { path: "../.env", content: "A=1" })).rejects.toThrow("path not allowed");
+    expect(readFileSync(join(dir, ".env"), "utf8")).toBe("A=1\n");
+  });
+  it("content follows the tracked and ignore rules", async () => {
+    writeFileSync(join(dir, ".gitignore"), "");
+    commitFile(dir, "sub/.env", "A=1\n");
+    await expect(setEnv(dir, { path: "sub/.env", content: "A=2\n" })).rejects.toThrow("env_tracked");
+    mkdirSync(join(dir, "svc"));
+    await expect(setEnv(dir, { path: "svc/.env", content: "A=1\n" })).rejects.toThrow("env_not_ignored");
+    await setEnv(dir, { path: "svc/.env", content: "A=1\n", exclude: true });
+    expect(readFileSync(join(dir, "svc/.env"), "utf8")).toBe("A=1\n");
+  });
+  it("validateEnvContent counts lines across a multiline value", () => {
+    expect(() => validateEnvContent("M='a\nb\nc'\nbad line\n")).toThrow("line 4 is not KEY=value");
+    expect(() => validateEnvContent("")).not.toThrow();
+    expect(() => validateEnvContent("A=1\r\n# c\r\n\r\n")).not.toThrow();
   });
   it("leaves no temp file behind", async () => {
     await setEnv(dir, { path: ".env", values: { A: "1" } });

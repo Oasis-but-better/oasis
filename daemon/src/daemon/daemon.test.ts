@@ -311,6 +311,22 @@ describe("env files e2e", () => {
     expect(everything()).not.toContain(SENTINEL);
   });
 
+  it("env.set with content replaces the file and keeps the value out of the database, logs and every frame", async () => {
+    const typed = `# typed by hand\nAPI_KEY=${SENTINEL}\n\nREGION=us # here\n`;
+    const ack = await client.cmd("env.set", { workspace: "pebble", repo: "local/pebble-repo", path: ".env", content: typed });
+    expect(ack).toMatchObject({ ok: true, result: { file: { path: ".env" } } });
+    expect(readFileSync(join(repo, ".env"), "utf8")).toBe(typed);
+    expect(statSync(join(repo, ".env")).mode & 0o777).toBe(0o600);
+    expect(daemon.store.getCommandResult(ack.id as string).found).toBe(false);
+    await other.until(() => other.states("repo_env").length > 0, "repo_env on the other client");
+    const bad = await client.cmd("env.set", { workspace: "pebble", repo: "local/pebble-repo", path: ".env", content: `A=1\n${SENTINEL} oops\n` });
+    expect(bad).toMatchObject({ ok: false, error: "line 2 is not KEY=value or a comment" });
+    expect(readFileSync(join(repo, ".env"), "utf8")).toBe(typed);
+    expect(await client.cmd("env.set", { workspace: "pebble", repo: "local/pebble-repo", path: ".env", content: "A=1", values: { A: "1" } }))
+      .toMatchObject({ ok: false, error: "invalid args for env.set" });
+    expect(everything()).not.toContain(SENTINEL);
+  });
+
   it("env.set refuses a path outside the repo and a tracked file", async () => {
     expect(await client.cmd("env.set", { workspace: "pebble", repo: "local/pebble-repo", path: "../.env", values: { A: "1" } })).toMatchObject({ ok: false, error: "path not allowed: ../.env" });
     expect(await client.cmd("env.set", { workspace: "pebble", repo: "local/pebble-repo", path: "x/.git/.env", values: { A: "1" } })).toMatchObject({ ok: false });

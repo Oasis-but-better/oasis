@@ -90,11 +90,13 @@ const commandArgs: Record<Command["cmd"], V> = {
   "workspace.status": shape({ workspace: idText }),
   "env.status": shape({ workspace: str, repo: str }),
   "env.reveal": shape({ workspace: str, repo: str, path: str }),
-  "env.set": shape({
+  // Exactly one of `values` (keys to change) and `content` (the whole new file).
+  "env.set": (x) => shape({
     workspace: str, repo: str, path: str,
-    values: recOf((k) => str(k) && ENV_KEY_RE.test(k), (v) => v === null || str(v)),
+    values: opt(recOf((k) => str(k) && ENV_KEY_RE.test(k), (v) => v === null || str(v))),
+    content: opt(str),
     exclude: opt(bool),
-  }),
+  })(x) && ((x as { values?: unknown }).values === undefined) !== ((x as { content?: unknown }).content === undefined),
   "env.template": shape({
     workspace: str, repo: str, path: str,
     add: opt(arr((k) => str(k) && ENV_KEY_RE.test(k as string))),

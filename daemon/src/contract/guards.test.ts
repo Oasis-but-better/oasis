@@ -26,6 +26,15 @@ describe("frame guards", () => {
     expect(parseClientFrame({ type: "command", id: "e", cmd: "env.reveal", args: { workspace: "w", repo: "o/r" } }).ok).toBe(false);
   });
 
+  it("checks env.set content: exactly one of values and content", () => {
+    const set = (args: object) => parseClientFrame({ type: "command", id: "e", cmd: "env.set", args: { workspace: "w", repo: "o/r", path: ".env", ...args } }).ok;
+    expect(set({ content: "A=1\n" })).toBe(true);
+    expect(set({ content: "" })).toBe(true);
+    expect(set({ content: 5 })).toBe(false);
+    expect(set({ content: "A=1", values: { A: "1" } })).toBe(false);
+    expect(set({})).toBe(false);
+  });
+
   it("checks env.template keys", () => {
     const t = (args: unknown) => parseClientFrame({ type: "command", id: "e", cmd: "env.template", args }).ok;
     const base = { workspace: "w", repo: "o/r", path: ".env" };

@@ -95,6 +95,29 @@ export function validateEnvValues(values: Record<string, string | null>): void {
   }
 }
 
+export const ENV_MAX_FILE = 256 * 1024;
+
+/**
+ * A whole `.env` file as typed (`env.set` with `content`): at most 256 KiB, no NUL, and every line a `KEY=value` pair
+ * whose key passes the key rule, a comment or blank. Throws with a line number and never with a value.
+ */
+export function validateEnvContent(content: string): void {
+  if (Buffer.byteLength(content) > ENV_MAX_FILE) throw new Error("file is longer than 256 KiB");
+  if (content.includes("\0")) throw new Error("file has a NUL byte");
+  let line = 1;
+  for (const l of parseDotenv(content)) {
+    const t = l.text.trim();
+    if (l.kind === "other" && t !== "" && !t.startsWith("#")) {
+      const key = /^(?:export\s+)?([^=\s#]+)\s*=/.exec(t)?.[1];
+      // The text is never echoed: a broken line may be part of a value.
+      if (key && !ENV_KEY_RE.test(key)) throw new Error(`line ${line}: a key must start with a letter or _ and hold only letters, digits, _ or .`);
+      if (key) throw new Error(`line ${line}: a quote is not closed`);
+      throw new Error(`line ${line} is not KEY=value or a comment`);
+    }
+    line += l.text.split("\n").length;
+  }
+}
+
 /** The ` # note` after a value (unquoted or quoted), kept when the value changes. */
 function inlineComment(raw: string): string {
   const r = raw.replace(/\r$/, "");
@@ -254,12 +277,20 @@ export async function revealEnv(repoDir: string, path: string): Promise<{ path: 
   return { path: rel, values: Object.fromEntries(valuesOf(parseDotenv((await readText(abs)) ?? ""))) };
 }
 
-/** Change keys in one `.env` file. A tracked file is refused; so is an unignored one, unless `exclude` adds it to the local git exclude. */
-export async function setEnv(repoDir: string, a: { path: string; values: Record<string, string | null>; exclude?: boolean }): Promise<EnvFile> {
-  validateEnvValues(a.values);
+/**
+ * Change keys in one `.env` file (`values`), or replace the whole file (`content`, exactly one of the two).
+ * A tracked file is refused; so is an unignored one, unless `exclude` adds it to the local git exclude.
+ */
+export async function setEnv(
+  repoDir: string,
+  a: { path: string; values?: Record<string, string | null>; content?: string; exclude?: boolean },
+): Promise<EnvFile> {
+  if ((a.values === undefined) === (a.content === undefined)) throw new Error("env.set needs values or content, not both");
+  if (a.content !== undefined) validateEnvContent(a.content);
+  else validateEnvValues(a.values!);
   const { abs, rel } = await resolveEnvTarget(repoDir, a.path);
   const current = await readText(abs);
-  if (current === undefined && Object.values(a.values).every((v) => v === null)) {
+  if (current === undefined && a.values && Object.values(a.values).every((v) => v === null)) {
     // Nothing to remove from a missing file: write nothing, so no empty `.env` appears.
     return describeFile(repoDir, (await discoverEnvFiles(repoDir)).find((t) => t.path === rel) ?? { path: rel }, true);
   }
@@ -268,7 +299,7 @@ export async function setEnv(repoDir: string, a: { path: string; values: Record<
     if (a.exclude !== true) throw new Error(`env_not_ignored: ${rel} is not ignored by git`);
     await excludeLocally(repoDir, rel);
   }
-  const next = serializeDotenv(setDotenvValues(parseDotenv(current ?? ""), a.values));
+  const next = a.content ?? serializeDotenv(setDotenvValues(parseDotenv(current ?? ""), a.values!));
   await writeEnvFile(abs, next);
   const target = (await discoverEnvFiles(repoDir)).find((t) => t.path === rel) ?? { path: rel };
   return describeFile(repoDir, target, true);
@@ -351,7 +382,9 @@ export function createEnvService(deps: { store: Store; bus: Bus; clock: Clock })
     status,
     reveal: (a) => revealEnv(dirOf(a.workspace, a.repo), a.path),
     async set(a) {
-      const file = await setEnv(dirOf(a.workspace, a.repo), { path: a.path, values: a.values, ...(a.exclude ? { exclude: true } : {}) });
+      const file = await setEnv(dirOf(a.workspace, a.repo), {
+        path: a.path, ...(a.content !== undefined ? { content: a.content } : { values: a.values ?? {} }), ...(a.exclude ? { exclude: true } : {}),
+      });
       deps.bus.emit("state", { entity: "repo_env", id: `${a.workspace}|${a.repo}`, value: await status(a) });
       return { file };
     },
