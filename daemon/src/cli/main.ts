@@ -14,6 +14,7 @@ import { runLogs } from "./logs.ts";
 import { pairLink, pairList, pairRevoke } from "./pair.ts";
 import type { CliContext, Io } from "./context.ts";
 import { runDoctor } from "./doctor.ts";
+import { runEnv } from "./envCmd.ts";
 import { runHosts } from "./hostsCmd.ts";
 import { resolvePaths } from "./paths.ts";
 import { runPower } from "./power.ts";
@@ -42,6 +43,8 @@ export const HELP = `oasis: one-time Mac setup, power policy, updates, skills an
   oasis skills [install|--check|--uninstall] [--repo <path>]   link skills into the agents (default repo ~/skills)
   oasis workspace new <name> [--repo owner/name ...] [--create owner/name] [--public]
   oasis workspace add <path> [--name <name>] | list | remove <name> [--delete]
+  oasis env [<workspace> [<repo>]] | set <workspace> <repo> KEY [--file <path>] [--exclude]
+                             env files of cloned repos: what is set, set one key (the value is asked, never an argument)
   oasis hosts [status|enable|disable] [claude|agy] [--workspace <name>]
                              without --workspace: changes only the machine default in config
   oasis power [status|set <profile>|rule ...|install|uninstall]
@@ -109,6 +112,8 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
     }
     case "workspace":
       return runWorkspace(ctx, args);
+    case "env":
+      return runEnv(ctx, args);
     case "hosts":
       return runHosts(ctx, sub, arg, flagStr(args, "--workspace"));
     case "power":
@@ -123,12 +128,50 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
 /** `oasis` with no arguments on a terminal opens the TUI; piped, or with any argument, it is the one-off CLI. */
 export const wantsTui = (argv: readonly string[], tty: boolean): boolean => argv.length === 0 && tty;
 
+/** One value from the terminal without echo, or all of piped stdin minus one trailing newline. */
+async function readSecret(question: string, closeLines: () => void): Promise<string> {
+  const stdin = process.stdin;
+  if (!stdin.isTTY) {
+    const chunks: Buffer[] = [];
+    for await (const c of stdin) chunks.push(Buffer.from(c as Buffer));
+    return Buffer.concat(chunks).toString("utf8").replace(/\r?\n$/, "");
+  }
+  closeLines();
+  process.stdout.write(`${question} `);
+  return new Promise((resolve) => {
+    let value = "";
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.setEncoding("utf8");
+    const finish = () => {
+      stdin.removeListener("data", onData);
+      stdin.setRawMode(false);
+      stdin.pause();
+      process.stdout.write("\n");
+      resolve(value);
+    };
+    const onData = (chunk: string) => {
+      for (const ch of chunk) {
+        if (ch === "\r" || ch === "\n" || ch === "\u0004") return finish();
+        if (ch === "\u0003") {
+          stdin.setRawMode(false);
+          process.stdout.write("\n");
+          process.exit(130);
+        }
+        value = ch === "\u007f" || ch === "\b" ? value.slice(0, -1) : value + ch;
+      }
+    };
+    stdin.on("data", onData);
+  });
+}
+
 function terminalIo(): Io {
   let rl: ReturnType<typeof createInterface> | undefined;
   const ask = (q: string) => new Promise<string>((res) => (rl ??= createInterface({ input: process.stdin, output: process.stdout })).question(q, res));
   return {
     say: (text = "") => console.log(text),
     ask,
+    secret: (q) => readSecret(q, () => (rl?.close(), (rl = undefined))),
     async confirm(q, defaultYes = true) {
       const a = (await ask(`${q} ${defaultYes ? "[Y/n]" : "[y/N]"} `)).trim().toLowerCase();
       return a === "" ? defaultYes : a.startsWith("y");

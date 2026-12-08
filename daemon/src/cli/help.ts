@@ -94,6 +94,18 @@ A workspace is a folder the agents work in.
 
 example: oasis workspace new pebble --repo you/pebble-api you/pebble-web`,
 
+  env: `usage: oasis env [<workspace> [<repo>]]
+       oasis env set <workspace> <repo> KEY [--file <path>] [--exclude]
+
+The .env files of cloned repos. Values live only in each repo's .env (mode 600) on this Mac.
+  oasis env           what is set and what is missing, per repo
+  oasis env <ws> <repo>   each key: set, missing (empty in .env) or template only (not in .env yet)
+  set       asks for the value with no echo (or reads it from stdin when piped). Never put it in an argument.
+  --file    the .env to change, relative to the repo; needed when the repo has several
+  --exclude add the file to this clone's .git/info/exclude when git does not ignore it (.gitignore is not touched)
+
+example: oasis env set pebble you/pebble-api API_KEY`,
+
   hosts: `usage: oasis hosts [status|enable|disable] [claude|agy] [--workspace <name>]
 
 The agents' own remote-control hosts (Claude: one launchd job per workspace; Antigravity: one per machine).

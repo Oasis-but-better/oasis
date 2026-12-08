@@ -5,7 +5,7 @@ export interface Args {
   flags: Map<string, string[] | true>;
 }
 
-const VALUE_FLAGS = new Set(["--revoke", "-n", "--ref", "--repo", "--create", "--workspace", "--schedule", "--name"]);
+const VALUE_FLAGS = new Set(["--revoke", "-n", "--ref", "--repo", "--create", "--workspace", "--schedule", "--name", "--file"]);
 const MULTI_FLAGS = new Set(["--repo"]);
 
 export function parseArgs(argv: readonly string[]): Args {
