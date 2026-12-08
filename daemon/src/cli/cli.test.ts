@@ -1038,6 +1038,31 @@ describe("oasis env unset and template", () => {
     expect(io.out.join("\n")).not.toContain(SECRET);
   });
 
+  it("unset of a key that is not in .env, or with no .env, prints a line, exits 1 and creates no .env", async () => {
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), fakeRunner(), io);
+    const repo = envRepo(ctx);
+    expect(await runCli(["env", "unset", "pebble", "api", "REGION"], ctx)).toBe(1);
+    expect(io.out).toEqual(["REGION is not in .env"]);
+    expect(existsSync(join(repo, ".env"))).toBe(false);
+    writeFileSync(join(repo, ".env"), "API_KEY=x\n");
+    io.out.length = 0;
+    expect(await runCli(["env", "unset", "pebble", "api", "REGION"], ctx)).toBe(1);
+    expect(io.out).toEqual(["REGION is not in .env"]);
+    expect(readFileSync(join(repo, ".env"), "utf8")).toBe("API_KEY=x\n");
+  });
+
+  it("template --remove with no template prints a line and exits 1", async () => {
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), fakeRunner(), io);
+    const repo = envRepo(ctx);
+    rmSync(join(repo, ".env.example"));
+    writeFileSync(join(repo, ".env"), "A=1\n");
+    expect(await runCli(["env", "template", "pebble", "api", "--remove", "A"], ctx)).toBe(1);
+    expect(io.out).toEqual(["no template next to .env"]);
+    expect(existsSync(join(repo, ".env.example"))).toBe(false);
+  });
+
   it("template adds every only-in-.env key without a value, and --remove removes keys", async () => {
     const io = scriptedIo();
     const ctx = makeCtx(root.dir(), fakeRunner(), io);

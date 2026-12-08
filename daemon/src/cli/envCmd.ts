@@ -3,7 +3,7 @@
 
 import { ENV_KEY_RE } from "../contract/guards.ts";
 import type { EnvFile, Repo, Workspace } from "../contract/index.ts";
-import { envFiles, setEnv, templateEnv } from "../workspace/env.ts";
+import { envFiles, revealEnv, setEnv, templateEnv } from "../workspace/env.ts";
 import type { Args } from "./args.ts";
 import { flagStr, flagValues } from "./args.ts";
 import type { CliContext } from "./context.ts";
@@ -108,6 +108,8 @@ async function unset(ctx: CliContext, args: Args): Promise<number> {
   if (!ENV_KEY_RE.test(key)) return (io.say(`bad env key: ${key}`), 1);
   const t = await target(ctx, args, wsName, repoName);
   if (!t) return 1;
+  const have = await revealEnv(t.repo.path, t.path).then((r) => Object.hasOwn(r.values, key), () => false);
+  if (!have) return (io.say(`${key} is not in ${t.path}`), 1);
   try {
     await setEnv(t.repo.path, { path: t.path, values: { [key]: null }, ...(args.flags.has("--exclude") ? { exclude: true } : {}) });
   } catch (e) {
@@ -130,7 +132,11 @@ async function template(ctx: CliContext, args: Args): Promise<number> {
   if (args.flags.get("--remove") === true || remove.some((k) => !ENV_KEY_RE.test(k))) return (io.say("--remove needs valid key names"), 1);
   const t = await target(ctx, args, wsName, repoName);
   if (!t) return 1;
-  if (remove.length > 0) return (await syncTemplate(ctx, t, { remove })) ? 0 : 1;
+  if (remove.length > 0) {
+    const file = (await envFiles(t.repo.path).catch(() => [] as EnvFile[])).find((f) => f.path === t.path);
+    if (!file?.template) return (io.say(`no template next to ${t.path}`), 1);
+    return (await syncTemplate(ctx, t, { remove })) ? 0 : 1;
+  }
   const file = (await envFiles(t.repo.path).catch(() => [] as EnvFile[])).find((f) => f.path === t.path);
   const add = (file?.keys ?? []).filter((k) => k.in_env && !k.in_template).map((k) => k.key);
   if (add.length === 0) return (io.say(`nothing to add: every key in ${t.path} is in the template`), 0);

@@ -93,7 +93,7 @@ func envTemplateName(_ file: EnvFileInfo) -> String { file.template.map { String
 /// "2 keys not in .env.example".
 func envDriftLabel(count: Int, template: String) -> String { "\(count) key\(count == 1 ? "" : "s") not in \(template)" }
 
-func isValidEnvKey(_ s: String) -> Bool { s.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil }
+func isValidEnvKey(_ s: String) -> Bool { s.range(of: "^[A-Za-z_][A-Za-z0-9_.]*$", options: .regularExpression) != nil }
 
 /// The repo a workspace file belongs to: the one whose folder holds `path` (the deepest wins).
 func envRepo(for path: String, in ws: Workspace) -> String? {

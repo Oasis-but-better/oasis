@@ -104,7 +104,7 @@ function Keys({ repo, onClose }: { repo: Repo; onClose: () => void }) {
   const remove = (it: Item) =>
     void runJob(svc, `Delete ${it.key.key}`, async (ctx) => {
       if (!(await ctx.io.confirm(`Delete ${it.key.key} from ${it.file.path}?`, false))) return (ctx.io.say(`${it.key.key} kept`), true);
-      if (!(await write(ctx, it.file.path, { [it.key.key]: null }, it.key.key))) return false;
+      if (it.key.in_env && !(await write(ctx, it.file.path, { [it.key.key]: null }, it.key.key))) return false;
       ctx.io.say(`deleted ${it.key.key} from ${repo.id} ${it.file.path}`);
       return it.key.in_template ? toTemplate(ctx, it.file, { remove: [it.key.key] }) : true;
     });
@@ -147,7 +147,11 @@ function Keys({ repo, onClose }: { repo: Repo; onClose: () => void }) {
           <TextField
             key="name"
             label={`New key in ${target().path}:`}
-            onSubmit={(v) => (ENV_KEY_RE.test(v) ? setAdding({ name: v }) : setAdding(undefined))}
+            onSubmit={(v) => {
+              if (ENV_KEY_RE.test(v)) return setAdding({ name: v });
+              setAdding(undefined);
+              void runJob(svc, "Add key", async (ctx) => (ctx.io.say("A key name starts with a letter or _ and has letters, digits, _ or . only"), false));
+            }}
             onCancel={() => setAdding(undefined)}
           />
         ) : (
@@ -159,6 +163,7 @@ function Keys({ repo, onClose }: { repo: Repo; onClose: () => void }) {
               const name = adding.name!;
               setAdding(undefined);
               if (v !== "") add(target(), name, v);
+              else void runJob(svc, `Add ${name}`, async (ctx) => (ctx.io.say(`${name} needs a value`), false));
             }}
             onCancel={() => setAdding(undefined)}
           />

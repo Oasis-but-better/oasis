@@ -32,8 +32,9 @@ const githubLogin: V = (x) => str(x) && GITHUB_LOGIN_RE.test(x);
 const gitSha: V = (x) => str(x) && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(x);
 /** A branch name is checked by git itself; here only the shape that could pass as an option. */
 const branchName: V = (x) => str(x) && x.length > 0 && x.length <= 255 && !x.startsWith("-");
-/** A key in an env file's `KEY=value` line. */
-export const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** A key in an env file's `KEY=value` line: a letter or `_`, then letters, digits, `_` or `.`. The parser, the guards and the writer all use this one rule. */
+export const ENV_KEY_PATTERN = "[A-Za-z_][A-Za-z0-9_.]*";
+export const ENV_KEY_RE = new RegExp(`^${ENV_KEY_PATTERN}$`);
 const hostsShape: V = shape({ claude: opt(bool), agy: opt(bool) });
 
 const commandArgs: Record<Command["cmd"], V> = {

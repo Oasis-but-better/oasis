@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { chmod, lstat, open, readdir, readFile, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { CommandArgs, EnvFile, EnvKey, RepoEnv, RepoEnvSummary, Workspace } from "../contract/index.ts";
-import { ENV_KEY_RE } from "../contract/guards.ts";
+import { ENV_KEY_PATTERN, ENV_KEY_RE } from "../contract/guards.ts";
 import type { Bus, Clock } from "../core/index.ts";
 import { excludeLocally, isIgnored, isTracked } from "../github/git.ts";
 import type { Store } from "../store/index.ts";
@@ -16,8 +16,8 @@ export type DotenvLine =
   | { kind: "other"; text: string }
   | { kind: "pair"; text: string; key: string; value: string; exported: boolean };
 
-const PAIR = /^\s*(export\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=(\s*)(.*)$/;
-const PAIR_PREFIX = /^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.]*\s*=\s*/;
+const PAIR = new RegExp(`^\\s*(export\\s+)?(${ENV_KEY_PATTERN})\\s*=(\\s*)(.*)$`);
+const PAIR_PREFIX = new RegExp(`^\\s*(?:export\\s+)?${ENV_KEY_PATTERN}\\s*=\\s*`);
 
 /** Index of the closing quote in `body` (the text after the opening one), or -1. */
 function closeQuote(body: string, quote: string): number {
@@ -107,6 +107,7 @@ function inlineComment(raw: string): string {
 export function setDotenvValues(lines: readonly DotenvLine[], values: Record<string, string | null>): DotenvLine[] {
   validateEnvValues(values);
   let out = [...lines];
+  const cr = lines.some((l) => l.text.endsWith("\r")) ? "\r" : ""; // a new line follows the file's line ending
   for (const [key, v] of Object.entries(values)) {
     if (v === null) {
       out = out.filter((l) => !(l.kind === "pair" && l.key === key));
@@ -123,7 +124,7 @@ export function setDotenvValues(lines: readonly DotenvLine[], values: Record<str
     });
     if (found) continue;
     const at = out.length > 0 && out[out.length - 1]!.kind === "other" && out[out.length - 1]!.text === "" ? out.length - 1 : out.length;
-    out.splice(at, 0, { kind: "pair", text: `${key}=${encodeValue(v)}`, key, value: v, exported: false });
+    out.splice(at, 0, { kind: "pair", text: `${key}=${encodeValue(v)}${cr}`, key, value: v, exported: false });
   }
   return out;
 }
@@ -257,12 +258,17 @@ export async function revealEnv(repoDir: string, path: string): Promise<{ path: 
 export async function setEnv(repoDir: string, a: { path: string; values: Record<string, string | null>; exclude?: boolean }): Promise<EnvFile> {
   validateEnvValues(a.values);
   const { abs, rel } = await resolveEnvTarget(repoDir, a.path);
+  const current = await readText(abs);
+  if (current === undefined && Object.values(a.values).every((v) => v === null)) {
+    // Nothing to remove from a missing file: write nothing, so no empty `.env` appears.
+    return describeFile(repoDir, (await discoverEnvFiles(repoDir)).find((t) => t.path === rel) ?? { path: rel }, true);
+  }
   if (await isTracked(repoDir, rel)) throw new Error(`env_tracked: ${rel} is tracked by git`);
   if (!(await isIgnored(repoDir, rel))) {
     if (a.exclude !== true) throw new Error(`env_not_ignored: ${rel} is not ignored by git`);
     await excludeLocally(repoDir, rel);
   }
-  const next = serializeDotenv(setDotenvValues(parseDotenv((await readText(abs)) ?? ""), a.values));
+  const next = serializeDotenv(setDotenvValues(parseDotenv(current ?? ""), a.values));
   await writeEnvFile(abs, next);
   const target = (await discoverEnvFiles(repoDir)).find((t) => t.path === rel) ?? { path: rel };
   return describeFile(repoDir, target, true);
