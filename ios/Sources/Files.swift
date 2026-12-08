@@ -300,7 +300,13 @@ struct FileBrowserView: View {
     }
 
     private func open(_ e: FsItem) {
-        if e.kind == .dir { push(.files(workspace: workspace, path: child(e))) } else { push(.file(workspace: workspace, path: child(e))) }
+        if e.kind == .dir { push(.files(workspace: workspace, path: child(e))); return }
+        // The Mac refuses to send a `.env`; its values open in the Environment screen.
+        if e.name == ".env", let ws = store.workspace(workspace), let repo = envRepo(for: child(e), in: ws) {
+            push(.env(workspace: workspace, repo: repo))
+            return
+        }
+        push(.file(workspace: workspace, path: child(e)))
     }
 
     @ViewBuilder private func menu(_ e: FsItem) -> some View {
