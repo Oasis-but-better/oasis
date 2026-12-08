@@ -201,6 +201,8 @@ struct EnvView: View {
                         if info.files.isEmpty {
                             EmptyState(icon: "key", title: "No env file", detail: "This repo has no .env.example and no .env.")
                         }
+                        // Copy first: on a fresh clone it fills most keys in one step.
+                        if info.files.contains(where: { f in f.keys.contains { !$0.set } }) { copySection(ws) }
                         ForEach(info.files) { file in fileSection(file) }
                         if !info.files.isEmpty { saveBar }
                     } else {
@@ -214,7 +216,7 @@ struct EnvView: View {
                             }
                         }
                     }
-                    copySection(ws)
+                    if !(info?.files.contains(where: { f in f.keys.contains { !$0.set } }) ?? false) { copySection(ws) }
                 }
             } else {
                 EmptyState(icon: "folder", title: "Workspace not found", detail: "It may have been archived or deleted.")
@@ -231,6 +233,14 @@ struct EnvView: View {
         }
         .environment(\.machine, machine)
         .task(id: workspace) { store.loadRepoEnv(workspace, repo) }
+        .task {
+            // `-envCopy 1` (screenshots): open the copy sheet from the first other Mac once it is known.
+            guard UserDefaults.standard.bool(forKey: "envCopy"), let ws else { return }
+            for _ in 0..<20 {
+                if let s = store.envCopySources(for: ws, repo: repo).first { copySource = s; return }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
         .onDisappear { wipe() }
         .onChange(of: phase) { _, p in if p != .active { wipe() } }
         .sheet(item: $copySource) { src in
@@ -358,7 +368,7 @@ struct EnvView: View {
                 ForEach(Array(sources.enumerated()), id: \.element.id) { i, s in
                     if i > 0 { Hairline() }
                     Button { copySource = s } label: {
-                        Row(icon: "copy", title: "Copy from \(s.mac)", detail: "Adds and updates keys here. Shows names first.") { Chevron() }
+                        Row(icon: "copy", title: "Copy from \(store.machineLabel(s.mac))", detail: "Shows key names before copying") { Chevron() }
                     }
                     .buttonStyle(.plain)
                 }
@@ -482,7 +492,7 @@ struct EnvCopySheet: View {
             .floatingHeader(inSheet: true) {
                 CircleButton(icon: "xmark", label: "Cancel") { dismiss() }
             } center: {
-                HeaderTitle(title: "Copy from \(source.mac)", subtitle: repo.repoName)
+                HeaderTitle(title: "Copy from \(store.machineLabel(source.mac))", subtitle: repo.repoName)
             } trailing: { HeaderSpacer() }
         }
         .task { await load() }
