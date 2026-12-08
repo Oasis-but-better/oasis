@@ -317,6 +317,19 @@ describe("env files e2e", () => {
     expect(await client.cmd("env.set", { workspace: "pebble", repo: "local/pebble-repo", path: ".env", values: { "bad key": "1" } })).toMatchObject({ ok: false, error: "invalid args for env.set" });
   });
 
+  it("env.template adds the only-in-.env keys with no value, and the secret never reaches the template, db, logs or frames", async () => {
+    await client.cmd("env.set", { workspace: "pebble", repo: "local/pebble-repo", path: ".env", values: { NEWKEY: SENTINEL } });
+    const ack = await client.cmd("env.template", { workspace: "pebble", repo: "local/pebble-repo", path: ".env", add: ["EXTRA", "NEWKEY", "REGION"] });
+    expect(ack).toMatchObject({ ok: true, result: { file: { path: ".env", template: ".env.example" } } });
+    expect(readFileSync(join(repo, ".env.example"), "utf8")).toBe("# keys\nAPI_KEY=\nREGION=eu\nEXTRA=\nNEWKEY=\n");
+    expect(readFileSync(join(repo, ".env.example"), "utf8")).not.toContain(SENTINEL);
+    expect(daemon.store.getCommandResult(ack.id as string).found).toBe(false);
+    await client.until(() => client.states("repo_env").length > 1, "repo_env");
+    expect(everything()).not.toContain(SENTINEL);
+    expect(await client.cmd("env.template", { workspace: "pebble", repo: "local/pebble-repo", path: "../.env", add: ["A"] })).toMatchObject({ ok: false });
+    expect(await client.cmd("env.template", { workspace: "pebble", repo: "local/pebble-repo", path: ".env", add: ["bad key"] })).toMatchObject({ ok: false, error: "invalid args for env.template" });
+  });
+
   it("fs.read refuses .env and still reads .env.example", async () => {
     expect(await client.cmd("fs.read", { workspace: "pebble", path: ".env" })).toMatchObject({ ok: false, error: "env_file: Open it in Environment" });
     expect(await client.cmd("fs.read", { workspace: "pebble", path: ".env.example" })).toMatchObject({ ok: true });

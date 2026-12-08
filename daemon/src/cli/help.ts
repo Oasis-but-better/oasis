@@ -95,13 +95,19 @@ A workspace is a folder the agents work in.
 example: oasis workspace new pebble --repo you/pebble-api you/pebble-web`,
 
   env: `usage: oasis env [<workspace> [<repo>]]
-       oasis env set <workspace> <repo> KEY [--file <path>] [--exclude]
+       oasis env set <workspace> <repo> KEY [--file <path>] [--exclude] [--template]
+       oasis env unset <workspace> <repo> KEY [--file <path>] [--template]
+       oasis env template <workspace> <repo> [--file <path>] [--remove KEY]...
 
 The .env files of cloned repos. Values live only in each repo's .env (mode 600) on this Mac.
   oasis env           what is set and what is missing, per repo
   oasis env <ws> <repo>   each key: set, missing (empty in .env) or template only (not in .env yet)
   set       asks for the value with no echo (or reads it from stdin when piped). Never put it in an argument.
   --file    the .env to change, relative to the repo; needed when the repo has several
+  unset     removes the key from the .env
+  template  adds every key that is only in .env to the template (.env.example) as KEY=, never a value;
+            --remove KEY (repeatable) removes keys from the template instead. Oasis never stages or commits it.
+  --template  with set or unset: also add the key to, or remove it from, the template
   --exclude add the file to this clone's .git/info/exclude when git does not ignore it (.gitignore is not touched)
 
 example: oasis env set pebble you/pebble-api API_KEY`,

@@ -63,6 +63,7 @@ export type Command =
   | { cmd: "env.status"; args: { workspace: string; repo: string } }
   | { cmd: "env.reveal"; args: { workspace: string; repo: string; path: string } }
   | { cmd: "env.set"; args: { workspace: string; repo: string; path: string; values: Record<string, string | null>; exclude?: boolean } }
+  | { cmd: "env.template"; args: { workspace: string; repo: string; path: string; add?: string[]; remove?: string[] } }
   | { cmd: "machine.display_off"; args: Record<string, never> }
   | { cmd: "github.switch"; args: { login: string } }
   | { cmd: "device.revoke"; args: { device: string; token?: string } }
@@ -82,6 +83,6 @@ export const COMMAND_NAMES = [
   "fs.browse", "fs.list", "fs.read",
   "repo.graph", "repo.commit",
   "workspace.status",
-  "env.status", "env.reveal", "env.set",
+  "env.status", "env.reveal", "env.set", "env.template",
   "machine.display_off", "github.switch", "device.revoke", "refresh",
 ] as const satisfies readonly CommandName[];

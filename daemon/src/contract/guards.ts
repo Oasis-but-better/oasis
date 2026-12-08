@@ -94,6 +94,11 @@ const commandArgs: Record<Command["cmd"], V> = {
     values: recOf((k) => str(k) && ENV_KEY_RE.test(k), (v) => v === null || str(v)),
     exclude: opt(bool),
   }),
+  "env.template": shape({
+    workspace: str, repo: str, path: str,
+    add: opt(arr((k) => str(k) && ENV_KEY_RE.test(k as string))),
+    remove: opt(arr((k) => str(k) && ENV_KEY_RE.test(k as string))),
+  }),
   "machine.display_off": isObj,
   "github.switch": shape({ login: githubLogin }),
   "refresh": shape({ what: opt(arr(oneOf(...REFRESH_KINDS))) }),

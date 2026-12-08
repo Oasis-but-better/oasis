@@ -314,6 +314,11 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
           await envSummaries.refresh();
           return r;
         },
+        template: async (a) => {
+          const r = await envService.template(a);
+          await envSummaries.refresh();
+          return r;
+        },
       },
       workerClis: () => workerClis,
       tools: () => tools,

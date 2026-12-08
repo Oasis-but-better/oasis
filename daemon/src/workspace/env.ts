@@ -1,4 +1,4 @@
-// Env files of a repo: parse and write `.env` text, find the files, check the git rules, and the three env commands.
+// Env files of a repo: parse and write `.env` text, find the files, check the git rules, and the four env commands.
 // A value is read from or written to the `.env` file and nowhere else: not the store, the bus, a log or an error.
 
 import { randomBytes } from "node:crypto";
@@ -182,10 +182,10 @@ export async function resolveEnvTarget(repoDir: string, rel: string): Promise<{ 
 }
 
 /** Write through a 0600 temp file in the same folder, then rename over the target and chmod 0600. */
-export async function writeEnvFile(abs: string, content: string | Buffer): Promise<void> {
+export async function writeEnvFile(abs: string, content: string | Buffer, mode = 0o600): Promise<void> {
   const tmp = join(dirname(abs), `.${basename(abs)}.oasis-${randomBytes(6).toString("hex")}.tmp`);
   try {
-    const fh = await open(tmp, "wx", 0o600);
+    const fh = await open(tmp, "wx", mode);
     try {
       await fh.writeFile(content);
       await fh.sync();
@@ -193,7 +193,7 @@ export async function writeEnvFile(abs: string, content: string | Buffer): Promi
       await fh.close();
     }
     await rename(tmp, abs);
-    await chmod(abs, 0o600);
+    await chmod(abs, mode);
   } catch (e) {
     await rm(tmp, { force: true });
     throw e;
@@ -268,6 +268,43 @@ export async function setEnv(repoDir: string, a: { path: string; values: Record<
   return describeFile(repoDir, target, true);
 }
 
+/**
+ * Add or remove key names in the template next to a `.env`: `add` appends `KEY=` lines (a key already there is skipped),
+ * `remove` deletes every line of a key. Creates `.env.example` when there is no template and `add` is not empty.
+ * The template is meant to be tracked, so its git state is not checked. It never gets a value, and Oasis never stages it.
+ */
+export async function templateEnv(repoDir: string, a: { path: string; add?: string[]; remove?: string[] }): Promise<EnvFile> {
+  const add = [...new Set(a.add ?? [])];
+  const remove = [...new Set(a.remove ?? [])];
+  validateEnvValues(Object.fromEntries([...add, ...remove].map((k) => [k, null])));
+  const { abs, rel } = await resolveEnvTarget(repoDir, a.path);
+  const dir = dirname(abs);
+  let tpl: string | undefined;
+  for (const name of TEMPLATES) {
+    const st = await lstat(join(dir, name)).catch(() => undefined);
+    if (!st) continue;
+    if (!st.isFile()) throw new Error(`path not allowed: ${dirname(rel) === "." ? name : `${dirname(rel)}/${name}`}`);
+    tpl = join(dir, name);
+    break;
+  }
+  if (!tpl && add.length > 0) tpl = join(dir, ".env.example");
+  if (tpl) {
+    const text = (await readText(tpl)) ?? "";
+    const lines = parseDotenv(text);
+    const have = new Set(lines.flatMap((l) => (l.kind === "pair" ? [l.key] : [])));
+    const fresh = add.filter((k) => !have.has(k) || remove.includes(k));
+    let next = setDotenvValues(lines, Object.fromEntries(remove.map((k) => [k, null])));
+    if (fresh.length > 0) next = setDotenvValues(next, Object.fromEntries(fresh.map((k) => [k, ""])));
+    const out = serializeDotenv(next);
+    if (out !== text || !(await lstat(tpl).then(() => true, () => false))) {
+      const mode = await lstat(tpl).then((s) => s.mode & 0o777, () => 0o644);
+      await writeEnvFile(tpl, out, mode);
+    }
+  }
+  const target = (await discoverEnvFiles(repoDir)).find((t) => t.path === rel) ?? { path: rel };
+  return describeFile(repoDir, target, true);
+}
+
 /** After a fresh clone: copy each template to its `.env` when git ignores that path and no `.env` exists. Best effort per file. */
 export async function seedEnvFromTemplates(repoDir: string): Promise<void> {
   for (const t of await discoverEnvFiles(repoDir)) {
@@ -289,9 +326,10 @@ export interface EnvService {
   status(a: CommandArgs<"env.status">): Promise<RepoEnv>;
   reveal(a: CommandArgs<"env.reveal">): Promise<{ path: string; values: Record<string, string> }>;
   set(a: CommandArgs<"env.set">): Promise<{ file: EnvFile }>;
+  template(a: CommandArgs<"env.template">): Promise<{ file: EnvFile }>;
 }
 
-/** The three env commands over the workspaces in the store. `set` publishes the new key flags (never values) as `repo_env`. */
+/** The four env commands over the workspaces in the store. `set` publishes the new key flags (never values) as `repo_env`. */
 export function createEnvService(deps: { store: Store; bus: Bus; clock: Clock }): EnvService {
   const dirOf = (workspace: string, repo: string): string => {
     const ws = deps.store.get<Workspace>("workspaces", workspace);
@@ -308,6 +346,11 @@ export function createEnvService(deps: { store: Store; bus: Bus; clock: Clock })
     reveal: (a) => revealEnv(dirOf(a.workspace, a.repo), a.path),
     async set(a) {
       const file = await setEnv(dirOf(a.workspace, a.repo), { path: a.path, values: a.values, ...(a.exclude ? { exclude: true } : {}) });
+      deps.bus.emit("state", { entity: "repo_env", id: `${a.workspace}|${a.repo}`, value: await status(a) });
+      return { file };
+    },
+    async template(a) {
+      const file = await templateEnv(dirOf(a.workspace, a.repo), { path: a.path, ...(a.add ? { add: a.add } : {}), ...(a.remove ? { remove: a.remove } : {}) });
       deps.bus.emit("state", { entity: "repo_env", id: `${a.workspace}|${a.repo}`, value: await status(a) });
       return { file };
     },

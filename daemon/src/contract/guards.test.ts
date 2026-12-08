@@ -24,6 +24,16 @@ describe("frame guards", () => {
     expect(parseClientFrame({ type: "command", id: "e", cmd: "env.reveal", args: { workspace: "w", repo: "o/r" } }).ok).toBe(false);
   });
 
+  it("checks env.template keys", () => {
+    const t = (args: unknown) => parseClientFrame({ type: "command", id: "e", cmd: "env.template", args }).ok;
+    const base = { workspace: "w", repo: "o/r", path: ".env" };
+    expect(t({ ...base, add: ["A"], remove: ["B_1"] })).toBe(true);
+    expect(t(base)).toBe(true);
+    expect(t({ ...base, add: ["1A"] })).toBe(false);
+    expect(t({ ...base, remove: "A" })).toBe(false);
+    expect(t({ ...base, add: [5] })).toBe(false);
+  });
+
   it("parses server frames", () => {
     expect(parseServerFrame({ type: "ack", id: "u1", ok: true }).ok).toBe(true);
     expect(parseServerFrame({ type: "error", code: "unpaired" }).ok).toBe(true);

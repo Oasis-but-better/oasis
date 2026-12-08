@@ -43,8 +43,8 @@ export const HELP = `oasis: one-time Mac setup, power policy, updates, skills an
   oasis skills [install|--check|--uninstall] [--repo <path>]   link skills into the agents (default repo ~/skills)
   oasis workspace new <name> [--repo owner/name ...] [--create owner/name] [--public]
   oasis workspace add <path> [--name <name>] | list | remove <name> [--delete]
-  oasis env [<workspace> [<repo>]] | set <workspace> <repo> KEY [--file <path>] [--exclude]
-                             env files of cloned repos: what is set, set one key (the value is asked, never an argument)
+  oasis env [<workspace> [<repo>]] | set|unset <workspace> <repo> KEY | template <workspace> <repo>
+                             env files of cloned repos: what is set, set/unset a key (value asked, never an argument), sync the template
   oasis hosts [status|enable|disable] [claude|agy] [--workspace <name>]
                              without --workspace: changes only the machine default in config
   oasis power [status|set <profile>|rule ...|install|uninstall]
