@@ -191,6 +191,7 @@ describe("arrows and Enter", () => {
     await until(() => h.frame().includes("pebble"));
     await h.press("v");
     await until(() => h.frame().includes("Environment: me/api"));
+    await until(() => /REGION\s+set/.test(h.frame())); // keys load after the title
     expect(h.frame()).toMatch(/API_KEY\s+missing|API_KEY\s+template only/);
     expect(h.frame()).toMatch(/REGION\s+set/);
     await h.press(ENTER);

@@ -95,6 +95,14 @@ export function validateEnvValues(values: Record<string, string | null>): void {
   }
 }
 
+/** The ` # note` after a value (unquoted or quoted), kept when the value changes. */
+function inlineComment(raw: string): string {
+  const r = raw.replace(/\r$/, "");
+  if (r.startsWith("#")) return ` ${r}`; // an empty value: `KEY= # note`
+  const m = /^(["'])(?:\\.|(?!\1).)*\1(\s+#.*)$/.exec(r) ?? /^[^"'][^#]*?(\s+#.*)$/.exec(r);
+  return m ? (m[2] ?? m[1] ?? "") : "";
+}
+
 /** A string replaces the value on every line with that key (keeping `export`); null removes them; a new key goes at the end. */
 export function setDotenvValues(lines: readonly DotenvLine[], values: Record<string, string | null>): DotenvLine[] {
   validateEnvValues(values);
@@ -108,8 +116,10 @@ export function setDotenvValues(lines: readonly DotenvLine[], values: Record<str
     out = out.map((l): DotenvLine => {
       if (l.kind !== "pair" || l.key !== key) return l;
       found = true;
-      const prefix = PAIR_PREFIX.exec(l.text)?.[0] ?? `${key}=`;
-      return { ...l, text: `${prefix}${encodeValue(v)}${l.text.endsWith("\r") ? "\r" : ""}`, value: v };
+      const raw = PAIR_PREFIX.exec(l.text)?.[0] ?? `${key}=`;
+      // `KEY= # note`: the space before `#` belongs to the comment, not the prefix.
+      const prefix = l.text.slice(raw.length).startsWith("#") ? raw.trimEnd() : raw;
+      return { ...l, text: `${prefix}${encodeValue(v)}${inlineComment(l.text.slice(raw.length))}${l.text.endsWith("\r") ? "\r" : ""}`, value: v };
     });
     if (found) continue;
     const at = out.length > 0 && out[out.length - 1]!.kind === "other" && out[out.length - 1]!.text === "" ? out.length - 1 : out.length;
@@ -159,10 +169,12 @@ export async function discoverEnvFiles(repoDir: string): Promise<EnvTarget[]> {
 /** The absolute path for `rel`, and `rel` relative to the repo. Refuses what leaves the repo or is not a plain `.env` file. */
 export async function resolveEnvTarget(repoDir: string, rel: string): Promise<{ abs: string; rel: string }> {
   const refuse = () => new Error(`path not allowed: ${rel}`);
-  if (rel === "" || isAbsolute(rel) || rel.split(/[\\/]/).some((s) => s === ".." || s === ".git") || basename(rel) !== ".env") throw refuse();
+  if (rel === "" || isAbsolute(rel) || rel.split(/[\\/]/).some((s) => s === ".." || s.toLowerCase() === ".git") || basename(rel) !== ".env") throw refuse();
   const root = await realpath(repoDir);
   const parent = await realpath(join(root, dirname(rel))).catch(() => { throw refuse(); });
   if (parent !== root && !parent.startsWith(root + sep)) throw refuse();
+  // Checked again after symlinks resolve, case-insensitively (APFS): never inside a .git folder.
+  if (relative(root, parent).split(sep).some((s) => s.toLowerCase() === ".git")) throw refuse();
   const abs = join(parent, ".env");
   const st = await lstat(abs).catch(() => undefined);
   if (st && !st.isFile()) throw refuse();
@@ -191,10 +203,12 @@ export async function writeEnvFile(abs: string, content: string | Buffer): Promi
 // ---- Status ----
 
 const readText = (abs: string): Promise<string | undefined> => readFile(abs, "utf8").catch(() => undefined);
+/** As readText, but a symlink reads as missing: status never follows a link out of the repo. */
+const readPlain = async (abs: string): Promise<string | undefined> => ((await lstat(abs).catch(() => undefined))?.isFile() ? readText(abs) : undefined);
 
 async function describeFile(repoDir: string, t: EnvTarget, git: boolean): Promise<EnvFile> {
-  const env = await readText(join(repoDir, t.path));
-  const tpl = t.template ? await readText(join(repoDir, t.template)) : undefined;
+  const env = await readPlain(join(repoDir, t.path));
+  const tpl = t.template ? await readPlain(join(repoDir, t.template)) : undefined;
   const have = valuesOf(parseDotenv(env ?? ""));
   const keys: EnvKey[] = [];
   const seen = new Set<string>();

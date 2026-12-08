@@ -37,6 +37,9 @@ describe("setDotenvValues", () => {
   it("replaces every line of the key, keeps export, comments and order, appends new keys", () => {
     expect(apply("# c\nexport A=1\nB=2\nA=3\n", { A: "x y", N: "new" })).toBe("# c\nexport A='x y'\nB=2\nA='x y'\nN=new\n");
   });
+  it("keeps an inline comment when the value changes", () => {
+    expect(apply("A=1 # note\nB='q' # q note\nC= # empty\nD=a#b\n", { A: "x", B: "y", C: "z", D: "e" })).toBe("A=x # note\nB=y # q note\nC=z # empty\nD=e\n");
+  });
   it("removes keys set to null and leaves other lines byte-identical", () => {
     expect(apply("A=1\r\nB='k'\r\n# c\r\n", { A: null })).toBe("B='k'\r\n# c\r\n");
   });
@@ -107,6 +110,24 @@ describe("resolveEnvTarget", () => {
       await expect(resolveEnvTarget(dir, rel), rel).rejects.toThrow(`path not allowed: ${rel}`);
     }
     await expect(resolveEnvTarget(dir, ".env")).resolves.toMatchObject({ rel: ".env" });
+  });
+  it("refuses .git by any case and through an in-repo symlink to it", async () => {
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    symlinkSync(join(dir, ".git"), join(dir, "alias"));
+    for (const rel of [".GIT/.env", ".Git/.env", "alias/.env"]) {
+      await expect(resolveEnvTarget(dir, rel), rel).rejects.toThrow(`path not allowed: ${rel}`);
+    }
+  });
+});
+
+describe("status and symlinks", () => {
+  it("never reads key names through a symlinked .env", async () => {
+    const out = tmp("oasis-env-out-");
+    writeFileSync(join(out, "real.env"), "OUTSIDE_KEY=1\n");
+    writeFileSync(join(dir, ".env.example"), "A=\n");
+    symlinkSync(join(out, "real.env"), join(dir, ".env"));
+    const keys = (await envFiles(dir)).flatMap((f) => f.keys.map((k) => k.key));
+    expect(keys).not.toContain("OUTSIDE_KEY");
   });
 });
 
