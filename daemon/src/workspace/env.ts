@@ -1,0 +1,301 @@
+// Env files of a repo: parse and write `.env` text, find the files, check the git rules, and the three env commands.
+// A value is read from or written to the `.env` file and nowhere else: not the store, the bus, a log or an error.
+
+import { randomBytes } from "node:crypto";
+import { chmod, lstat, open, readdir, readFile, realpath, rename, rm } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import type { CommandArgs, EnvFile, EnvKey, RepoEnv, RepoEnvSummary, Workspace } from "../contract/index.ts";
+import { ENV_KEY_RE } from "../contract/guards.ts";
+import type { Bus, Clock } from "../core/index.ts";
+import { excludeLocally, isIgnored, isTracked } from "../github/git.ts";
+import type { Store } from "../store/index.ts";
+
+// ---- Parser and writer ----
+
+export type DotenvLine =
+  | { kind: "other"; text: string }
+  | { kind: "pair"; text: string; key: string; value: string; exported: boolean };
+
+const PAIR = /^\s*(export\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=(\s*)(.*)$/;
+const PAIR_PREFIX = /^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.]*\s*=\s*/;
+
+/** Index of the closing quote in `body` (the text after the opening one), or -1. */
+function closeQuote(body: string, quote: string): number {
+  if (quote === "'") return body.indexOf("'");
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === "\\") i++;
+    else if (body[i] === '"') return i;
+  }
+  return -1;
+}
+
+const UNESCAPE: Record<string, string> = { n: "\n", r: "\r", t: "\t", '"': '"', "\\": "\\" };
+
+/** Lines of `text`, split on `\n`. A quoted value may span lines; it stays one entry. `serializeDotenv` gives `text` back. */
+export function parseDotenv(text: string): DotenvLine[] {
+  const phys = text.split("\n");
+  const out: DotenvLine[] = [];
+  for (let i = 0; i < phys.length; i++) {
+    const line = phys[i]!;
+    const core = line.endsWith("\r") ? line.slice(0, -1) : line;
+    const m = PAIR.exec(core);
+    if (!m) {
+      out.push({ kind: "other", text: line });
+      continue;
+    }
+    const [, exp, key, gap, rest] = m as unknown as [string, string | undefined, string, string, string];
+    const quote = rest[0];
+    if (quote === "'" || quote === '"') {
+      let body = rest.slice(1) + line.slice(core.length);
+      let last = i;
+      let end = closeQuote(body, quote);
+      while (end < 0 && last + 1 < phys.length) {
+        body += "\n" + phys[++last];
+        end = closeQuote(body, quote);
+      }
+      if (end < 0) {
+        out.push({ kind: "other", text: line });
+        continue;
+      }
+      const raw = body.slice(0, end);
+      const value = quote === "'" ? raw : raw.replace(/\\([nrt"\\])/g, (_m, c: string) => UNESCAPE[c]!);
+      out.push({ kind: "pair", text: phys.slice(i, last + 1).join("\n"), key, value, exported: exp !== undefined });
+      i = last;
+      continue;
+    }
+    const value = gap !== "" && rest.startsWith("#") ? "" : rest.replace(/\s+#.*$/, "").trim();
+    out.push({ kind: "pair", text: line, key, value, exported: exp !== undefined });
+  }
+  return out;
+}
+
+export const serializeDotenv = (lines: readonly DotenvLine[]): string => lines.map((l) => l.text).join("\n");
+
+/** The value as it is written after `=`: bare, single-quoted, or double-quoted. */
+export function encodeValue(value: string): string {
+  if (/^[A-Za-z0-9_./:@+,=%-]*$/.test(value)) return value;
+  if (!/['\\\n]/.test(value)) return `'${value}'`;
+  return `"${value.replace(/[\\"\n]/g, (c) => (c === "\n" ? "\\n" : `\\${c}`))}"`;
+}
+
+export const ENV_MAX_VALUE = 64 * 1024;
+export const ENV_MAX_KEYS = 200;
+
+/** Throws without naming a value. */
+export function validateEnvValues(values: Record<string, string | null>): void {
+  const keys = Object.keys(values);
+  if (keys.length > ENV_MAX_KEYS) throw new Error(`too many keys: ${keys.length} (most ${ENV_MAX_KEYS})`);
+  for (const k of keys) {
+    if (!ENV_KEY_RE.test(k)) throw new Error(`bad env key: ${k}`);
+    const v = values[k];
+    if (v === null) continue;
+    if (typeof v !== "string") throw new Error(`value for ${k} must be a string or null`);
+    if (Buffer.byteLength(v) > ENV_MAX_VALUE) throw new Error(`value for ${k} is longer than 64 KiB`);
+    if (v.includes("\0")) throw new Error(`value for ${k} has a NUL byte`);
+  }
+}
+
+/** A string replaces the value on every line with that key (keeping `export`); null removes them; a new key goes at the end. */
+export function setDotenvValues(lines: readonly DotenvLine[], values: Record<string, string | null>): DotenvLine[] {
+  validateEnvValues(values);
+  let out = [...lines];
+  for (const [key, v] of Object.entries(values)) {
+    if (v === null) {
+      out = out.filter((l) => !(l.kind === "pair" && l.key === key));
+      continue;
+    }
+    let found = false;
+    out = out.map((l): DotenvLine => {
+      if (l.kind !== "pair" || l.key !== key) return l;
+      found = true;
+      const prefix = PAIR_PREFIX.exec(l.text)?.[0] ?? `${key}=`;
+      return { ...l, text: `${prefix}${encodeValue(v)}${l.text.endsWith("\r") ? "\r" : ""}`, value: v };
+    });
+    if (found) continue;
+    const at = out.length > 0 && out[out.length - 1]!.kind === "other" && out[out.length - 1]!.text === "" ? out.length - 1 : out.length;
+    out.splice(at, 0, { kind: "pair", text: `${key}=${encodeValue(v)}`, key, value: v, exported: false });
+  }
+  return out;
+}
+
+/** Key to value; a repeated key: the last line wins. */
+function valuesOf(lines: readonly DotenvLine[]): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const l of lines) if (l.kind === "pair") m.set(l.key, l.value);
+  return m;
+}
+
+// ---- Where the files are ----
+
+export interface EnvTarget {
+  /** The `.env` path, relative to the repo, with `/`. */
+  path: string;
+  template?: string;
+}
+
+const TEMPLATES = [".env.example", ".env.sample", ".env.template"];
+const SKIP_DIRS = new Set(["node_modules", "venv"]);
+export const ENV_MAX_FILES = 20;
+const ENV_DEPTH = 2;
+
+/** `.env` targets in the repo root and its folders to depth 2: each template's `.env`, and any `.env` with no template. */
+export async function discoverEnvFiles(repoDir: string): Promise<EnvTarget[]> {
+  const found: EnvTarget[] = [];
+  const walk = async (rel: string, depth: number): Promise<void> => {
+    const ents = await readdir(join(repoDir, rel), { withFileTypes: true }).catch(() => []);
+    const files = new Set(ents.filter((e) => e.isFile()).map((e) => e.name));
+    const template = TEMPLATES.find((t) => files.has(t));
+    const at = (name: string) => (rel ? `${rel}/${name}` : name);
+    if (template || files.has(".env")) found.push({ path: at(".env"), ...(template ? { template: at(template) } : {}) });
+    if (depth >= ENV_DEPTH) return;
+    for (const e of ents) {
+      if (e.isDirectory() && !e.isSymbolicLink() && !SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) await walk(at(e.name), depth + 1);
+    }
+  };
+  await walk("", 0);
+  return found.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)).slice(0, ENV_MAX_FILES);
+}
+
+/** The absolute path for `rel`, and `rel` relative to the repo. Refuses what leaves the repo or is not a plain `.env` file. */
+export async function resolveEnvTarget(repoDir: string, rel: string): Promise<{ abs: string; rel: string }> {
+  const refuse = () => new Error(`path not allowed: ${rel}`);
+  if (rel === "" || isAbsolute(rel) || rel.split(/[\\/]/).some((s) => s === ".." || s === ".git") || basename(rel) !== ".env") throw refuse();
+  const root = await realpath(repoDir);
+  const parent = await realpath(join(root, dirname(rel))).catch(() => { throw refuse(); });
+  if (parent !== root && !parent.startsWith(root + sep)) throw refuse();
+  const abs = join(parent, ".env");
+  const st = await lstat(abs).catch(() => undefined);
+  if (st && !st.isFile()) throw refuse();
+  return { abs, rel: relative(root, abs).split(sep).join("/") };
+}
+
+/** Write through a 0600 temp file in the same folder, then rename over the target and chmod 0600. */
+export async function writeEnvFile(abs: string, content: string | Buffer): Promise<void> {
+  const tmp = join(dirname(abs), `.${basename(abs)}.oasis-${randomBytes(6).toString("hex")}.tmp`);
+  try {
+    const fh = await open(tmp, "wx", 0o600);
+    try {
+      await fh.writeFile(content);
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    await rename(tmp, abs);
+    await chmod(abs, 0o600);
+  } catch (e) {
+    await rm(tmp, { force: true });
+    throw e;
+  }
+}
+
+// ---- Status ----
+
+const readText = (abs: string): Promise<string | undefined> => readFile(abs, "utf8").catch(() => undefined);
+
+async function describeFile(repoDir: string, t: EnvTarget, git: boolean): Promise<EnvFile> {
+  const env = await readText(join(repoDir, t.path));
+  const tpl = t.template ? await readText(join(repoDir, t.template)) : undefined;
+  const have = valuesOf(parseDotenv(env ?? ""));
+  const keys: EnvKey[] = [];
+  const seen = new Set<string>();
+  for (const l of parseDotenv(tpl ?? "")) {
+    if (l.kind !== "pair" || seen.has(l.key)) continue;
+    seen.add(l.key);
+    keys.push({ key: l.key, set: (have.get(l.key) ?? "") !== "", in_template: true, in_env: have.has(l.key) });
+  }
+  for (const [key, value] of have) if (!seen.has(key)) keys.push({ key, set: value !== "", in_template: false, in_env: true });
+  const flag = (fn: (dir: string, rel: string) => Promise<boolean>) => (git ? fn(repoDir, t.path).catch(() => false) : Promise.resolve(false));
+  return {
+    path: t.path, ...(t.template ? { template: t.template } : {}), exists: env !== undefined,
+    ignored: await flag(isIgnored), tracked: await flag(isTracked), keys,
+  };
+}
+
+/** Every env file of the repo with its keys and git flags. No values. */
+export async function envFiles(repoDir: string): Promise<EnvFile[]> {
+  const out: EnvFile[] = [];
+  for (const t of await discoverEnvFiles(repoDir)) out.push(await describeFile(repoDir, t, true));
+  return out;
+}
+
+/** Counts only (no git calls): what the workspace frame carries. */
+export async function envSummary(repoDir: string): Promise<RepoEnvSummary> {
+  let set = 0;
+  let total = 0;
+  const targets = await discoverEnvFiles(repoDir);
+  for (const t of targets) {
+    const f = await describeFile(repoDir, t, false);
+    total += f.keys.length;
+    set += f.keys.filter((k) => k.set).length;
+  }
+  return { files: targets.length, set, total };
+}
+
+// ---- Read and write ----
+
+/** The values of one `.env` file. A missing file has none. */
+export async function revealEnv(repoDir: string, path: string): Promise<{ path: string; values: Record<string, string> }> {
+  const { abs, rel } = await resolveEnvTarget(repoDir, path);
+  return { path: rel, values: Object.fromEntries(valuesOf(parseDotenv((await readText(abs)) ?? ""))) };
+}
+
+/** Change keys in one `.env` file. A tracked file is refused; so is an unignored one, unless `exclude` adds it to the local git exclude. */
+export async function setEnv(repoDir: string, a: { path: string; values: Record<string, string | null>; exclude?: boolean }): Promise<EnvFile> {
+  validateEnvValues(a.values);
+  const { abs, rel } = await resolveEnvTarget(repoDir, a.path);
+  if (await isTracked(repoDir, rel)) throw new Error(`env_tracked: ${rel} is tracked by git`);
+  if (!(await isIgnored(repoDir, rel))) {
+    if (a.exclude !== true) throw new Error(`env_not_ignored: ${rel} is not ignored by git`);
+    await excludeLocally(repoDir, rel);
+  }
+  const next = serializeDotenv(setDotenvValues(parseDotenv((await readText(abs)) ?? ""), a.values));
+  await writeEnvFile(abs, next);
+  const target = (await discoverEnvFiles(repoDir)).find((t) => t.path === rel) ?? { path: rel };
+  return describeFile(repoDir, target, true);
+}
+
+/** After a fresh clone: copy each template to its `.env` when git ignores that path and no `.env` exists. Best effort per file. */
+export async function seedEnvFromTemplates(repoDir: string): Promise<void> {
+  for (const t of await discoverEnvFiles(repoDir)) {
+    if (!t.template) continue;
+    try {
+      const { abs, rel } = await resolveEnvTarget(repoDir, t.path);
+      if (await lstat(abs).then(() => true, () => false)) continue;
+      if (!(await isIgnored(repoDir, rel)) || (await isTracked(repoDir, rel))) continue;
+      await writeEnvFile(abs, await readFile(join(repoDir, t.template)));
+    } catch {
+      /* skip this file */
+    }
+  }
+}
+
+// ---- The commands ----
+
+export interface EnvService {
+  status(a: CommandArgs<"env.status">): Promise<RepoEnv>;
+  reveal(a: CommandArgs<"env.reveal">): Promise<{ path: string; values: Record<string, string> }>;
+  set(a: CommandArgs<"env.set">): Promise<{ file: EnvFile }>;
+}
+
+/** The three env commands over the workspaces in the store. `set` publishes the new key flags (never values) as `repo_env`. */
+export function createEnvService(deps: { store: Store; bus: Bus; clock: Clock }): EnvService {
+  const dirOf = (workspace: string, repo: string): string => {
+    const ws = deps.store.get<Workspace>("workspaces", workspace);
+    if (!ws) throw new Error(`unknown workspace: ${workspace}`);
+    const r = ws.repos.find((x) => x.id === repo);
+    if (!r) throw new Error(`unknown repo in ${workspace}: ${repo}`);
+    return r.path;
+  };
+  const status = async (a: CommandArgs<"env.status">): Promise<RepoEnv> => ({
+    workspace: a.workspace, repo: a.repo, files: await envFiles(dirOf(a.workspace, a.repo)), read_at: deps.clock.now().toISOString(),
+  });
+  return {
+    status,
+    reveal: (a) => revealEnv(dirOf(a.workspace, a.repo), a.path),
+    async set(a) {
+      const file = await setEnv(dirOf(a.workspace, a.repo), { path: a.path, values: a.values, ...(a.exclude ? { exclude: true } : {}) });
+      deps.bus.emit("state", { entity: "repo_env", id: `${a.workspace}|${a.repo}`, value: await status(a) });
+      return { file };
+    },
+  };
+}

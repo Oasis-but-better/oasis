@@ -1,6 +1,6 @@
 // End-to-end daemon socket tests: pairing, hello, workspace CRUD, github.repos, fs.browse, settings, keep-awake.
 
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
@@ -229,5 +229,96 @@ describe("workspace host status", () => {
     // A switch change shows at once: `on` comes from the stored flags, not the stale cache.
     expect(await client.cmd("workspace.update", { workspace: "pebble", hosts: { claude: false } })).toMatchObject({ ok: true });
     expect((client.states("workspace").at(-1)!.value as { host_status: { claude: { on: boolean; running: boolean } } }).host_status.claude).toMatchObject({ on: false, running: false });
+  });
+});
+
+describe("env files e2e", () => {
+  const SENTINEL = "sentinel-VALUE-7f3a9c";
+  let other: Client;
+
+  beforeEach(async () => {
+    writeFileSync(join(repo, ".gitignore"), ".env\n");
+    writeFileSync(join(repo, ".env.example"), "# keys\nAPI_KEY=\nREGION=eu\n");
+    sh(repo, "add", ".");
+    sh(repo, "commit", "-m", "env template");
+    writeFileSync(join(repo, ".env"), `REGION=us\nEXTRA=1\n`);
+    expect(await client.cmd("workspace.create", { name: "Pebble", source: { kind: "folder", path: repo } })).toMatchObject({ ok: true });
+    other = await new Client(daemon.port).open();
+    const { code } = createPairCode(daemon.store);
+    other.send({ type: "pair", code, device: "second phone" });
+    await other.until(() => other.of("paired").length > 0, "paired");
+    const token = other.of("paired")[0]!.token as string;
+    other.send({ type: "hello", token, app_version: "0.0.0" });
+    await other.until(() => other.of("snapshot").length > 0, "snapshot");
+  });
+  afterEach(() => other?.ws.terminate());
+
+  const everything = (): string => {
+    const files: string[] = [];
+    const walk = (d: string) => {
+      for (const n of readdirSync(d)) {
+        const p = join(d, n);
+        if (statSync(p).isDirectory()) walk(p);
+        else files.push(readFileSync(p).toString("latin1"));
+      }
+    };
+    walk(join(base, "data"));
+    if (existsSync(join(base, ".oasis", "logs"))) walk(join(base, ".oasis", "logs"));
+    return files.join("\n") + JSON.stringify(client.frames) + JSON.stringify(other.frames);
+  };
+
+  it("env.status lists template and .env keys, with no value", async () => {
+    expect(await client.cmd("env.status", { workspace: "pebble", repo: "local/pebble-repo" })).toMatchObject({ ok: true });
+    await client.until(() => client.states("repo_env").length > 0, "repo_env");
+    const f = client.states("repo_env")[0]!;
+    expect(f.id).toBe("pebble|local/pebble-repo");
+    const v = f.value as { files: { path: string; ignored: boolean; tracked: boolean; keys: unknown[] }[] };
+    expect(v.files).toHaveLength(1);
+    expect(v.files[0]).toMatchObject({ path: ".env", ignored: true, tracked: false });
+    expect(v.files[0]!.keys).toEqual([
+      { key: "API_KEY", set: false, in_template: true, in_env: false },
+      { key: "REGION", set: true, in_template: true, in_env: true },
+      { key: "EXTRA", set: true, in_template: false, in_env: true },
+    ]);
+    expect(JSON.stringify(f)).not.toContain("us\"");
+    expect(other.states("repo_env")).toHaveLength(0);
+  });
+
+  it("env.reveal answers the requester's ack only and is never cached by id", async () => {
+    const id = "reveal-1";
+    client.send({ type: "command", id, cmd: "env.reveal", args: { workspace: "pebble", repo: "local/pebble-repo", path: ".env" } });
+    await client.until(() => client.of("ack").some((a) => a.id === id), "ack");
+    expect(client.of("ack").find((a) => a.id === id)).toMatchObject({ ok: true, result: { path: ".env", values: { REGION: "us", EXTRA: "1" } } });
+    expect(JSON.stringify(other.frames)).not.toContain('"EXTRA"');
+    expect(daemon.store.getCommandResult(id).found).toBe(false);
+  });
+
+  it("env.set keeps the value out of the database, logs and every frame, and updates the workspace summary", async () => {
+    const ack = await client.cmd("env.set", { workspace: "pebble", repo: "local/pebble-repo", path: ".env", values: { API_KEY: SENTINEL } });
+    expect(ack).toMatchObject({ ok: true, result: { file: { path: ".env" } } });
+    expect(readFileSync(join(repo, ".env"), "utf8")).toContain(SENTINEL);
+    expect(statSync(join(repo, ".env")).mode & 0o777).toBe(0o600);
+    expect(daemon.store.getCommandResult(ack.id as string).found).toBe(false);
+    await client.until(() => client.states("repo_env").length > 0, "repo_env");
+    await client.until(
+      () => client.states("workspace").some((f) => (f.value as { repos: { env?: { set: number } }[] }).repos[0]?.env?.set === 3),
+      "workspace summary",
+    );
+    const last = client.states("workspace").filter((f) => (f.value as { repos: { env?: unknown }[] }).repos[0]?.env).at(-1)!;
+    expect((last.value as { repos: { env: unknown }[] }).repos[0]!.env).toEqual({ files: 1, set: 3, total: 3 });
+    await other.until(() => other.states("repo_env").length > 0, "repo_env on the other client");
+    // Wait for a checkpoint-free read of the db files, then look everywhere.
+    expect(everything()).not.toContain(SENTINEL);
+  });
+
+  it("env.set refuses a path outside the repo and a tracked file", async () => {
+    expect(await client.cmd("env.set", { workspace: "pebble", repo: "local/pebble-repo", path: "../.env", values: { A: "1" } })).toMatchObject({ ok: false, error: "path not allowed: ../.env" });
+    expect(await client.cmd("env.set", { workspace: "pebble", repo: "local/pebble-repo", path: "x/.git/.env", values: { A: "1" } })).toMatchObject({ ok: false });
+    expect(await client.cmd("env.set", { workspace: "pebble", repo: "local/pebble-repo", path: ".env", values: { "bad key": "1" } })).toMatchObject({ ok: false, error: "invalid args for env.set" });
+  });
+
+  it("fs.read refuses .env and still reads .env.example", async () => {
+    expect(await client.cmd("fs.read", { workspace: "pebble", path: ".env" })).toMatchObject({ ok: false, error: "env_file: Open it in Environment" });
+    expect(await client.cmd("fs.read", { workspace: "pebble", path: ".env.example" })).toMatchObject({ ok: true });
   });
 });

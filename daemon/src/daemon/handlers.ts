@@ -13,6 +13,7 @@ import type { Store } from "../store/index.ts";
 import type { GithubAuth } from "./githubAuth.ts";
 import type { FileReader } from "../workspace/files.ts";
 import type { AssetReader } from "../github/asset.ts";
+import type { EnvService } from "../workspace/env.ts";
 import type { WorkspaceManager } from "../workspace/manager.ts";
 
 type Ctx = Omit<CommandContext, "tx">;
@@ -112,6 +113,7 @@ export function createReader(deps: {
   workspaces?: WorkspaceManager;
   files?: FileReader;
   assets?: AssetReader;
+  env?: Pick<EnvService, "status">;
   githubLogin?: () => string | undefined;
 }): ReadCommandReader {
   const { store, gh, repos } = deps;
@@ -136,6 +138,10 @@ export function createReader(deps: {
         case "fs.read": {
           if (!deps.files) throw new Error("file reads are not available");
           return cmd === "fs.list" ? deps.files.list(args as CommandArgs<"fs.list">) : deps.files.read(args as CommandArgs<"fs.read">);
+        }
+        case "env.status": {
+          if (!deps.env) throw new Error("env files are not available");
+          return deps.env.status(args as CommandArgs<"env.status">);
         }
         case "workspace.status": {
           const { workspace } = args as CommandArgs<"workspace.status">;
