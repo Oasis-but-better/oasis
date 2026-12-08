@@ -271,10 +271,11 @@ export async function envSummary(repoDir: string): Promise<RepoEnvSummary> {
 
 // ---- Read and write ----
 
-/** The values of one `.env` file. A missing file has none. */
-export async function revealEnv(repoDir: string, path: string): Promise<{ path: string; values: Record<string, string> }> {
+/** The values of one `.env` file, and its text as written (for the app's file editor). A missing file has none. */
+export async function revealEnv(repoDir: string, path: string): Promise<{ path: string; values: Record<string, string>; content: string }> {
   const { abs, rel } = await resolveEnvTarget(repoDir, path);
-  return { path: rel, values: Object.fromEntries(valuesOf(parseDotenv((await readText(abs)) ?? ""))) };
+  const content = (await readText(abs)) ?? "";
+  return { path: rel, values: Object.fromEntries(valuesOf(parseDotenv(content))), content };
 }
 
 /**
@@ -361,7 +362,7 @@ export async function seedEnvFromTemplates(repoDir: string): Promise<void> {
 
 export interface EnvService {
   status(a: CommandArgs<"env.status">): Promise<RepoEnv>;
-  reveal(a: CommandArgs<"env.reveal">): Promise<{ path: string; values: Record<string, string> }>;
+  reveal(a: CommandArgs<"env.reveal">): Promise<{ path: string; values: Record<string, string>; content: string }>;
   set(a: CommandArgs<"env.set">): Promise<{ file: EnvFile }>;
   template(a: CommandArgs<"env.template">): Promise<{ file: EnvFile }>;
 }

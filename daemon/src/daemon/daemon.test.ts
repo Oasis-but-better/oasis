@@ -288,7 +288,7 @@ describe("env files e2e", () => {
     const id = "reveal-1";
     client.send({ type: "command", id, cmd: "env.reveal", args: { workspace: "pebble", repo: "local/pebble-repo", path: ".env" } });
     await client.until(() => client.of("ack").some((a) => a.id === id), "ack");
-    expect(client.of("ack").find((a) => a.id === id)).toMatchObject({ ok: true, result: { path: ".env", values: { REGION: "us", EXTRA: "1" } } });
+    expect(client.of("ack").find((a) => a.id === id)).toMatchObject({ ok: true, result: { path: ".env", values: { REGION: "us", EXTRA: "1" }, content: "REGION=us\nEXTRA=1\n" } });
     expect(JSON.stringify(other.frames)).not.toContain('"EXTRA"');
     expect(daemon.store.getCommandResult(id).found).toBe(false);
   });
