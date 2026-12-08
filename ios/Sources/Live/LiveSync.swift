@@ -345,6 +345,13 @@ final class LiveSync {
         case "repo_check":
             store.repoHub.apply(check: value, machine: m)
             return false
+        case "repo_env":
+            // Key names only; never written to disk.
+            if let info = Mapper.repoEnv(value) {
+                store.repoEnvs["\(m)|\(info.workspace)|\(info.repo)"] = info
+                store.repoEnvErrors["\(m)|\(info.workspace)|\(info.repo)"] = nil
+            }
+            return false
         case "fs_dir":
             store.fileHub.apply(dir: value, machine: m)
             return false
