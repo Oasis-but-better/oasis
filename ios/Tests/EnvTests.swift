@@ -47,6 +47,9 @@ final class EnvTests: XCTestCase {
         XCTAssertEqual(p.items, [EnvPasteItem(key: "A", value: "3", replaces: false), EnvPasteItem(key: "B", value: "2", replaces: true)])
         XCTAssertEqual(p.skipped, [2, 4, 6])
         XCTAssertEqual(envParsePaste("").items, [])
+        let open = envParsePaste("A=\"open\nB=2\nC=3\n", existing: [])
+        XCTAssertEqual(open.items.map(\.key), ["B", "C"])
+        XCTAssertEqual(open.skipped, [1])
     }
 
     func testEditPlanRenameMovesKeyAndTemplate() {

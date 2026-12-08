@@ -133,13 +133,15 @@ func envParsePaste(_ text: String, existing: Set<String> = []) -> EnvPaste {
         let value: String
         if let q = rest.first, q == "'" || q == "\"" {
             var body = String(rest.dropFirst())
+            let next = i
             var end = envCloseQuote(body, q)
             while end == nil && i < lines.count {
                 body += "\n" + lines[i]
                 i += 1
                 end = envCloseQuote(body, q)
             }
-            guard let end else { skipped.append(n); continue }
+            // An open quote skips its own line only; the lines after it still count (as the daemon reads them).
+            guard let end else { skipped.append(n); i = next; continue }
             let raw = String(body[..<end])
             value = q == "'" ? raw : envUnescape(raw)
         } else if !m.2.isEmpty && rest.hasPrefix("#") {
@@ -1019,7 +1021,8 @@ private struct EnvEditSheet: View {
             do {
                 var sent: String? = valueChanged ? value : nil
                 // A rename needs the value under the new key, even when it stays hidden.
-                if renamed && sent == nil {
+                // A key only the template names has no line in the file to move.
+                if renamed && sent == nil && original.inEnv {
                     if let baseline { sent = baseline } else { sent = try await store.revealEnv(workspace, repo, path: path)[original.key] ?? "" }
                 }
                 let plan = envEditPlan(oldKey: original.key, newKey: newKey, value: sent, wasInTemplate: original.inTemplate, inTemplate: inTemplate)
