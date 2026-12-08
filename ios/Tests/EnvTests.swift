@@ -41,6 +41,17 @@ final class EnvTests: XCTestCase {
         XCTAssertEqual(envChanges(edits: ["A": "1", "B": "2", "C": ""], baseline: ["A": "1", "B": "old"]), ["B": "2"])
     }
 
+    func testDriftListsKeysOnlyOnOneSide() {
+        let f = Mapper.repoEnv(json(#"{"workspace":"w","repo":"o/a","files":[{"path":"api/.env","template":"api/.env.example","exists":true,"keys":[{"key":"A","set":true,"in_template":true,"in_env":true},{"key":"B","set":true,"in_template":false,"in_env":true},{"key":"C","set":false,"in_template":true,"in_env":false}]}]}"#))!.files[0]
+        XCTAssertEqual(envDrift(f).onlyEnv, ["B"])
+        XCTAssertEqual(envDrift(f).onlyTemplate, ["C"])
+        XCTAssertEqual(envTemplateName(f), ".env.example")
+        XCTAssertEqual(envTemplateName(EnvFileInfo(path: ".env")), ".env.example")
+        XCTAssertEqual(envTemplateName(EnvFileInfo(path: ".env", template: ".env.sample")), ".env.sample")
+        XCTAssertEqual(envDriftLabel(count: 2, template: ".env.example"), "2 keys not in .env.example")
+        XCTAssertEqual(envDriftLabel(count: 1, template: ".env.example"), "1 key not in .env.example")
+    }
+
     func testKeyNames() {
         XCTAssertTrue(isValidEnvKey("API_KEY_2"))
         XCTAssertFalse(isValidEnvKey("2KEY"))

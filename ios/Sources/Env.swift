@@ -1,7 +1,7 @@
 import SwiftUI
 
 // Workspace env files: lists a repo's `.env` keys and edits them. Reads `env.status` (no values), `env.reveal` and writes
-// `env.set` (docs/protocol.md). Values live only in this screen's @State: never in a store, the disk cache or a log.
+// `env.set` and `env.template` (docs/protocol.md). Values live only in this screen's @State: never in a store, the disk cache or a log.
 
 // MARK: - Model
 
@@ -82,6 +82,17 @@ func envChanges(edits: [String: String], baseline: [String: String]?) -> [String
     edits.filter { k, v in baseline.map { v != ($0[k] ?? "") } ?? !v.isEmpty }
 }
 
+/// Key names that only one side has: in `.env` but not in the template, and in the template but not in `.env`. No values.
+func envDrift(_ file: EnvFileInfo) -> (onlyEnv: [String], onlyTemplate: [String]) {
+    (file.keys.filter { $0.inEnv && !$0.inTemplate }.map(\.key), file.keys.filter { $0.inTemplate && !$0.inEnv }.map(\.key))
+}
+
+/// The template's file name, as the screen names it ("Also add to .env.example"). `.env.example` when the repo has none yet.
+func envTemplateName(_ file: EnvFileInfo) -> String { file.template.map { String($0.split(separator: "/").last ?? "") } ?? ".env.example" }
+
+/// "2 keys not in .env.example".
+func envDriftLabel(count: Int, template: String) -> String { "\(count) key\(count == 1 ? "" : "s") not in \(template)" }
+
 func isValidEnvKey(_ s: String) -> Bool { s.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil }
 
 /// The repo a workspace file belongs to: the one whose folder holds `path` (the deepest wins).
@@ -135,12 +146,26 @@ extension AppStore {
         return out
     }
 
-    func setEnv(_ ws: WorkspaceRef, _ repo: String, path: String, values: [String: String], exclude: Bool) async throws {
+    /// `remove` keys are sent as `null`: the Mac deletes their lines.
+    func setEnv(_ ws: WorkspaceRef, _ repo: String, path: String, values: [String: String], remove: [String] = [], exclude: Bool) async throws {
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
+        var sent = values.mapValues { JSON.string($0) }
+        for k in remove { sent[k] = JSON.null }
         _ = try await live.commandAsync("env.set", .obj([
             "workspace": .string(ws.id), "repo": .string(repo), "path": .string(path),
-            "values": .object(values.mapValues { .string($0) }),
+            "values": .object(sent),
             "exclude": exclude ? .bool(true) : nil,
+        ]), machine: ws.machine, timeoutSeconds: 30)
+        loadRepoEnv(ws, repo)
+    }
+
+    /// Key names into or out of the template next to `path`. No values are sent.
+    func templateEnv(_ ws: WorkspaceRef, _ repo: String, path: String, add: [String] = [], remove: [String] = []) async throws {
+        guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
+        _ = try await live.commandAsync("env.template", .obj([
+            "workspace": .string(ws.id), "repo": .string(repo), "path": .string(path),
+            "add": add.isEmpty ? nil : .array(add.map { .string($0) }),
+            "remove": remove.isEmpty ? nil : .array(remove.map { .string($0) }),
         ]), machine: ws.machine, timeoutSeconds: 30)
         loadRepoEnv(ws, repo)
     }
@@ -171,6 +196,14 @@ private struct NewEnvKey: Identifiable, Equatable {
     let id = UUID()
     var name = ""
     var value = ""
+    var toTemplate = true
+}
+
+/// A key marked for deletion: `Save` sends `null`, and the template too when `fromTemplate`.
+private struct PendingDelete: Equatable {
+    var path: String
+    var key: String
+    var fromTemplate: Bool
 }
 
 struct EnvView: View {
@@ -184,10 +217,13 @@ struct EnvView: View {
     @State private var baseline: [String: [String: String]] = [:]
     @State private var edits: [String: [String: String]] = [:]
     @State private var added: [String: [NewEnvKey]] = [:]
+    @State private var deleted: [PendingDelete] = []
+    @State private var askDelete: (path: String, key: EnvKeyInfo, template: String)?
     @State private var saving = false
     @State private var errorText: String?
     @State private var excludePath: String?
     @State private var copySource: EnvCopySource?
+    @State private var syncing = false
 
     private var ws: Workspace? { store.workspace(workspace) }
     private var info: RepoEnvInfo? { store.repoEnv(workspace, repo) }
@@ -246,6 +282,15 @@ struct EnvView: View {
         .sheet(item: $copySource) { src in
             EnvCopySheet(target: workspace, repo: repo, source: src).onDisappear { store.loadRepoEnv(workspace, repo) }
         }
+        .confirmationDialog("Delete \(askDelete?.key.key ?? "") from \(askDelete?.path ?? "")?",
+                            isPresented: Binding(get: { askDelete != nil }, set: { if !$0 { askDelete = nil } }),
+                            titleVisibility: .visible) {
+            if let d = askDelete {
+                Button("Delete", role: .destructive) { markDeleted(d.path, d.key.key, fromTemplate: false) }
+                if d.key.inTemplate { Button("Delete and remove from \(d.template)", role: .destructive) { markDeleted(d.path, d.key.key, fromTemplate: true) } }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("The key goes when you tap Save.") }
         .alert("Add to this Mac's git exclude and save?", isPresented: Binding(get: { excludePath != nil }, set: { if !$0 { excludePath = nil } })) {
             Button("Cancel", role: .cancel) {}
             Button("Add and save") { if let p = excludePath { save(excluding: [p]) } }
@@ -265,6 +310,7 @@ struct EnvView: View {
                 else if !file.exists { Tag(text: "New", color: T.ink2) }
             }
             .padding(.horizontal, 4)
+            driftRow(file)
             Card {
                 ForEach(Array(file.keys.enumerated()), id: \.element.key) { i, k in
                     if i > 0 { Hairline(inset: 16) }
@@ -272,7 +318,7 @@ struct EnvView: View {
                 }
                 ForEach(added[file.path] ?? []) { item in
                     if !file.keys.isEmpty || item.id != added[file.path]?.first?.id { Hairline(inset: 16) }
-                    newKeyRow(file.path, item)
+                    newKeyRow(file.path, item, templateName: envTemplateName(file))
                 }
                 if !blocked {
                     if !file.keys.isEmpty || !(added[file.path] ?? []).isEmpty { Hairline(inset: 16) }
@@ -288,20 +334,53 @@ struct EnvView: View {
         }
     }
 
-    private func keyRow(_ file: EnvFileInfo, _ k: EnvKeyInfo, locked: Bool) -> some View {
+    @ViewBuilder private func keyRow(_ file: EnvFileInfo, _ k: EnvKeyInfo, locked: Bool) -> some View {
+        let pending = deleted.first { $0.path == file.path && $0.key == k.key }
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(k.key).font(.mono(13.5)).foregroundStyle(T.ink).lineLimit(1).truncationMode(.middle)
+                Text(k.key).font(.mono(13.5)).foregroundStyle(pending == nil ? T.ink : T.ink3).strikethrough(pending != nil)
+                    .lineLimit(1).truncationMode(.middle)
                 Spacer()
-                if !k.inTemplate { Text("not in template").font(.sans(12)).foregroundStyle(T.ink3) }
-                if k.set { Icon("check", size: 14, color: T.success) } else { Tag(text: "Missing", color: T.warning) }
+                if pending != nil {
+                    Button { deleted.removeAll { $0.path == file.path && $0.key == k.key } } label: { Tag(text: "Will delete · Undo", color: T.danger) }
+                        .buttonStyle(.plain)
+                } else {
+                    if !k.inTemplate { Text("not in template").font(.sans(12)).foregroundStyle(T.ink3) }
+                    if k.set { Icon("check", size: 14, color: T.success) } else { Tag(text: "Missing", color: T.warning) }
+                }
             }
-            valueField(file.path, key: k.key, locked: locked)
+            if pending == nil { valueField(file.path, key: k.key, locked: locked) }
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
+        .contentShape(Rectangle())
+        .contextMenu {
+            if !locked && pending == nil {
+                Button(role: .destructive) { askDelete = (file.path, k, envTemplateName(file)) } label: { Label("Delete key", systemImage: "trash") }
+            }
+        }
+        .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { g in
+            if !locked, pending == nil, g.translation.width < -60, abs(g.translation.height) < 30 { askDelete = (file.path, k, envTemplateName(file)) }
+        })
     }
 
-    private func newKeyRow(_ path: String, _ item: NewEnvKey) -> some View {
+    /// Keys that are only in `.env`: names first, then one action that adds them to the template.
+    @ViewBuilder private func driftRow(_ file: EnvFileInfo) -> some View {
+        let names = envDrift(file).onlyEnv
+        if !names.isEmpty && file.exists {
+            Card {
+                Row(icon: "plus", title: envDriftLabel(count: names.count, template: envTemplateName(file)),
+                    detail: names.joined(separator: ", "), detailLines: 3, iconColor: T.warning) {
+                    Button { addDrift(file, names) } label: {
+                        if syncing { ProgressView().controlSize(.small) } else { Text("Add to template") }
+                    }
+                    .buttonStyle(.oasis(.secondary)).disabled(syncing)
+                }
+            }
+            .needsMac("Changing the template")
+        }
+    }
+
+    private func newKeyRow(_ path: String, _ item: NewEnvKey, templateName: String) -> some View {
         let binding = Binding<NewEnvKey>(
             get: { added[path]?.first { $0.id == item.id } ?? item },
             set: { v in if let i = added[path]?.firstIndex(where: { $0.id == item.id }) { added[path]?[i] = v } })
@@ -314,6 +393,8 @@ struct EnvView: View {
                     .buttonStyle(.plain).accessibilityLabel("Remove key")
             }
             field(binding.value, placeholder: "Set")
+            Toggle("Also add to \(templateName)", isOn: binding.toTemplate)
+                .font(.sans(14)).foregroundStyle(T.ink2).tint(T.accent)
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
     }
@@ -337,17 +418,32 @@ struct EnvView: View {
         .background(T.well, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    private var plan: [(path: String, values: [String: String])] {
+    private struct FilePlan {
+        var path: String
+        var values: [String: String]
+        var remove: [String]
+        var templateAdd: [String]
+        var templateRemove: [String]
+        var count: Int { values.count + remove.count }
+    }
+
+    private var plan: [FilePlan] {
         guard let info else { return [] }
         return info.files.filter { !$0.tracked }.compactMap { f in
-            var values = envChanges(edits: edits[f.path] ?? [:], baseline: revealed ? baseline[f.path] ?? [:] : nil)
-            for n in added[f.path] ?? [] where isValidEnvKey(n.name) { values[n.name] = n.value }
-            return values.isEmpty ? nil : (f.path, values)
+            let gone = deleted.filter { $0.path == f.path }
+            var values = envChanges(edits: (edits[f.path] ?? [:]).filter { k, _ in !gone.contains { $0.key == k } }, baseline: revealed ? baseline[f.path] ?? [:] : nil)
+            var toTemplate: [String] = []
+            for n in added[f.path] ?? [] where isValidEnvKey(n.name) {
+                values[n.name] = n.value
+                if n.toTemplate { toTemplate.append(n.name) }
+            }
+            let p = FilePlan(path: f.path, values: values, remove: gone.map(\.key), templateAdd: toTemplate, templateRemove: gone.filter(\.fromTemplate).map(\.key))
+            return p.count == 0 ? nil : p
         }
     }
 
     private var saveBar: some View {
-        let count = plan.reduce(0) { $0 + $1.values.count }
+        let count = plan.reduce(0) { $0 + $1.count }
         return VStack(alignment: .leading, spacing: 10) {
             if let errorText { Text(errorText).font(.sans(14)).foregroundStyle(T.danger).padding(.horizontal, 4) }
             Button { save() } label: {
@@ -385,6 +481,26 @@ struct EnvView: View {
         baseline = [:]
         edits = [:]
         added = [:]
+        deleted = []
+    }
+
+    private func markDeleted(_ path: String, _ key: String, fromTemplate: Bool) {
+        deleted.removeAll { $0.path == path && $0.key == key }
+        deleted.append(PendingDelete(path: path, key: key, fromTemplate: fromTemplate))
+        edits[path]?[key] = nil
+    }
+
+    private func addDrift(_ file: EnvFileInfo, _ names: [String]) {
+        guard store.reachable("Changing the template", on: machine), !syncing else { return }
+        syncing = true
+        errorText = nil
+        Task { @MainActor in
+            defer { syncing = false }
+            do {
+                try await store.templateEnv(workspace, repo, path: file.path, add: names)
+                store.flash("Added to \(envTemplateName(file))")
+            } catch { errorText = envErrorText(error) }
+        }
     }
 
     private func toggleReveal() {
@@ -412,9 +528,14 @@ struct EnvView: View {
             defer { saving = false }
             for item in work {
                 do {
-                    try await store.setEnv(workspace, repo, path: item.path, values: item.values, exclude: excluding.contains(item.path))
+                    try await store.setEnv(workspace, repo, path: item.path, values: item.values, remove: item.remove, exclude: excluding.contains(item.path))
+                    // Names only: no value goes to the template.
+                    if !item.templateAdd.isEmpty || !item.templateRemove.isEmpty {
+                        try await store.templateEnv(workspace, repo, path: item.path, add: item.templateAdd, remove: item.templateRemove)
+                    }
                     edits[item.path] = nil
                     added[item.path] = nil
+                    deleted.removeAll { $0.path == item.path }
                     if let b = baseline[item.path] { baseline[item.path] = b.merging(item.values) { _, new in new } }
                 } catch {
                     if envNeedsExclude(error) { excludePath = item.path } else { errorText = envErrorText(error) }
