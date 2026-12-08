@@ -324,6 +324,9 @@ func envNeedsExclude(_ error: Error) -> Bool { error.localizedDescription.contai
 // MARK: - Screen
 
 /// The key an edit sheet opens on.
+/// How far a swiped row opens to show its Delete button.
+private let envSwipeWidth: CGFloat = 88
+
 private struct EnvKeyTarget: Identifiable {
     var id: String { "\(path)|\(key)" }
     let path: String
@@ -437,6 +440,9 @@ struct EnvView: View {
     @State private var adding: EnvAddTarget?
     @State private var fileEditing: EnvFileTarget?
     @State private var askDelete: EnvDeleteAsk?
+    /// The row swiped open to show its Delete button, as `path|key`, and the live drag of a row.
+    @State private var swiped: String?
+    @State private var drag: (id: String, dx: CGFloat)?
     @State private var copySource: EnvCopySource?
     @State private var retry: EnvExcludeRetry?
     @State private var errorText: String?
@@ -594,6 +600,7 @@ struct EnvView: View {
                     keyRow(file, k)
                 }
             }
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             if file.tracked {
                 Text("Oasis never edits a file that git tracks.").font(.sans(13)).foregroundStyle(T.ink3).padding(.horizontal, 4)
             }
@@ -620,8 +627,58 @@ struct EnvView: View {
         let id = "\(file.path)|\(k.key)"
         let value = values[file.path]?[k.key]
         let isShown = shown.contains(id) && value != nil
+        let canEdit = !file.tracked
+        let open: CGFloat = swiped == id ? -envSwipeWidth : 0
+        let offset = min(0, max(-envSwipeWidth * 1.4, open + (drag?.id == id ? drag!.dx : 0)))
+        ZStack(alignment: .trailing) {
+            if canEdit && offset < 0 {
+                Button { swiped = nil; askDelete = deleteAsk(file, k) } label: {
+                    VStack(spacing: 4) {
+                        Icon("trash", size: 19, color: .white)
+                        Text("Delete").font(.sans(13, .medium)).foregroundStyle(.white)
+                    }
+                    .frame(width: max(envSwipeWidth, -offset)).frame(maxHeight: .infinity)
+                    .background(T.danger)
+                }
+                .buttonStyle(.plain)
+            }
+            rowBody(file, k, id: id, value: value, isShown: isShown)
+                .background(T.card)
+                .contentShape(Rectangle())
+                // A tap, not a Button: a sideways drag must not open the editor.
+                .onTapGesture {
+                    if swiped != nil { withAnimation(.snappy) { swiped = nil }; return }
+                    if canEdit { editing = EnvKeyTarget(path: file.path, key: k.key) }
+                }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction(named: "Delete") { if canEdit { askDelete = deleteAsk(file, k) } }
+                // Last, so the tap area moves with the row and the Delete button behind it takes taps.
+                .offset(x: offset)
+        }
+        .contextMenu {
+            if k.set {
+                Button { copy(file.path, k.key) } label: { Label { Text("Copy value") } icon: { MenuGlyph.image("copy") } }
+            }
+            if canEdit {
+                Button { editing = EnvKeyTarget(path: file.path, key: k.key) } label: { Label { Text("Edit") } icon: { MenuGlyph.image("edit-pencil") } }
+                Button(role: .destructive) { askDelete = deleteAsk(file, k) } label: { Label { Text("Delete") } icon: { MenuGlyph.image("trash", T.danger) } }
+            }
+        }
+        .simultaneousGesture(DragGesture(minimumDistance: 16).onChanged { g in
+            guard canEdit, abs(g.translation.width) > abs(g.translation.height) else { return }
+            drag = (id, g.translation.width)
+        }.onEnded { g in
+            guard drag?.id == id else { return }
+            let end = open + g.predictedEndTranslation.width
+            withAnimation(.snappy) {
+                drag = nil
+                swiped = end < -envSwipeWidth / 2 ? id : (swiped == id ? nil : swiped)
+            }
+        })
+    }
+
+    @ViewBuilder private func rowBody(_ file: EnvFileInfo, _ k: EnvKeyInfo, id: String, value: String?, isShown: Bool) -> some View {
         HStack(spacing: 4) {
-            Button { if !file.tracked { editing = EnvKeyTarget(path: file.path, key: k.key) } } label: {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
@@ -639,10 +696,6 @@ struct EnvView: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.vertical, 12)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(file.tracked && !k.set)
             if k.set {
                 Button { toggle(file.path, k.key) } label: {
                     Group {
@@ -657,19 +710,6 @@ struct EnvView: View {
             }
         }
         .padding(.leading, 16).padding(.trailing, 6)
-        .contentShape(Rectangle())
-        .contextMenu {
-            if k.set {
-                Button { copy(file.path, k.key) } label: { Label { Text("Copy value") } icon: { MenuGlyph.image("copy") } }
-            }
-            if !file.tracked {
-                Button { editing = EnvKeyTarget(path: file.path, key: k.key) } label: { Label { Text("Edit") } icon: { MenuGlyph.image("edit-pencil") } }
-                Button(role: .destructive) { askDelete = deleteAsk(file, k) } label: { Label { Text("Delete") } icon: { MenuGlyph.image("trash", T.danger) } }
-            }
-        }
-        .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { g in
-            if !file.tracked, g.translation.width < -60, abs(g.translation.height) < 30 { askDelete = deleteAsk(file, k) }
-        })
     }
 
     private func deleteAsk(_ file: EnvFileInfo, _ k: EnvKeyInfo) -> EnvDeleteAsk {
@@ -879,12 +919,13 @@ private struct EnvEditSheet: View {
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     EnvFieldLabel(text: "Value") {
-                        if baseline != nil || !original.set {
-                            Button { visible.toggle() } label: {
-                                Icon(visible ? "eye-closed" : "eye", size: 19, color: T.ink2).frame(width: 44, height: 32).contentShape(Rectangle())
+                        // Hide only: while masked, the field itself is the one show control.
+                        if visible && baseline != nil && original.set {
+                            Button { visible = false } label: {
+                                Icon("eye-closed", size: 19, color: T.ink2).frame(width: 44, height: 32).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(visible ? "Hide value" : "Show value")
+                            .accessibilityLabel("Hide value")
                         }
                     }
                     Card {
@@ -1079,7 +1120,7 @@ private struct EnvAddSheet: View {
                     }
                 }
                 if mode == .one { oneForm } else { pasteForm }
-                if !templateKeys.isEmpty {
+                if mode == .one ? !inTemplate.contains(newKey) : !templateKeys.isEmpty {
                     Card {
                         Toggle(isOn: $toTemplate) {
                             VStack(alignment: .leading, spacing: 2) {
