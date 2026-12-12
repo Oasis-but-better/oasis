@@ -46,7 +46,7 @@ export const HELP = `oasis: one-time Mac setup, power policy, updates, skills an
   oasis env [<workspace> [<repo>]] | set|unset <workspace> <repo> KEY | template <workspace> <repo>
                              env files of cloned repos: what is set, set/unset a key (value asked, never an argument), sync the template
   oasis hosts [status|enable|disable] [claude|agy]
-                             without --workspace: changes only the machine default in config
+                             serve Claude Code or Antigravity for this Mac (both when agent omitted)
   oasis power [status|set <profile>|rule ...|install|uninstall]
 `;
 
