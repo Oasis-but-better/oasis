@@ -13,8 +13,8 @@ import { autostartEnabled, jobLoaded } from "../cli/launchd.ts";
 import { UPDATE_LABEL } from "../cli/paths.ts";
 import { defaultProfile, PROFILES, profilePolicy, readPolicy, readState as readPowerState, type PowerPolicy, type Profile } from "../cli/power.ts";
 import { liveSlot, readState as readSlots, type AppState, type Slot } from "../cli/slots.ts";
-import { daemonSnapshot, listWorkspaces } from "../cli/wsStore.ts";
-import type { WorkerCliStatus, Workspace, WorkspaceHostStatus } from "../contract/index.ts";
+import { daemonSnapshot, listWorkspaces, workspaceCommand } from "../cli/wsStore.ts";
+import type { PostMergeReport, PrReviewSignal, WorkerCliStatus, Workspace, WorkspaceHostStatus } from "../contract/index.ts";
 import { listDevices } from "../server/pairing.ts";
 import { Store } from "../store/index.ts";
 import { useJob } from "./services.ts";
@@ -86,12 +86,38 @@ export interface WorkspaceRow extends Workspace {
 }
 
 /** Workspaces with live host state: from the daemon when it runs, else the store plus a local host check. */
-export async function workspaceRows(ctx: CliContext): Promise<{ rows: WorkspaceRow[]; source: "daemon" | "store"; workers?: WorkerCliStatus[] }> {
+export async function workspaceRows(ctx: CliContext): Promise<{
+  rows: WorkspaceRow[];
+  source: "daemon" | "store";
+  workers?: WorkerCliStatus[];
+  reviews: PrReviewSignal[];
+  postMerges: PostMergeReport[];
+}> {
   const snap = await daemonSnapshot(ctx);
-  if (snap) return { rows: snap.workspaces, source: "daemon", ...(snap.worker_clis ? { workers: snap.worker_clis } : {}) };
+  if (snap) {
+    return {
+      rows: snap.workspaces,
+      source: "daemon",
+      ...(snap.worker_clis ? { workers: snap.worker_clis } : {}),
+      reviews: snap.pr_reviews ?? [],
+      postMerges: snap.post_merges ?? [],
+    };
+  }
   const rows = listWorkspaces(ctx);
   const status = await createHostsControl(ctx).status(rows);
-  return { rows: rows.map((w) => ({ ...w, ...(status[w.id] ? { host_status: status[w.id] } : {}) })), source: "store" };
+  const reviews = existsSync(join(ctx.paths.data, "oasis.db")) ? withStore(ctx, (s) => s.list<PrReviewSignal>("pr_reviews")) : [];
+  return {
+    rows: rows.map((w) => ({ ...w, ...(status[w.id] ? { host_status: status[w.id] } : {}) })),
+    source: "store",
+    reviews,
+    postMerges: [],
+  };
+}
+
+export async function dismissReviewSignal(ctx: CliContext, id: string): Promise<{ ok: boolean; error?: string }> {
+  if (daemonRunning(ctx)) return workspaceCommand(ctx, "pr.review_ack", { id });
+  withStore(ctx, (s) => s.remove("pr_reviews", id));
+  return { ok: true };
 }
 
 export interface AgentInfo {

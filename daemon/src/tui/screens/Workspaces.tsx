@@ -5,9 +5,9 @@ import { Box, Text } from "ink";
 import { useEffect, useState } from "react";
 import { runCli } from "../../cli/main.ts";
 import { listGithubRepos, workspaceCommand } from "../../cli/wsStore.ts";
-import type { GithubRepo, WorkspaceHostStatus } from "../../contract/index.ts";
+import type { GithubRepo, PostMergeReport, PrReviewSignal, WorkspaceHostStatus } from "../../contract/index.ts";
 import { EnvView } from "./WorkspaceEnv.tsx";
-import { useLoad, workspaceRows, type WorkspaceRow } from "../data.ts";
+import { dismissReviewSignal, useLoad, workspaceRows, type WorkspaceRow } from "../data.ts";
 import { runCommand, runJob, useServices } from "../services.ts";
 import { Choose, Dim, FilterList, Legend, Rows, TextField, Title, useKeys, useScreenSize, useSelection } from "../ui.tsx";
 
@@ -79,10 +79,16 @@ export function Workspaces() {
   const size = useScreenSize();
   const load = useLoad(() => workspaceRows(svc.ctx));
   const rows = load.data?.rows ?? [];
+  const reviews = load.data?.reviews ?? [];
+  const postMerges = load.data?.postMerges ?? [];
+  const reviewsFor = (w: WorkspaceRow): PrReviewSignal[] => reviews.filter((r) => r.workspace === w.id);
+  const lastMergeFor = (w: WorkspaceRow): PostMergeReport | undefined => postMerges.find((m) => m.workspace === w.id);
   // One row per workspace, then "New workspace" and "Refresh".
   const [at] = useSelection(rows.length + 2);
   const [mode, setMode] = useState<Mode>({ k: "list" });
   const ws = rows[at];
+  const wsReviews = ws ? reviewsFor(ws) : [];
+  const wsMerge = ws ? lastMergeFor(ws) : undefined;
   // The workspace a Choose is about, looked up live: a reload can rename or remove it while the Choose is open.
   const acting = mode.k === "actions" ? rows.find((r) => r.id === mode.ws.id) : undefined;
   const list = () => setMode({ k: "list" });
@@ -106,19 +112,29 @@ export function Workspaces() {
       ctx.io.say("nothing removed");
       return true;
     });
+  const dismissReview = (r: PrReviewSignal) =>
+    void runJob(svc, `Dismiss review #${r.pr_number}`, async (ctx) => {
+      const res = await dismissReviewSignal(ctx, r.id);
+      ctx.io.say(res.ok ? `dismissed review on #${r.pr_number} (@${r.author})` : (res.error ?? "dismiss failed"));
+      return res.ok;
+    });
   /** What Enter on a workspace offers: the same actions as the letter keys. */
-  const actionsOf = (w: WorkspaceRow): { label: string; run: () => void }[] => [
-    ...(w.archived
-      ? []
-      : [
-          { label: `Claude host ${w.hosts?.claude ? "off" : "on"}`, run: () => toggleHost(w, "claude") },
-          { label: `Antigravity host ${w.hosts?.agy ? "off" : "on"}`, run: () => toggleHost(w, "agy") },
-        ]),
-    { label: "Environment", run: () => setMode({ k: "env", ws: w }) },
-    { label: "Rename", run: () => setMode({ k: "rename", ws: w }) },
-    { label: w.archived ? "Restore" : "Archive", run: () => archive(w) },
-    { label: "Remove", run: () => remove(w) },
-  ];
+  const actionsOf = (w: WorkspaceRow): { label: string; run: () => void }[] => {
+    const rev = reviewsFor(w)[0];
+    return [
+      ...(rev ? [{ label: `Dismiss review #${rev.pr_number} (@${rev.author})`, run: () => dismissReview(rev) }] : []),
+      ...(w.archived
+        ? []
+        : [
+            { label: `Claude host ${w.hosts?.claude ? "off" : "on"}`, run: () => toggleHost(w, "claude") },
+            { label: `Antigravity host ${w.hosts?.agy ? "off" : "on"}`, run: () => toggleHost(w, "agy") },
+          ]),
+      { label: "Environment", run: () => setMode({ k: "env", ws: w }) },
+      { label: "Rename", run: () => setMode({ k: "rename", ws: w }) },
+      { label: w.archived ? "Restore" : "Archive", run: () => archive(w) },
+      { label: "Remove", run: () => remove(w) },
+    ];
+  };
 
   // A Choose whose workspace vanished is closed.
   const stale = mode.k === "actions" && !acting;
@@ -136,6 +152,7 @@ export function Workspaces() {
     if (input === "e") return setMode({ k: "rename", ws });
     if (input === "a") return archive(ws);
     if (input === "x") return remove(ws);
+    if (input === "d" && wsReviews[0]) return dismissReview(wsReviews[0]);
   });
 
   const submitSource = (kind: Kind, name: string, value: string) => {
@@ -154,6 +171,15 @@ export function Workspaces() {
       <Title>Workspaces</Title>
       <Dim>{load.data ? (load.data.source === "daemon" ? "From the daemon" : "From the store (daemon stopped)") : "Reading"}</Dim>
       <Text dimColor wrap="truncate">{ws ? `${ws.name}: ${ws.folder}${ws.repos.length > 0 ? `  [${ws.repos.map((r) => r.id).join(", ")}]` : ""}` : " "}</Text>
+      {wsReviews[0] ? (
+        <Text color="yellow" wrap="truncate">
+          {`Review #${wsReviews[0].pr_number} @${wsReviews[0].author}: ${wsReviews[0].excerpt} (d dismiss)`}
+        </Text>
+      ) : wsMerge ? (
+        <Text dimColor wrap="truncate">
+          {`Merged #${wsMerge.pr_number} (${wsMerge.branch}): removed ${wsMerge.removed.length}, kept ${wsMerge.kept.length}${wsMerge.default_updated ? ", default ff" : ""}`}
+        </Text>
+      ) : null}
       <Box flexDirection="column">
         <Text dimColor wrap="truncate">{"  " + "Name".padEnd(NAME) + "Claude".padEnd(COL) + "Antigravity".padEnd(COL) + "Repos"}</Text>
         <Rows
@@ -170,6 +196,7 @@ export function Workspaces() {
                 <HostCell s={w.host_status?.claude} on={w.hosts?.claude} />
                 <HostCell s={w.host_status?.agy} on={w.hosts?.agy} />
                 {w.repos.length}
+                {reviewsFor(w).length > 0 ? <Text color="yellow">{`  [${reviewsFor(w).length} rev]`}</Text> : null}
               </Text>
             )
           }
@@ -239,7 +266,7 @@ export function Workspaces() {
         ) : null}
       </Box>
       {mode.k === "list" ? (
-        <Legend keys={[["Enter", "actions"], ["n", "new"], ["c", "Claude host"], ["g", "Antigravity host"], ["v", "env"], ["e", "rename"], ["a", ws?.archived ? "restore" : "archive"], ["x", "remove"], ["u", "refresh"]]} />
+        <Legend keys={[["Enter", "actions"], ["n", "new"], ...(wsReviews[0] ? [["d", "dismiss review"] as [string, string]] : []), ["c", "Claude host"], ["g", "Antigravity host"], ["v", "env"], ["e", "rename"], ["a", ws?.archived ? "restore" : "archive"], ["x", "remove"], ["u", "refresh"]]} />
       ) : null}
     </Box>
   );
