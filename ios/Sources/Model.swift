@@ -60,7 +60,7 @@ enum DeepLink: Equatable {
     }
 }
 
-private extension String {
+extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
@@ -317,6 +317,19 @@ struct WorkspaceInspectInfo: Equatable {
     let readAt: Date?
 }
 
+struct PrReviewSignalInfo: Identifiable, Hashable, Codable {
+    let id: String
+    let workspace: String
+    let repo: String
+    let prNumber: Int
+    let branch: String
+    let path: String
+    let author: String
+    let url: URL?
+    let excerpt: String
+    let createdAt: Date?
+}
+
 extension String {
     var repoName: String { split(separator: "/").last.map(String.init) ?? self }
 
@@ -378,6 +391,18 @@ final class AppStore {
     var tailnetOwner: TailnetOwner?
     var machineGithubAccounts: [String: [GithubAccount]] = [:]
     func githubAccounts(for m: String) -> [GithubAccount] { machineGithubAccounts[m] ?? [] }
+    var machinePrReviews: [String: [PrReviewSignalInfo]] = [:]
+    func prReviews(for ref: WorkspaceRef, repo: String? = nil) -> [PrReviewSignalInfo] {
+        (machinePrReviews[ref.machine] ?? []).filter { $0.workspace == ref.id && (repo == nil || $0.repo == repo) }
+    }
+    func dismissPrReview(_ review: PrReviewSignalInfo, on m: String) {
+        machinePrReviews[m]?.removeAll { $0.id == review.id }
+        Task {
+            do {
+                _ = try await ensureLive().commandAsync("pr.review_ack", .obj(["id": .string(review.id)]), machine: m, timeoutSeconds: 15)
+            } catch { flash(error.localizedDescription, error: true) }
+        }
+    }
     /// The Mac just connected, for onboarding only. In memory: never a global selection.
     var onboardingMachineID: String?
 

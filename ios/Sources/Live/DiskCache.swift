@@ -62,6 +62,7 @@ struct MachineState: Codable {
     var owner: JSON?
     var githubAccounts: JSON?
     var devices: JSON?
+    var prReviews: [String: JSON] = [:]
     var syncedAt: Date?
 }
 
