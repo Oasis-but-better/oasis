@@ -199,4 +199,42 @@ enum Mapper {
             createdAt: j["created_at"]?.string.flatMap(Wire.date)
         )
     }
+
+    static func hostServing(_ j: JSON) -> HostServing {
+        HostServing(
+            claude: j["serve_claude"]?.bool ?? false,
+            agy: j["serve_agy"]?.bool ?? false
+        )
+    }
+
+    static func machineHostStatus(_ j: JSON) -> MachineHostStatus {
+        let c = j["claude"]
+        let a = j["agy"]
+        return MachineHostStatus(
+            claude: .init(
+                on: c?["on"]?.bool ?? false,
+                running: c?["running"]?.int ?? 0,
+                total: c?["total"]?.int ?? 0
+            ),
+            agy: .init(
+                on: a?["on"]?.bool ?? false,
+                running: a?["running"]?.bool ?? false,
+                instance: a?["instance"]?.string
+            )
+        )
+    }
+
+    static func openSessionResult(_ j: JSON) -> OpenSessionResult? {
+        guard let urlString = j["url"]?.string,
+              let url = URL(string: urlString),
+              let rawHarness = j["harness"]?.string,
+              let harness = Agent(rawValue: rawHarness) else { return nil }
+        return OpenSessionResult(
+            url: url,
+            harness: harness,
+            instance: j["instance"]?.string,
+            folder: j["folder"]?.string ?? "",
+            note: j["note"]?.string
+        )
+    }
 }

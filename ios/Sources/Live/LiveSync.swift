@@ -269,6 +269,7 @@ final class LiveSync {
         }
         s.workspaces = snap["workspaces"]?.array ?? []
         if let settings = snap["settings"] { s.settings = settings }
+        if let hs = snap["host_status"] { s.hostStatus = hs }
         if let ka = snap["keep_awake"] { s.keepAwake = ka }
         s.machineStatus = snap["machine_status"]
         if let login = snap["github_login"]?.string { s.githubLogin = login }
@@ -311,6 +312,8 @@ final class LiveSync {
             if let value, value != .null { s.tools[id] = value } else { s.tools.removeValue(forKey: id) }
         case "setting":
             if let value, value != .null { s.settings = value }
+        case "host_status":
+            if let value, value != .null { s.hostStatus = value }
         case "readiness":
             if let value, value != .null { s.readiness = value }
         case "keep_awake":
@@ -566,6 +569,8 @@ final class LiveSync {
         var readiness: [String: [ReadinessCheck]] = [:]
         var kaState: [String: KeepAwakeState] = [:]
         var kaSetting: [String: KeepAwakeSetting] = [:]
+        var hostServing: [String: HostServing] = [:]
+        var hostStatus: [String: MachineHostStatus] = [:]
         var macStatus: [String: MacStatus] = [:]
         var startedAt: [String: Date] = [:]
         var tailnets: [String: String] = [:]
@@ -591,6 +596,8 @@ final class LiveSync {
             if let r = s.readiness { readiness[pm.id] = Mapper.readiness(r) }
             if let ka = s.keepAwake, let parsed = Mapper.keepAwake(ka) { kaState[pm.id] = parsed }
             kaSetting[pm.id] = KeepAwakeSetting(wire: s.settings)
+            hostServing[pm.id] = Mapper.hostServing(s.settings)
+            if let hs = s.hostStatus { hostStatus[pm.id] = Mapper.machineHostStatus(hs) }
             if let j = s.machineStatus { macStatus[pm.id] = MacStatus(wire: j) }
             if let d = s.machineStartedAt { startedAt[pm.id] = d }
             if let t = s.machineTailnet { tailnets[pm.id] = t }
@@ -633,6 +640,8 @@ final class LiveSync {
         store.machineReadiness = readiness
         store.machineKeepAwakeState = kaState
         store.machineKeepAwake = kaSetting
+        store.machineHostServing = hostServing
+        store.machineHostStatus = hostStatus
         store.machineStatus = macStatus
         store.machineStartedAt = startedAt
         store.machineTailnet = tailnets

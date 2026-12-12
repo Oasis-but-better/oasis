@@ -1,14 +1,13 @@
 import SwiftUI
 
-/// The Agents tab: one Workspaces list with each active workspace's Claude and Antigravity switches, then the agent
-/// apps and CLIs per Mac that has workspaces (every Mac that reports them, when none has workspaces). A tap on a workspace opens its page.
+/// The Agents tab: per-Mac remote-control serving switches ("Serve Claude Code", "Serve Antigravity"),
+/// agent apps/CLIs sign-in status, and active workspaces.
 struct AgentsTab: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
         let groups = workspaceGroups(store.activeWorkspaces, macs: store.machines.map(\.id))
         let list = groups.flatMap(\.workspaces)
-        // Macs with workspaces; with none anywhere, the Macs that report agent apps. A second pairing with nothing on it stays out.
         let withWorkspaces = store.machines.filter { m in groups.contains { $0.mac == m.id } }
         let macs = withWorkspaces.isEmpty ? store.machines.filter { !store.workerClis(for: $0.id).isEmpty } : withWorkspaces
         Page {
@@ -26,66 +25,74 @@ struct AgentsTab: View {
                             }
                             .padding(.horizontal, 4)
                         }
-                        Card {
-                            ForEach(Array(s.workspaces.enumerated()), id: \.element.ref) { i, w in
-                                if i > 0 { Hairline(inset: 16) }
-                                WorkspaceAgentsRow(ws: w, showMac: false)
-                            }
-                            if s.workspaces.isEmpty {
-                                Row(icon: nil, title: "No workspaces on \(store.machineLabel(s.mac))", titleColor: T.ink2) { EmptyView() }
+                        if s.paired {
+                            MachineServingSection(mid: s.mac)
+                        }
+                        if s.paired, !store.listedProviders(for: s.mac).isEmpty {
+                            VStack(alignment: .leading, spacing: 14) {
+                                SectionLabel(text: "Agent apps and CLIs")
+                                Card {
+                                    ForEach(Array(store.listedProviders(for: s.mac).enumerated()), id: \.element) { i, p in
+                                        if i > 0 { Hairline() }
+                                        AgentSignInRow(provider: p, mid: s.mac)
+                                    }
+                                }
                             }
                         }
-                    }
-                    if s.paired, !store.listedProviders(for: s.mac).isEmpty {
-                        VStack(alignment: .leading, spacing: 26) {
-                            SectionLabel(text: "Agent apps and CLIs")
-                            Card {
-                                ForEach(Array(store.listedProviders(for: s.mac).enumerated()), id: \.element) { i, p in
-                                    if i > 0 { Hairline() }
-                                    AgentSignInRow(provider: p, mid: s.mac)
+                        if !s.workspaces.isEmpty {
+                            VStack(alignment: .leading, spacing: 14) {
+                                SectionLabel(text: "Workspaces")
+                                Card {
+                                    ForEach(Array(s.workspaces.enumerated()), id: \.element.ref) { i, w in
+                                        if i > 0 { Hairline(inset: 16) }
+                                        WorkspaceAgentsRow(ws: w, showMac: false)
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                Text("Oasis checks the Claude Code and Antigravity CLIs on each Mac.")
+                Text("Oasis serves Claude Code (one host per active workspace) and Antigravity (one host per Mac).")
                     .font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2).padding(.horizontal, 4)
             } else {
-            if store.machines.isEmpty {
-                EmptyState(icon: "brain", title: "No Mac yet", detail: "Pair a Mac to switch its agents.")
-            }
-            if !list.isEmpty {
-                VStack(alignment: .leading, spacing: 26) {
-                    SectionLabel(text: "Workspaces")
-                    Card {
-                        ForEach(Array(list.enumerated()), id: \.element.ref) { i, w in
-                            if i > 0 { Hairline(inset: 16) }
-                            WorkspaceAgentsRow(ws: w, showMac: groups.count > 1)
+                if store.machines.isEmpty {
+                    EmptyState(icon: "brain", title: "No Mac yet", detail: "Pair a Mac to configure its agents.")
+                }
+                ForEach(store.machines) { m in
+                    MachineServingSection(mid: m.id, title: store.machines.count > 1 ? "Remote-control serving on \(m.label)" : "Remote-control serving")
+                }
+                ForEach(macs.filter { !store.listedProviders(for: $0.id).isEmpty }) { m in
+                    VStack(alignment: .leading, spacing: 14) {
+                        SectionLabel(text: macs.count > 1 ? "Agent apps and CLIs on \(m.label)" : "Agent apps and CLIs")
+                        Card {
+                            ForEach(Array(store.listedProviders(for: m.id).enumerated()), id: \.element) { i, p in
+                                if i > 0 { Hairline() }
+                                AgentSignInRow(provider: p, mid: m.id)
+                            }
                         }
                     }
                 }
-            }
-            ForEach(macs.filter { !store.listedProviders(for: $0.id).isEmpty }) { m in
-                VStack(alignment: .leading, spacing: 26) {
-                    SectionLabel(text: macs.count > 1 ? "Agent apps and CLIs on \(m.label)" : "Agent apps and CLIs")
-                    Card {
-                        ForEach(Array(store.listedProviders(for: m.id).enumerated()), id: \.element) { i, p in
-                            if i > 0 { Hairline() }
-                            AgentSignInRow(provider: p, mid: m.id)
+                if !list.isEmpty {
+                    VStack(alignment: .leading, spacing: 14) {
+                        SectionLabel(text: "Workspaces")
+                        Card {
+                            ForEach(Array(list.enumerated()), id: \.element.ref) { i, w in
+                                if i > 0 { Hairline(inset: 16) }
+                                WorkspaceAgentsRow(ws: w, showMac: groups.count > 1)
+                            }
                         }
                     }
                 }
-            }
-            if !macs.isEmpty {
-                Text("Oasis checks the Claude Code and Antigravity CLIs on each Mac.")
-                    .font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2).padding(.horizontal, 4)
-            }
+                if !store.machines.isEmpty {
+                    Text("Oasis serves Claude Code (one host per active workspace) and Antigravity (one host per Mac).")
+                        .font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2).padding(.horizontal, 4)
+                }
             }
         }
     }
 }
 
-/// A workspace with compact switches for both agents, and the open buttons while a host runs.
+/// One active workspace in the Agents tab: tap to open its page and start a session.
 private struct WorkspaceAgentsRow: View {
     @Environment(AppStore.self) private var store
     @Environment(Nav.self) private var nav
@@ -93,33 +100,28 @@ private struct WorkspaceAgentsRow: View {
     let showMac: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                Button { nav.show(.workspace(ws.ref)) } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(ws.name).font(.sans(16, relativeTo: .body)).foregroundStyle(T.ink).lineLimit(2)
-                        if showMac {
-                            Text(store.machineLabel(ws.machine)).font(.sans(13, relativeTo: .footnote)).foregroundStyle(T.ink2).lineLimit(1)
-                        }
+        Button { nav.show(.workspace(ws.ref)) } label: {
+            Row(icon: "folder", title: ws.name, detail: detailText) {
+                HStack(spacing: 8) {
+                    if let err = ws.claude.error, ws.claude.on {
+                        Tag(text: err == "Workspace not trusted" ? "Not trusted" : "Down", color: T.warning)
+                    } else if ws.claude.running {
+                        StatusDot(color: T.success)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                    Chevron()
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open \(ws.name)")
-                compact(.claude)
-                compact(.agy)
             }
-            OpenHostButtons(ws: ws)
         }
-        .padding(.horizontal, 16).padding(.vertical, 10)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open \(ws.name)")
     }
 
-    private func compact(_ a: Agent) -> some View {
-        HStack(spacing: 6) {
-            Icon(a.icon, size: 18)
-            HostToggle(agent: a, ws: ws)
-        }
-        .accessibilityElement(children: .contain)
+    private var detailText: String? {
+        var parts: [String] = []
+        if showMac { parts.append(store.machineLabel(ws.machine)) }
+        if ws.claude.running { parts.append("Claude running") }
+        else if ws.claude.on { parts.append(ws.claude.error ?? "Claude starting") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 

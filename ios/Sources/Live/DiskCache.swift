@@ -51,6 +51,7 @@ struct MachineState: Codable {
     var workerClis: [String: JSON] = [:]
     var tools: [String: JSON] = [:]
     var settings: JSON = .null
+    var hostStatus: JSON?
     var readiness: JSON?
     var keepAwake: JSON?
     var machineStatus: JSON?
@@ -73,6 +74,7 @@ struct MachineState: Codable {
         workerClis = try c.decodeIfPresent([String: JSON].self, forKey: .workerClis) ?? [:]
         tools = try c.decodeIfPresent([String: JSON].self, forKey: .tools) ?? [:]
         settings = try c.decodeIfPresent(JSON.self, forKey: .settings) ?? .null
+        hostStatus = try c.decodeIfPresent(JSON.self, forKey: .hostStatus)
         readiness = try c.decodeIfPresent(JSON.self, forKey: .readiness)
         keepAwake = try c.decodeIfPresent(JSON.self, forKey: .keepAwake)
         machineStatus = try c.decodeIfPresent(JSON.self, forKey: .machineStatus)
