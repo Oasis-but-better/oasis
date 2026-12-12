@@ -64,6 +64,29 @@ struct MachineState: Codable {
     var devices: JSON?
     var prReviews: [String: JSON] = [:]
     var syncedAt: Date?
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        workspaces = try c.decodeIfPresent([JSON].self, forKey: .workspaces) ?? []
+        workerClis = try c.decodeIfPresent([String: JSON].self, forKey: .workerClis) ?? [:]
+        tools = try c.decodeIfPresent([String: JSON].self, forKey: .tools) ?? [:]
+        settings = try c.decodeIfPresent(JSON.self, forKey: .settings) ?? .null
+        readiness = try c.decodeIfPresent(JSON.self, forKey: .readiness)
+        keepAwake = try c.decodeIfPresent(JSON.self, forKey: .keepAwake)
+        machineStatus = try c.decodeIfPresent(JSON.self, forKey: .machineStatus)
+        githubLogin = try c.decodeIfPresent(String.self, forKey: .githubLogin)
+        workspaceRoot = try c.decodeIfPresent(String.self, forKey: .workspaceRoot)
+        machineStartedAt = try c.decodeIfPresent(Date.self, forKey: .machineStartedAt)
+        machineTailnet = try c.decodeIfPresent(String.self, forKey: .machineTailnet)
+        machineVersion = try c.decodeIfPresent(String.self, forKey: .machineVersion)
+        owner = try c.decodeIfPresent(JSON.self, forKey: .owner)
+        githubAccounts = try c.decodeIfPresent(JSON.self, forKey: .githubAccounts)
+        devices = try c.decodeIfPresent(JSON.self, forKey: .devices)
+        prReviews = try c.decodeIfPresent([String: JSON].self, forKey: .prReviews) ?? [:]
+        syncedAt = try c.decodeIfPresent(Date.self, forKey: .syncedAt)
+    }
 }
 
 /// The on-disk cache and the outbox, in Application Support. Capped at 200 MB: opened items

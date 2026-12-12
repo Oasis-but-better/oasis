@@ -1,6 +1,6 @@
 // Composition root for the Oasis daemon: the server the iPhone app connects to.
 
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type {
@@ -226,7 +226,9 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     const onPostMerge = (report: PostMergeReport) => { postMerges.set(report.id, report); };
     const isSkillsRepo = (repo: Repo): boolean => {
       try {
-        return resolve(repo.path) === resolve(skillsRepoPath(paths, readConfig(paths)));
+        const target = skillsRepoPath(paths, readConfig(paths));
+        const real = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
+        return real(repo.path) === real(target);
       } catch {
         return false;
       }

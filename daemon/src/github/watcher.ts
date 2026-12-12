@@ -120,6 +120,7 @@ interface RepoPollState {
   issueCommentsEtag?: string;
   pullCommentsEtag?: string;
   reviewEtags: Map<number, string>;
+  openPrs: Map<number, GhPull>;
   seenMergedPrs: Set<number>;
   seenSignals: Set<string>;
 }
@@ -149,6 +150,7 @@ export class GithubWatcher {
   private readonly startedAtIso: string;
   private readonly repoStates = new Map<string, RepoPollState>();
   private readonly activeHooks = new Set<string>();
+  private readonly hookPromises = new Set<Promise<void>>();
   private failures = 0;
   private pausedUntil = 0;
   private pausedLogged = false;
@@ -182,16 +184,22 @@ export class GithubWatcher {
     return this.failures > 0 && this.clock.now().getTime() < this.pausedUntil;
   }
 
-  private stateFor(repoId: string): RepoPollState {
-    let s = this.repoStates.get(repoId);
+  /** Waits for any in-flight review hook commands to finish (used by tests). */
+  async whenIdle(): Promise<void> {
+    await Promise.all([...this.hookPromises]);
+  }
+
+  private stateFor(repoKey: string): RepoPollState {
+    let s = this.repoStates.get(repoKey);
     if (!s) {
       s = {
         seeded: false,
         reviewEtags: new Map(),
+        openPrs: new Map(),
         seenMergedPrs: new Set(),
         seenSignals: new Set(),
       };
-      this.repoStates.set(repoId, s);
+      this.repoStates.set(repoKey, s);
     }
     return s;
   }
@@ -242,7 +250,7 @@ export class GithubWatcher {
   }
 
   private async pollRepo(repo: Repo): Promise<void> {
-    const st = this.stateFor(repo.id);
+    const st = this.stateFor(`${repo.workspace}|${repo.id}`);
     const firstPoll = !st.seeded;
 
     const pullsRes = await this.opts.gh.conditionalGet(
@@ -251,12 +259,12 @@ export class GithubWatcher {
     );
     if (pullsRes.etag) st.pullsEtag = pullsRes.etag;
 
-    const openPrs = new Map<number, GhPull>();
     if (pullsRes.status !== 304 && Array.isArray(pullsRes.body)) {
+      st.openPrs.clear();
       const pulls = pullsRes.body as GhPull[];
       for (const pr of pulls) {
         if (pr.state === "open") {
-          openPrs.set(pr.number, pr);
+          st.openPrs.set(pr.number, pr);
         } else if (pr.merged_at) {
           if (firstPoll) {
             st.seenMergedPrs.add(pr.number);
@@ -268,8 +276,8 @@ export class GithubWatcher {
       }
     }
 
-    if (openPrs.size > 0) {
-      await this.pollCommentsAndReviews(repo, st, openPrs, firstPoll);
+    if (st.openPrs.size > 0) {
+      await this.pollCommentsAndReviews(repo, st, st.openPrs, firstPoll);
     }
 
     st.seeded = true;
@@ -452,12 +460,14 @@ export class GithubWatcher {
       OASIS_COMMENT_BODY: body.slice(0, MAX_HOOK_BODY_CHARS),
       OASIS_AGENT_MARKER: AGENT_MARKER,
     };
-    try {
-      await runHook(hookCmd, path, env);
-    } catch (e) {
-      this.opts.log?.(`reviewHook failed for ${lockKey}: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      this.activeHooks.delete(lockKey);
-    }
+    const p = runHook(hookCmd, path, env)
+      .then(() => undefined, (e) => {
+        this.opts.log?.(`reviewHook failed for ${lockKey}: ${e instanceof Error ? e.message : String(e)}`);
+      })
+      .finally(() => {
+        this.activeHooks.delete(lockKey);
+        this.hookPromises.delete(p);
+      });
+    this.hookPromises.add(p);
   }
 }

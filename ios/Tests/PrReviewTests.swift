@@ -24,4 +24,11 @@ final class PrReviewTests: XCTestCase {
     func testPrReviewMapperRejectsMissingRequiredFields() {
         XCTAssertNil(Mapper.prReview(json(#"{"id":"x","workspace":"ws1"}"#)))
     }
+
+    func testMachineStateDecodesLegacyJSONWithoutPrReviews() throws {
+        let legacy = Data(#"{"workspaces":[],"workerClis":{},"tools":{},"settings":null}"#.utf8)
+        let decoded = try JSONDecoder().decode(MachineState.self, from: legacy)
+        XCTAssertTrue(decoded.prReviews.isEmpty)
+        XCTAssertTrue(decoded.workspaces.isEmpty)
+    }
 }

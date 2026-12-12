@@ -282,6 +282,7 @@ describe("GithubWatcher", () => {
     now = new Date("2026-12-12T10:02:00Z");
     poll = 2;
     await watcherWithHook.pollOnce();
+    await watcherWithHook.whenIdle();
 
     expect(hookCalls).toHaveLength(1);
     expect(hookCalls[0]!.cmd).toBe("echo notify");
@@ -297,5 +298,100 @@ describe("GithubWatcher", () => {
       OASIS_COMMENT_BODY: "Fix typo",
       OASIS_AGENT_MARKER: AGENT_MARKER,
     });
+  });
+
+  it("polls comments and reviews even when /pulls returns 304 Not Modified", async () => {
+    const start = new Date("2026-12-12T10:00:00Z");
+    let now = start;
+    const clock = { now: () => now };
+
+    let poll = 0;
+    const runner: Runner = async (args) => {
+      const path = args.at(-1)!;
+      if (path.startsWith("repos/you/app/pulls?")) {
+        if (poll === 1) {
+          return {
+            stdout: httpResponse(200, '"p-1"', [
+              { number: 55, state: "open", html_url: "https://github.com/you/app/pull/55", head: { ref: "feat/cached", sha: "abc" } },
+            ]),
+            stderr: "",
+          };
+        }
+        return { stdout: httpResponse(304, '"p-1"'), stderr: "" };
+      }
+      if (path.startsWith("repos/you/app/issues/comments")) {
+        const items = poll === 1
+          ? []
+          : [{ id: 501, user: { login: "alice", type: "User" }, body: "New comment on 304 pulls", issue_url: "https://api.github.com/repos/you/app/issues/55", html_url: "https://github.com/you/app/pull/55#issuecomment-501", created_at: "2026-12-12T10:01:00Z" }];
+        return { stdout: httpResponse(200, `"ic-${poll}"`, items), stderr: "" };
+      }
+      return { stdout: httpResponse(200, '"e"', []), stderr: "" };
+    };
+
+    const watcher = new GithubWatcher({ store: h.store, bus: h.bus, gh: new GitHub(runner), clock });
+    poll = 1;
+    await watcher.pollOnce();
+    now = new Date("2026-12-12T10:02:00Z");
+    poll = 2;
+    await watcher.pollOnce();
+
+    const signals = h.store.list<PrReviewSignal>("pr_reviews");
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.pr_number).toBe(55);
+    expect(signals[0]!.excerpt).toBe("New comment on 304 pulls");
+  });
+
+  it("does not block pollOnce on slow reviewHook and prevents concurrent runs for the same PR", async () => {
+    const start = new Date("2026-12-12T10:00:00Z");
+    let now = start;
+    const clock = { now: () => now };
+
+    let releaseHook!: () => void;
+    const hookGate = new Promise<void>((r) => { releaseHook = r; });
+    let hookStarts = 0;
+    const runHook: HookRunner = async () => {
+      hookStarts++;
+      await hookGate;
+      return { exitCode: 0, output: "ok" };
+    };
+
+    let poll = 0;
+    const runner: Runner = async (args) => {
+      const path = args.at(-1)!;
+      if (path.startsWith("repos/you/app/pulls?")) {
+        return {
+          stdout: httpResponse(200, `"p-${poll}"`, [
+            { number: 60, state: "open", html_url: "https://github.com/you/app/pull/60", head: { ref: "feat/nb", sha: "abc" } },
+          ]),
+          stderr: "",
+        };
+      }
+      if (path.startsWith("repos/you/app/issues/comments")) {
+        const items = poll === 1
+          ? []
+          : poll === 2
+            ? [{ id: 601, user: { login: "alice", type: "User" }, body: "First", issue_url: "https://api.github.com/repos/you/app/issues/60", html_url: "u1", created_at: "2026-12-12T10:01:00Z" }]
+            : [{ id: 602, user: { login: "bob", type: "User" }, body: "Second", issue_url: "https://api.github.com/repos/you/app/issues/60", html_url: "u2", created_at: "2026-12-12T10:02:00Z" }];
+        return { stdout: httpResponse(200, `"ic-${poll}"`, items), stderr: "" };
+      }
+      return { stdout: httpResponse(200, `"x-${poll}"`, []), stderr: "" };
+    };
+
+    const watcher = new GithubWatcher({ store: h.store, bus: h.bus, gh: new GitHub(runner), clock, getReviewHook: () => "slow-hook", runHook });
+    poll = 1;
+    await watcher.pollOnce();
+
+    now = new Date("2026-12-12T10:01:30Z");
+    poll = 2;
+    await watcher.pollOnce(); // must return without waiting for hookGate
+    expect(hookStarts).toBe(1);
+
+    now = new Date("2026-12-12T10:02:30Z");
+    poll = 3;
+    await watcher.pollOnce(); // same PR still has active hook -> skipped
+    expect(hookStarts).toBe(1);
+
+    releaseHook();
+    await watcher.whenIdle();
   });
 });
