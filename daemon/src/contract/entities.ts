@@ -26,6 +26,11 @@ export interface AgyHostStatus {
   instance?: string;
 }
 
+export interface MachineHostStatus {
+  claude: { on: boolean; running: number; total: number };
+  agy: { on: boolean; running: boolean; instance?: string };
+}
+
 export interface WorkspaceHostStatus {
   claude: ClaudeHostStatus;
   agy: AgyHostStatus;
@@ -241,6 +246,8 @@ export interface Settings {
   merge_method?: MergeMethod;
   delete_branch?: boolean;
   worker_homes?: Partial<Record<WorkerProvider, string>>;
+  serve_claude?: boolean;
+  serve_agy?: boolean;
 }
 
 export interface WorkerModel {
@@ -503,6 +510,7 @@ export interface PostMergeReport {
 /** Entities a `state` frame can upsert. */
 export interface EntityMap {
   workspace: Workspace;
+  host_status: MachineHostStatus;
   setting: unknown;
   worker_cli: WorkerCliStatus;
   tool: ToolStatus;
@@ -532,7 +540,7 @@ export interface EntityMap {
 export type EntityName = keyof EntityMap;
 
 export const ENTITY_NAMES = [
-  "workspace", "setting",
+  "workspace", "host_status", "setting",
   "worker_cli", "tool", "readiness", "keep_awake", "machine_status", "github_login", "github_accounts", "github_repos",
   "repo_overview", "repo_prs", "gh_pr", "gh_asset", "repo_check", "fs_dir", "fs_file", "host_dir", "workspace_inspect", "workspace_status",
   "repo_graph", "repo_commit", "repo_env", "pr_review", "post_merge",

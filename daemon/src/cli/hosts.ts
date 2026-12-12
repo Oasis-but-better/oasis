@@ -4,8 +4,8 @@
 
 import { closeSync, existsSync, openSync, readSync, fstatSync } from "node:fs";
 import { join } from "node:path";
-import type { Workspace, WorkspaceHosts, WorkspaceHostStatus } from "../contract/index.ts";
-import type { HostsControl } from "../workspace/hostsControl.ts";
+import type { MachineHostStatus, Workspace, WorkspaceHostStatus } from "../contract/index.ts";
+import type { HostServing, HostsControl, HostsStatusResult, OpenSessionResult } from "../workspace/hostsControl.ts";
 import type { Config } from "./config.ts";
 import { DEFAULT_PERMISSION_MODE, readConfig } from "./config.ts";
 import type { CliContext } from "./context.ts";
@@ -115,12 +115,14 @@ export function notTrusted(ctx: CliContext, workspace: string): boolean {
   return /Workspace not trusted/.test(tail(logFile(ctx, workspace), 16_384).split("\n").slice(-50).join("\n"));
 }
 
-const wantsAgy = (others: Workspace[]) => others.some((o) => !o.archived && o.hosts?.agy === true);
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-async function stopAgyUnlessWanted(ctx: CliContext, others: Workspace[]): Promise<void> {
-  if (wantsAgy(others)) return;
-  const r = await runTool(ctx.runner, ctx.paths.userHome, "agy", ["remote-control", "stop"], { timeoutMs: 60_000 });
-  if (!r.notFound && r.code !== 0) throw new Error(`agy host stop failed: ${r.stderr.trim() || `exit ${r.code}`}`);
+async function readAgyStatus(ctx: CliContext): Promise<{ running: boolean; instance?: string; notFound?: boolean }> {
+  const r = await runTool(ctx.runner, ctx.paths.userHome, "agy", ["remote-control", "status"], { timeoutMs: 20_000 });
+  if (r.notFound) return { running: false, notFound: true };
+  const text = `${r.stdout}\n${r.stderr}`;
+  const instance = text.match(/Instance name:\s*(\S+)/i)?.[1];
+  return { running: r.code === 0 && !AGY_DOWN.test(text), ...(instance ? { instance } : {}) };
 }
 
 /** Running job pids from one `launchctl list`: label to pid (`-` means loaded, not running). */
@@ -137,75 +139,133 @@ async function loadedJobs(ctx: CliContext): Promise<Map<string, number | null>> 
 
 /** The hosts for one machine, over a CLI context. The CLI and the daemon both use it. */
 export function createHostsControl(ctx: CliContext): HostsControl {
-  // One apply or remove at a time: agy's check-and-stop must not interleave with another change.
+  // One host change at a time so launchctl/agy calls do not interleave.
   let chain: Promise<unknown> = Promise.resolve();
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
     const run = chain.then(fn, fn);
     chain = run.catch(() => undefined);
     return run;
   };
-  const applyNow = async (ws: Workspace, change: WorkspaceHosts, others: Workspace[], prev: WorkspaceHosts): Promise<void> => {
-    const config = readConfig(ctx.paths);
-    let claudeDone = false;
-    try {
-      if (change.claude === true) {
-        const r = await enableClaudeHost(ctx, entryOf(ws), config);
-        if (!r.ok) throw new Error(r.message);
-        claudeDone = true;
-      } else if (change.claude === false) {
-        await disableClaudeHost(ctx, ws.id);
-        claudeDone = true;
-      }
-      if (change.agy === true) {
+
+  return {
+    setServing: (which, on, workspaces) =>
+      serial(async () => {
+        const config = readConfig(ctx.paths);
+        if (which === "claude") {
+          if (on) {
+            const v = await runTool(ctx.runner, ctx.paths.userHome, "claude", ["--version"], { timeoutMs: 20_000 });
+            if (v.notFound) throw new Error("claude is not installed");
+            for (const w of workspaces) {
+              if (w.archived) continue;
+              const r = await enableClaudeHost(ctx, entryOf(w), config);
+              if (!r.ok) throw new Error(r.message);
+            }
+          } else {
+            for (const w of workspaces) await disableClaudeHost(ctx, w.id);
+          }
+          return;
+        }
+        if (on) {
+          for (const w of workspaces) {
+            if (w.archived) continue;
+            const err = trustForAgy(ctx, w.folder);
+            if (err) throw new Error(err);
+          }
+          const r = await ensureAgyRunning(ctx);
+          if (!r.ok) throw new Error(r.message);
+        } else {
+          const r = await runTool(ctx.runner, ctx.paths.userHome, "agy", ["remote-control", "stop"], { timeoutMs: 60_000 });
+          if (!r.notFound && r.code !== 0) throw new Error(`agy host stop failed: ${r.stderr.trim() || `exit ${r.code}`}`);
+        }
+      }),
+
+    syncWorkspace: (ws, serving) =>
+      serial(async () => {
+        if (ws.archived) return;
+        const config = readConfig(ctx.paths);
+        if (serving.claude) {
+          const r = await enableClaudeHost(ctx, entryOf(ws), config);
+          if (!r.ok) throw new Error(r.message);
+        }
+        if (serving.agy) {
+          const err = trustForAgy(ctx, ws.folder);
+          if (err) throw new Error(err);
+          const r = await ensureAgyRunning(ctx);
+          if (!r.ok) throw new Error(r.message);
+        }
+      }),
+
+    removeWorkspace: (ws) =>
+      serial(async () => {
+        await disableClaudeHost(ctx, ws.id).catch(() => undefined);
+      }),
+
+    async openSession(ws, harness, serving, opts = {}): Promise<OpenSessionResult> {
+      if (ws.archived) throw new Error("workspace is archived");
+      if (harness === "agy") {
+        if (!serving.agy) throw new Error("agy_not_served: Serve Antigravity is off");
         const err = trustForAgy(ctx, ws.folder);
         if (err) throw new Error(err);
         const r = await ensureAgyRunning(ctx);
         if (!r.ok) throw new Error(r.message);
-      } else if (change.agy === false) await stopAgyUnlessWanted(ctx, others);
-    } catch (e) {
-      // Undo the Claude step: back to what it was before this apply.
-      if (claudeDone) {
-        if (prev.claude === true) await enableClaudeHost(ctx, entryOf(ws), config).catch(() => undefined);
-        else await disableClaudeHost(ctx, ws.id).catch(() => undefined);
+        const st = await readAgyStatus(ctx);
+        return {
+          url: "https://antigravity.google.com",
+          harness: "agy",
+          ...(st.instance ? { instance: st.instance } : {}),
+          folder: ws.folder,
+          note: st.instance ? `Pick instance ${st.instance}, folder ${ws.folder}` : `Pick folder ${ws.folder}`,
+        };
       }
-      throw e;
-    }
-  };
-  return {
-    apply: (ws, change, others, prev = {}) => serial(() => applyNow(ws, change, others, prev)),
-
-    remove: (ws, others) =>
-      serial(async () => {
-        await disableClaudeHost(ctx, ws.id).catch(() => undefined);
-        if (ws.hosts?.agy) await stopAgyUnlessWanted(ctx, others).catch(() => undefined);
-      }),
-
-    async status(workspaces) {
-      const claudeOn = workspaces.filter((w) => !w.archived && w.hosts?.claude === true);
-      const agyOn = workspaces.some((w) => !w.archived && w.hosts?.agy === true);
-      const jobs = claudeOn.length > 0 ? await loadedJobs(ctx) : new Map<string, number | null>();
-      let agy: { running: boolean; instance?: string } = { running: false };
-      if (agyOn) {
-        const r = await runTool(ctx.runner, ctx.paths.userHome, "agy", ["remote-control", "status"], { timeoutMs: 20_000 });
-        const text = `${r.stdout}\n${r.stderr}`;
-        const instance = text.match(/Instance name:\s*(\S+)/i)?.[1];
-        agy = { running: r.code === 0 && !r.notFound && !AGY_DOWN.test(text), ...(instance ? { instance } : {}) };
+      if (!serving.claude) throw new Error("claude_not_served: Serve Claude Code is off");
+      const label = claudeLabel(ctx.paths, ws.id);
+      const initialJobs = await loadedJobs(ctx);
+      if (!initialJobs.has(label) || !existsSync(plistFile(ctx, ws.id))) {
+        const config = readConfig(ctx.paths);
+        const r = await enableClaudeHost(ctx, entryOf(ws), config);
+        if (!r.ok) throw new Error(r.message);
       }
+      const timeoutMs = opts.timeoutMs ?? 20_000;
+      const pollMs = opts.pollMs ?? 400;
+      const deadline = Date.now() + timeoutMs;
+      while (true) {
+        const jobs = await loadedJobs(ctx);
+        const pid = jobs.get(label);
+        const running = typeof pid === "number";
+        const log = tail(logFile(ctx, ws.id), 65_536);
+        const url = running ? claudeHostUrl(log) : undefined;
+        if (url) return { url, harness: "claude", folder: ws.folder };
+        if (!running && notTrusted(ctx, ws.id)) throw new Error(`Workspace not trusted (see ${logFile(ctx, ws.id)})`);
+        if (Date.now() >= deadline) throw new Error(`Timed out waiting for Claude host URL (see ${logFile(ctx, ws.id)})`);
+        await sleep(Math.min(pollMs, Math.max(10, deadline - Date.now())));
+      }
+    },
+
+    async status(workspaces, serving: HostServing): Promise<HostsStatusResult> {
+      const active = workspaces.filter((w) => !w.archived);
+      const jobs = serving.claude && active.length > 0 ? await loadedJobs(ctx) : new Map<string, number | null>();
+      const agy = serving.agy ? await readAgyStatus(ctx) : { running: false };
       const out: Record<string, WorkspaceHostStatus> = {};
+      let claudeRunning = 0;
       for (const w of workspaces) {
-        const on = !w.archived && w.hosts?.claude === true;
+        const on = serving.claude && !w.archived;
         const pid = jobs.get(claudeLabel(ctx.paths, w.id));
         const running = on && typeof pid === "number";
+        if (running) claudeRunning++;
         const log = on ? tail(logFile(ctx, w.id), 65_536) : "";
         const url = running ? claudeHostUrl(log) : undefined;
         const error = on && !running ? (/Workspace not trusted/.test(log.split("\n").slice(-50).join("\n")) ? "Workspace not trusted" : pid === undefined ? "Host not loaded" : undefined) : undefined;
-        const agyWanted = !w.archived && w.hosts?.agy === true;
+        const agyOn = serving.agy && !w.archived;
         out[w.id] = {
           claude: { on, running, ...(url ? { url } : {}), ...(error ? { error } : {}) },
-          agy: { on: agyWanted, running: agyWanted && agy.running, ...(agyWanted && agy.instance ? { instance: agy.instance } : {}) },
+          agy: { on: agyOn, running: agyOn && agy.running, ...(agyOn && agy.instance ? { instance: agy.instance } : {}) },
         };
       }
-      return out;
+      const machine: MachineHostStatus = {
+        claude: { on: serving.claude, running: claudeRunning, total: active.length },
+        agy: { on: serving.agy, running: serving.agy && agy.running, ...(serving.agy && agy.instance ? { instance: agy.instance } : {}) },
+      };
+      return { workspaces: out, machine };
     },
   };
 }

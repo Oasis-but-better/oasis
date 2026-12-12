@@ -13,7 +13,8 @@ import type { Runner as GhRunner } from "../github/exec.ts";
 import { GitHub } from "../github/gh.ts";
 import { hashToken, issueToken } from "../server/pairing.ts";
 import { Store } from "../store/index.ts";
-import { createWorkspaceHandlers, WorkspaceManager } from "../workspace/index.ts";
+import { createSettingsHandlers } from "../daemon/handlers.ts";
+import { createWorkspaceHandlers, migrateHostSettings, readHostServing, WorkspaceManager, type HostServing } from "../workspace/index.ts";
 import { readConfig, workspacesRoot } from "./config.ts";
 import type { CliContext } from "./context.ts";
 import { daemonRunning, portOf } from "./daemonctl.ts";
@@ -32,6 +33,11 @@ function withStore<T>(ctx: CliContext, fn: (s: Store) => T): T {
   } finally {
     store.close();
   }
+}
+
+/** Machine-level host serving flags, migrating from legacy per-workspace `hosts` once if needed. */
+export function readHostSettings(ctx: CliContext): HostServing {
+  return withStore(ctx, (s) => migrateHostSettings(s));
 }
 
 /** Workspaces with their repos, as the daemon stores them. */
@@ -64,11 +70,13 @@ export async function listGithubRepos(ctx: CliContext): Promise<{ repos: GithubR
 
 async function direct<C extends CommandName>(ctx: CliContext, cmd: C, args: CommandArgs<C>): Promise<Ack> {
   const config = readConfig(ctx.paths);
+  const hosts = createHostsControl(ctx);
   const manager = new WorkspaceManager(new GitHub(ghRunner(ctx)), workspacesRoot(ctx.paths, config), ctx.paths.userHome);
-  const handler = createWorkspaceHandlers({ manager, hosts: createHostsControl(ctx) }).find((h) => h.cmd === cmd);
+  const handler = [...createWorkspaceHandlers({ manager, hosts }), ...createSettingsHandlers(hosts)].find((h) => h.cmd === cmd);
   if (!handler) return { ok: false, error: `unknown command: ${cmd}` };
   const store = new Store({ dataDir: ctx.paths.data, clock: ctx.clock });
   try {
+    migrateHostSettings(store);
     const c = { store, clock: ctx.clock, bus: createBus() };
     const h = handler as unknown as { prepare?(a: unknown, c: unknown): Promise<unknown>; apply(tx: unknown, a: unknown, p: unknown, c: unknown): unknown };
     const prepared = h.prepare ? await h.prepare(args, c) : undefined;

@@ -164,17 +164,17 @@ describe("oasis workspace", () => {
     return healthyMac(cmd, args, {});
   });
 
-  it("new: clones what the owner owns, forks the rest, registers and starts the host", async () => {
+  it("new: clones what the owner owns, forks the rest, registers and starts the host when serving is on", async () => {
     const io = scriptedIo();
     const ctx = makeCtx(root.dir(), ghWorld, io);
-    writeConfig(ctx.paths, { ...defaultConfig(), hosts: { claude: true, agy: true } });
+    await runCli(["hosts", "enable"], ctx);
     const code = await runCli(["workspace", "new", "My Demo", "--repo", "me/mine", "my-org/team", "other/theirs"], ctx);
     expect(code).toBe(0);
     const folder = join(ctx.paths.workspaces, "my-demo");
     const gh = ghWorld.calls.filter((c) => c.cmd === "gh" && c.args[0] === "repo");
     expect(gh.map((c) => c.args.join(" "))).toEqual(["repo clone me/mine mine", "repo clone my-org/team team", "repo fork other/theirs --clone"]);
     expect(gh[2]!.opts.cwd).toBe(folder);
-    expect(listWorkspaces(ctx).map((w) => [w.id, w.folder, w.hosts])).toEqual([["my-demo", folder, { claude: true, agy: true }]]);
+    expect(listWorkspaces(ctx).map((w) => [w.id, w.folder])).toEqual([["my-demo", folder]]);
     expect(read(ctx.paths.claudeJson)).toMatchObject({ projects: { [folder]: { hasTrustDialogAccepted: true } } });
     expect(read(ctx.paths.agySettings)).toEqual({ trustedWorkspaces: [folder] });
     const plist = readFileSync(join(ctx.paths.launchAgents, `${label("my-demo")}.plist`), "utf8");
@@ -235,97 +235,36 @@ describe("oasis workspace", () => {
   });
 });
 
-describe("workspace host choice: flag, prompt, config default", () => {
-  const world = () => fakeRunner((cmd, args) => (cmd === "agy" && args[1] === "status" ? ok("not running") : healthyMac(cmd, args, {})));
+describe("workspace creation with machine-level serving", () => {
+  const folderOf = (ctx: ReturnType<typeof makeCtx>, n: string) => join(ctx.paths.workspaces, n);
   const plist = (ctx: ReturnType<typeof makeCtx>, n: string) => existsSync(join(ctx.paths.launchAgents, `${claudeLabel(ctx.paths, n)}.plist`));
 
-  it("flags win and nothing is asked", async () => {
-    const io = scriptedIo({ confirms: [true, true] });
-    const r = world();
-    const ctx = makeCtx(root.dir(), r, io);
-    writeConfig(ctx.paths, { ...defaultConfig(), hosts: { claude: true, agy: false } });
-    expect(await runCli(["workspace", "new", "a", "--no-claude", "--agy"], ctx)).toBe(0);
-    expect(plist(ctx, "a")).toBe(false);
-    expect(read(ctx.paths.agySettings)).toEqual({ trustedWorkspaces: [join(ctx.paths.workspaces, "a")] });
-    expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ agy: true });
-    expect(r.lines()).toContain("agy remote-control start --name mac-mini");
-    expect(io.out.join("\n")).not.toContain("?");
-  });
-
-  it("without flags it asks per agent; the config default is the default answer", async () => {
-    const asked: [string, boolean | undefined][] = [];
-    const io = { ...scriptedIo(), confirm: async (q: string, d?: boolean) => (asked.push([q, d]), d ?? true) };
-    const ctx = makeCtx(root.dir(), world(), io);
-    writeConfig(ctx.paths, { ...defaultConfig(), hosts: { claude: true, agy: false } });
-    expect(await runCli(["workspace", "new", "b"], ctx)).toBe(0);
-    expect(asked.map(([q, d]) => [q.includes("Claude") ? "claude" : "agy", d])).toEqual([["claude", true], ["agy", false]]);
-    expect(plist(ctx, "b")).toBe(true);
-    expect(existsSync(ctx.paths.agySettings)).toBe(false);
-  });
-
-  it("an answer overrides the default, add resolves the same way, a running agy is not restarted", async () => {
-    const r = fakeRunner((cmd, args) => (cmd === "agy" && args[1] === "status" ? ok("running") : healthyMac(cmd, args, {})));
-    const ctx = makeCtx(root.dir(), r, scriptedIo({ confirms: [false, true] }));
-    const dir = join(root.dir(), "existing");
-    mkdirSync(dir);
-    expect(await runCli(["workspace", "add", dir], ctx)).toBe(0);
-    expect(plist(ctx, "existing")).toBe(false);
-    expect(read(ctx.paths.agySettings)).toEqual({ trustedWorkspaces: [dir] });
-    expect(r.lines().some((l) => l.startsWith("agy remote-control start"))).toBe(false);
-  });
-});
-
-describe("workspace hosts never fail the creation", () => {
-  const folderOf = (ctx: ReturnType<typeof makeCtx>, n: string) => join(ctx.paths.workspaces, n);
-
-  it("agy not installed: its question is skipped, the workspace is made, the reason is said", async () => {
-    const asked: string[] = [];
-    const io = { ...scriptedIo(), confirm: async (q: string, d?: boolean) => (asked.push(q), d ?? true) };
-    const r = fakeRunner((cmd, args) => (cmd === "agy" ? absent : healthyMac(cmd, args, {})));
-    const ctx = makeCtx(root.dir(), r, io);
-    writeConfig(ctx.paths, { ...defaultConfig(), hosts: { claude: true, agy: true } });
-    expect(await runCli(["workspace", "new", "pebble"], ctx)).toBe(0);
-    expect(asked).toHaveLength(1);
-    expect(asked[0]).toContain("Claude");
-    expect(io.out).toContain("Antigravity host skipped: agy not installed (see Agents)");
-    expect(listWorkspaces(ctx).map((w) => w.id)).toEqual(["pebble"]);
-    expect(existsSync(folderOf(ctx, "pebble"))).toBe(true);
-  });
-
-  it("agy only in ~/.local/bin (not on PATH) counts as installed: its question is asked", async () => {
-    const asked: string[] = [];
-    const io = { ...scriptedIo(), confirm: async (q: string) => (asked.push(q), false) };
-    const r = fakeRunner((cmd, args) => (cmd === "agy" ? absent : healthyMac(cmd, args, {})));
-    const ctx = makeCtx(root.dir(), r, io);
-    mkdirSync(join(ctx.paths.userHome, ".local", "bin"), { recursive: true });
-    writeFileSync(join(ctx.paths.userHome, ".local", "bin", "agy"), "");
-    writeConfig(ctx.paths, { ...defaultConfig(), hosts: { claude: true, agy: true } });
-    expect(await runCli(["workspace", "new", "pebble"], ctx)).toBe(0);
-    expect(asked.some((q) => q.includes("Antigravity"))).toBe(true);
-    expect(io.out.some((l) => l.startsWith("Antigravity host skipped"))).toBe(false);
-  });
-
-  it("--agy with agy missing: the host fails, the workspace stays, exit 0 with a warning", async () => {
-    const r = fakeRunner((cmd, args) => (cmd === "agy" ? absent : healthyMac(cmd, args, {})));
+  it("provisions automatically without prompting when serving is on, and skips when off", async () => {
     const io = scriptedIo();
+    const r = fakeRunner((cmd, args) => (cmd === "agy" && args[1] === "status" ? ok("not running") : healthyMac(cmd, args, {})));
     const ctx = makeCtx(root.dir(), r, io);
-    expect(await runCli(["workspace", "new", "pebble", "--no-claude", "--agy"], ctx)).toBe(0);
-    expect(io.out.some((l) => l.startsWith("Antigravity host skipped:") && l.includes("agy is not installed"))).toBe(true);
-    const ws = listWorkspaces(ctx);
-    expect(ws.map((w) => w.id)).toEqual(["pebble"]);
-    expect(ws[0]!.hosts?.agy).toBeFalsy();
-    expect(existsSync(folderOf(ctx, "pebble"))).toBe(true);
+    expect(await runCli(["workspace", "new", "plain"], ctx)).toBe(0);
+    expect(plist(ctx, "plain")).toBe(false);
+    expect(existsSync(ctx.paths.agySettings)).toBe(false);
+
+    await runCli(["hosts", "enable"], ctx);
+    expect(await runCli(["workspace", "new", "pebble"], ctx)).toBe(0);
+    expect(plist(ctx, "pebble")).toBe(true);
+    expect(read(ctx.paths.agySettings)).toEqual({ trustedWorkspaces: [folderOf(ctx, "plain"), folderOf(ctx, "pebble")] });
+    expect(io.out.join("\n")).not.toContain("?");
   });
 
   it("add: a failing host does not undo the registration", async () => {
     const r = fakeRunner((cmd, args) => (cmd === "agy" ? absent : healthyMac(cmd, args, {})));
     const io = scriptedIo();
     const ctx = makeCtx(root.dir(), r, io);
+    const store = new Store({ dataDir: ctx.paths.data });
+    store.runCommand("serve-agy", (tx) => tx.upsert("settings", "global", { serve_claude: false, serve_agy: true }));
+    store.close();
     const dir = join(root.dir(), "existing");
     mkdirSync(dir);
-    expect(await runCli(["workspace", "add", dir, "--agy", "--no-claude"], ctx)).toBe(0);
+    expect(await runCli(["workspace", "add", dir], ctx)).toBe(0);
     expect(listWorkspaces(ctx).map((w) => w.folder)).toEqual([dir]);
-    expect(io.out.some((l) => l.startsWith("Antigravity host skipped:"))).toBe(true);
   });
 });
 
@@ -345,7 +284,7 @@ describe("workspace commands with the daemon running", () => {
       ctx.paths = { ...base.paths };
       const dir = join(root.dir(), "elsewhere");
       mkdirSync(dir);
-      expect(await runCli(["workspace", "add", dir, "--no-claude", "--no-agy"], ctx)).toBe(0);
+      expect(await runCli(["workspace", "add", dir], ctx)).toBe(0);
       expect(seen).toEqual(["elsewhere"]);
       expect(listWorkspaces(ctx).map((w) => w.id)).toEqual(["elsewhere"]);
       expect(existsSync(join(ctx.paths.root, "cli-token"))).toBe(true);
@@ -366,17 +305,14 @@ describe("oasis hosts", () => {
     mkdirSync(join(dir, ".git"), { recursive: true });
     writeConfig(ctx.paths, { ...defaultConfig(), claudePermissionMode: "plan" });
     seed(ctx, "repo", join(root.dir(), "ws"), {}, [dir]);
-    expect(await runCli(["hosts", "enable", "claude", "--workspace", "repo"], ctx)).toBe(0);
+    expect(await runCli(["hosts", "enable", "claude"], ctx)).toBe(0);
     const file = join(ctx.paths.launchAgents, `${label("repo")}.plist`);
     const text = readFileSync(file, "utf8");
     expect(text).toContain("<string>worktree</string>");
     expect(text).toContain(`<key>WorkingDirectory</key>\n  <string>${dir}</string>`);
     expect(text).toContain("<string>plan</string>");
     expect(text).toContain("<key>ThrottleInterval</key>\n  <integer>30</integer>");
-    expect(readConfig(ctx.paths).hosts.claude).toBe(false);
-    expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ claude: true });
-    expect(await runCli(["hosts", "disable", "claude", "--workspace", "repo"], ctx)).toBe(0);
-    expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ claude: false });
+    expect(await runCli(["hosts", "disable", "claude"], ctx)).toBe(0);
     expect(existsSync(file)).toBe(false);
   });
 
@@ -391,9 +327,9 @@ describe("oasis hosts", () => {
     const dir = join(root.dir(), "repo");
     mkdirSync(join(dir, ".git"), { recursive: true });
     seed(ctx, "repo", dir);
-    expect(await runCli(["hosts", "enable", "claude", "--workspace", "repo"], ctx)).toBe(0);
+    expect(await runCli(["hosts", "enable", "claude"], ctx)).toBe(0);
     r.calls.length = 0;
-    expect(await runCli(["hosts", "enable", "claude", "--workspace", "repo"], ctx)).toBe(0);
+    expect(await runCli(["hosts", "enable", "claude"], ctx)).toBe(0);
     expect(r.lines().filter((l) => l.startsWith("launchctl bootout") || l.startsWith("launchctl bootstrap"))).toEqual([]);
   });
 
@@ -412,27 +348,23 @@ describe("oasis hosts", () => {
     const dir = join(root.dir(), "repo");
     mkdirSync(join(dir, ".git"), { recursive: true });
     seed(ctx, "repo", dir);
-    // bootstrap fails while the old job is still loaded, so exit 0 means it waited.
-    expect(await runCli(["hosts", "enable", "claude", "--workspace", "repo"], ctx)).toBe(0);
-  });
-
-  it("without --workspace only the machine default changes", async () => {
-    const r = fakeRunner(healthyMac);
-    const ctx = makeCtx(root.dir(), r);
-    const dir = join(root.dir(), "repo");
-    mkdirSync(join(dir, ".git"), { recursive: true });
-    seed(ctx, "repo", dir, { claude: true, agy: true });
-    expect(await runCli(["hosts", "disable", "claude"], ctx)).toBe(0);
-    expect(await runCli(["hosts", "disable", "agy"], ctx)).toBe(0);
-    expect(readConfig(ctx.paths).hosts).toEqual({ claude: false, agy: false });
-    expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ claude: true, agy: true });
     expect(await runCli(["hosts", "enable", "claude"], ctx)).toBe(0);
-    expect(readConfig(ctx.paths).hosts.claude).toBe(true);
-    expect(existsSync(join(ctx.paths.launchAgents, `${label("repo")}.plist`))).toBe(false);
-    expect(r.lines().filter((l) => l.startsWith("agy remote-control start") || l.startsWith("agy remote-control stop") || l.startsWith("launchctl bootstrap"))).toEqual([]);
   });
 
-  it("agy enable and disable for a workspace wrap `agy remote-control`", async () => {
+  it("status reports machine serving flags and active workspaces", async () => {
+    const io = scriptedIo();
+    const ctx = makeCtx(root.dir(), fakeRunner(healthyMac), io);
+    seed(ctx, "repo", join(root.dir(), "repo"));
+    await runCli(["hosts", "enable", "claude"], ctx);
+    io.out.length = 0;
+    expect(await runCli(["hosts", "status"], ctx)).toBe(0);
+    const out = io.out.join("\n");
+    expect(out).toContain("claude serving: on");
+    expect(out).toContain("repo:");
+    expect(out).toContain("agy serving: off");
+  });
+
+  it("agy enable, status, and disable wrap `agy remote-control`", async () => {
     let started = false;
     const r = fakeRunner((cmd, args) => {
       if (cmd !== "agy") return undefined;
@@ -441,11 +373,10 @@ describe("oasis hosts", () => {
     });
     const ctx = makeCtx(root.dir(), r);
     seed(ctx, "repo", join(root.dir(), "repo"));
-    await runCli(["hosts", "enable", "agy", "--workspace", "repo"], ctx);
+    await runCli(["hosts", "enable", "agy"], ctx);
     await runCli(["hosts", "status", "agy"], ctx);
-    await runCli(["hosts", "disable", "agy", "--workspace", "repo"], ctx);
+    await runCli(["hosts", "disable", "agy"], ctx);
     expect(r.lines()).toEqual(["agy remote-control status", "agy remote-control start --name mac-mini", "agy remote-control status", "agy remote-control stop"]);
-    expect(listWorkspaces(ctx)[0]!.hosts).toEqual({ agy: false });
   });
 });
 
@@ -858,7 +789,6 @@ describe("oasis setup", () => {
     expect(await runSetup(ctx)).toBe(true);
     expect(readFileSync(ctx.paths.plist, "utf8")).toContain("<string>--foreground</string>");
     expect(r.lines()).toContain(`launchctl bootstrap gui/501 ${ctx.paths.plist}`);
-    expect(readConfig(ctx.paths)).toMatchObject({ hosts: { claude: true, agy: true } });
     expect(existsSync(ctx.paths.powerFile)).toBe(true);
     expect(existsSync(join(ctx.paths.launchAgents, `${label("ws")}.plist`))).toBe(true);
     expect(r.lines()).toContain("agy remote-control start --name mac-mini");
@@ -868,14 +798,13 @@ describe("oasis setup", () => {
     expect(await runSetup(ctx)).toBe(true);
   });
 
-  it("never signs in to claude or agy: prints the login command, still saves the host default", async () => {
+  it("never signs in to claude or agy: prints the login command", async () => {
     const r = fakeRunner((cmd, args) => (cmd === "claude" && args[0] === "auth" ? bad("signed out") : healthyMac(cmd, args, {})));
     const io = scriptedIo({ asks: ["skip"], confirms: [false, true, true] });
     const ctx = makeCtx(root.dir(), r, io);
     await runSetup(ctx);
     expect(io.out.join("\n")).toContain("Sign in yourself: claude auth login");
     expect(r.calls.some((c) => c.cmd === "claude" && c.args[0] === "auth" && c.opts.inherit)).toBe(false);
-    expect(readConfig(ctx.paths).hosts.claude).toBe(true);
     expect(r.lines().some((l) => l.includes(".claude."))).toBe(false);
   });
 
@@ -913,7 +842,6 @@ describe("oasis doctor", () => {
     const r = fakeRunner((cmd, args) => (cmd === "df" ? ok("h\n/dev/x 1 1 1048576 1% /\n") : cmd === "defaults" ? bad("no key") : cmd === "bash" ? ok() : healthyMac(cmd, args, {})));
     const io = scriptedIo();
     const ctx = makeCtx(root.dir(), r, io);
-    writeConfig(ctx.paths, { ...defaultConfig(), hosts: { claude: true, agy: false } });
     seed(ctx, "w", "/w", { claude: true });
     mkdirSync(ctx.paths.logs, { recursive: true });
     writeFileSync(join(ctx.paths.logs, "claude-w.log"), "Error: Workspace not trusted\n");

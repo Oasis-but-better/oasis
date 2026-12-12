@@ -45,7 +45,7 @@ export const HELP = `oasis: one-time Mac setup, power policy, updates, skills an
   oasis workspace add <path> [--name <name>] | list | remove <name> [--delete]
   oasis env [<workspace> [<repo>]] | set|unset <workspace> <repo> KEY | template <workspace> <repo>
                              env files of cloned repos: what is set, set/unset a key (value asked, never an argument), sync the template
-  oasis hosts [status|enable|disable] [claude|agy] [--workspace <name>]
+  oasis hosts [status|enable|disable] [claude|agy]
                              without --workspace: changes only the machine default in config
   oasis power [status|set <profile>|rule ...|install|uninstall]
 `;
@@ -115,7 +115,7 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
     case "env":
       return runEnv(ctx, args);
     case "hosts":
-      return runHosts(ctx, sub, arg, flagStr(args, "--workspace"));
+      return runHosts(ctx, sub, arg);
     case "power":
       return runPower(ctx, args.positional.slice(1));
     default:

@@ -2,7 +2,7 @@
 
 import type { Command } from "./commands.ts";
 import type {
-  EntityName, GithubAccount, KeepAwakeState, Machine, MachineStatus, PairedDevice, PostMergeReport, PrReviewSignal, ReadinessCheck, Settings, TailnetDevice, TailnetOwner, ToolStatus, WorkerCliStatus, Workspace,
+  EntityName, GithubAccount, KeepAwakeState, Machine, MachineHostStatus, MachineStatus, PairedDevice, PostMergeReport, PrReviewSignal, ReadinessCheck, Settings, TailnetDevice, TailnetOwner, ToolStatus, WorkerCliStatus, Workspace,
 } from "./entities.ts";
 
 // ---- From the app ----
@@ -39,6 +39,7 @@ export interface SnapshotFrame {
   readiness?: ReadinessCheck[];
   keep_awake?: KeepAwakeState;
   machine_status?: MachineStatus;
+  host_status?: MachineHostStatus;
   github_login?: string;
   /** The Mac's `gh` accounts on github.com. Left out when gh is missing. */
   github_accounts?: GithubAccount[];

@@ -14,6 +14,7 @@ import type { GithubAuth } from "./githubAuth.ts";
 import type { FileReader } from "../workspace/files.ts";
 import type { AssetReader } from "../github/asset.ts";
 import type { EnvService } from "../workspace/env.ts";
+import type { HostsControl } from "../workspace/hostsControl.ts";
 import type { WorkspaceManager } from "../workspace/manager.ts";
 
 type Ctx = Omit<CommandContext, "tx">;
@@ -35,9 +36,16 @@ export function wrapCreateReplies(handlers: AnyHandler[]): AnyHandler[] {
   });
 }
 
-export function createSettingsHandlers(): AnyHandler[] {
+export function createSettingsHandlers(hosts?: HostsControl): AnyHandler[] {
   const settingsUpdate: CommandHandler<"settings.update", undefined> = {
     cmd: "settings.update",
+    async prepare(args, ctx) {
+      if (!hosts || (args.serve_claude === undefined && args.serve_agy === undefined)) return undefined;
+      const workspaces = ctx.store.list<Workspace>("workspaces");
+      if (args.serve_claude !== undefined) await hosts.setServing("claude", args.serve_claude, workspaces);
+      if (args.serve_agy !== undefined) await hosts.setServing("agy", args.serve_agy, workspaces);
+      return undefined;
+    },
     apply(tx, args, _p, ctx) {
       const cur = tx.get<Partial<Settings>>("settings", SETTINGS_ID) ?? {};
       const next: Partial<Settings> = { ...cur };
@@ -58,6 +66,8 @@ export function createSettingsHandlers(): AnyHandler[] {
       }
       if (args.keep_awake_on_battery !== undefined) next.keep_awake_on_battery = args.keep_awake_on_battery;
       if (args.delete_branch !== undefined) next.delete_branch = args.delete_branch;
+      if (args.serve_claude !== undefined) next.serve_claude = args.serve_claude;
+      if (args.serve_agy !== undefined) next.serve_agy = args.serve_agy;
       if (args.worker_homes !== undefined) {
         const homes = { ...(cur.worker_homes ?? {}) };
         for (const [p, dir] of Object.entries(args.worker_homes) as [WorkerProvider, string | null][]) {

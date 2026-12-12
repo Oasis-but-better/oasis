@@ -203,32 +203,73 @@ describe("workspace & host browsing e2e", () => {
 });
 
 describe("workspace host status", () => {
-  it("rides on workspaces in the snapshot and in state frames; a change emits again", async () => {
+  it("rides on workspaces and machine host_status in snapshot and state frames; settings.update toggles serving", async () => {
     let running = false;
-    const applied: string[] = [];
+    const calls: string[] = [];
     await client.ws.close();
     await daemon.close();
     await boot({
       hosts: {
-        apply: async (w, change) => void applied.push(`${w.id} ${JSON.stringify(change)}`),
-        remove: async () => undefined,
-        status: async (all) => Object.fromEntries(all.map((w) => [w.id, {
-          claude: { on: w.hosts?.claude === true, running, ...(running ? { url: "https://claude.ai/code?environment=env_1" } : {}) },
-          agy: { on: false, running: false },
-        }])),
+        setServing: async (which, on) => void calls.push(`serving ${which}=${on}`),
+        syncWorkspace: async (w, s) => void calls.push(`sync ${w.id} ${s.claude} ${s.agy}`),
+        removeWorkspace: async (w) => void calls.push(`remove ${w.id}`),
+        openSession: async (w, harness) => ({ url: "https://claude.ai/code?environment=env_1", harness, folder: w.folder }),
+        status: async (all, serving) => ({
+          workspaces: Object.fromEntries(all.map((w) => [w.id, {
+            claude: { on: serving.claude && !w.archived, running: serving.claude && running, ...(serving.claude && running ? { url: "https://claude.ai/code?environment=env_1" } : {}) },
+            agy: { on: serving.agy && !w.archived, running: false },
+          }])),
+          machine: {
+            claude: { on: serving.claude, running: serving.claude && running ? all.filter((w) => !w.archived).length : 0, total: all.filter((w) => !w.archived).length },
+            agy: { on: serving.agy, running: false },
+          },
+        }),
       },
     });
-    expect(await client.cmd("workspace.create", { name: "Pebble", source: { kind: "folder", path: repo }, hosts: { claude: true } })).toMatchObject({ ok: true });
-    expect(applied).toEqual(['pebble {"claude":true}']);
+    expect(await client.cmd("settings.update", { serve_claude: true })).toMatchObject({ ok: true });
+    expect(calls).toEqual(["serving claude=true"]);
+    expect(await client.cmd("workspace.create", { name: "Pebble", source: { kind: "folder", path: repo } })).toMatchObject({ ok: true });
+    expect(calls).toEqual(["serving claude=true", "sync pebble true false"]);
     const first = client.states("workspace").at(-1)!.value as { host_status: unknown };
     expect(first.host_status).toEqual({ claude: { on: true, running: false }, agy: { on: false, running: false } });
     running = true;
     await client.cmd("refresh", { what: ["machine"] });
     await client.until(() => (client.states("workspace").at(-1)!.value as { host_status: { claude: { running: boolean } } }).host_status.claude.running, "running status");
     expect((client.states("workspace").at(-1)!.value as { host_status: { claude: { url?: string } } }).host_status.claude.url).toBe("https://claude.ai/code?environment=env_1");
-    // A switch change shows at once: `on` comes from the stored flags, not the stale cache.
-    expect(await client.cmd("workspace.update", { workspace: "pebble", hosts: { claude: false } })).toMatchObject({ ok: true });
+    expect(client.states("host_status").at(-1)!.value).toEqual({ claude: { on: true, running: 1, total: 1 }, agy: { on: false, running: false } });
+
+    expect(await client.cmd("workspace.open_session", { workspace: "pebble", harness: "claude" })).toMatchObject({
+      ok: true,
+      result: { url: "https://claude.ai/code?environment=env_1", harness: "claude", folder: repo },
+    });
+
+    // Turning serve_claude off shows at once: `on` comes from the stored settings, not the stale cache.
+    expect(await client.cmd("settings.update", { serve_claude: false })).toMatchObject({ ok: true });
+    expect(await client.cmd("workspace.update", { workspace: "pebble", name: "Pebble" })).toMatchObject({ ok: true });
     expect((client.states("workspace").at(-1)!.value as { host_status: { claude: { on: boolean; running: boolean } } }).host_status.claude).toMatchObject({ on: false, running: false });
+  });
+
+  it("migrates legacy per-workspace hosts to serve_claude/serve_agy once on startup", async () => {
+    await client.ws.close();
+    await daemon.close();
+    const { Store } = await import("../store/index.ts");
+    const store = new Store({ dataDir: join(base, "data") });
+    store.runCommand("seed-legacy", (tx) => {
+      tx.upsert("workspaces", "legacy", { id: "legacy", name: "legacy", folder: repo, repos: [], archived: false, hosts: { claude: true, agy: false } }, "legacy");
+      tx.upsert("settings", "global", { keep_awake: "off" });
+    });
+    store.close();
+    await boot();
+    const snap1 = client.of("snapshot")[0] as unknown as { settings: { serve_claude?: boolean; serve_agy?: boolean } };
+    expect(snap1.settings.serve_claude).toBe(true);
+    expect(snap1.settings.serve_agy).toBe(false);
+    // Subsequent startup preserves explicit settings even if workspaces change.
+    expect(await client.cmd("settings.update", { serve_claude: false })).toMatchObject({ ok: true });
+    await client.ws.close();
+    await daemon.close();
+    await boot();
+    const snap2 = client.of("snapshot")[0] as unknown as { settings: { serve_claude?: boolean; serve_agy?: boolean } };
+    expect(snap2.settings.serve_claude).toBe(false);
   });
 });
 
