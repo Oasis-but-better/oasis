@@ -4,7 +4,7 @@
 
 import { spawn } from "node:child_process";
 import type {
-  CommandArgs, CommandName, EntityName, GhPrDetail, MergeMethod, Repo, RepoCheckResult, RepoOverview,
+  CommandArgs, CommandName, EntityName, GhPrDetail, MergeMethod, PostMergeReport, Repo, RepoCheckResult, RepoOverview,
   Settings, Workspace, WorkspaceStatus,
 } from "../contract/index.ts";
 import { systemClock, type Clock, type CommandContext, type CommandHandler } from "../core/index.ts";
@@ -12,6 +12,7 @@ import type { Tx } from "../store/index.ts";
 import type { GitHub } from "./gh.ts";
 import { git, hasRemote, listWorktrees } from "./git.ts";
 import type { RepoReader } from "./overview.ts";
+import { isGithubRepo, postMergeCleanup } from "./postMerge.ts";
 
 export const SETTINGS_ID = "global";
 
@@ -80,24 +81,29 @@ function findRepo(
   return { ws, repo };
 }
 
-function isGithubRepo(repo: Repo): boolean {
-  return !repo.id.startsWith("local/") && repo.id.includes("/");
-}
-
 async function assertCleanTrackedWorktree(repo: Repo): Promise<void> {
   const dirty = await git(repo.path, "status", "--porcelain", "--untracked-files=no");
   if (dirty.length > 0) throw new Error(`${repo.id} has uncommitted changes`);
 }
 
-async function cleanupBranch(gh: GitHub, repo: Repo, branch: string): Promise<string[]> {
+async function cleanupClosedBranch(gh: GitHub, repo: Repo, branch: string): Promise<string[]> {
   const failed: string[] = [];
   const attempt = async (what: string, fn: () => Promise<unknown>) => {
     try { await fn(); } catch { failed.push(what); }
   };
   const wt = (await listWorktrees(repo.path).catch(() => [])).find((w) => w.branch === branch && w.path !== repo.path);
-  if (wt) await attempt("worktree", () => git(repo.path, "worktree", "remove", "--force", wt.path));
+  let wtBlocked = false;
+  if (wt) {
+    const dirty = await git(wt.path, "status", "--porcelain", "--untracked-files=all").catch(() => "dirty");
+    if (dirty.trim().length > 0) {
+      failed.push("worktree");
+      wtBlocked = true;
+    } else {
+      await attempt("worktree", () => git(repo.path, "worktree", "remove", wt.path));
+    }
+  }
   const head = await git(repo.path, "rev-parse", "--abbrev-ref", "HEAD").catch(() => "");
-  if (head !== branch) await attempt("local branch", () => git(repo.path, "branch", "-D", branch));
+  if (!wtBlocked && head !== branch) await attempt("local branch", () => git(repo.path, "branch", "-D", branch));
   if (isGithubRepo(repo)) await attempt("GitHub branch", () => gh.deleteBranch(repo.id, branch));
   return failed;
 }
@@ -111,6 +117,9 @@ export interface RepoAndPrHandlerDeps {
   repos?: RepoReader;
   clock?: Clock;
   runShell?: ShellRunner;
+  isSkillsRepo?: (repo: Repo) => boolean;
+  skillsSync?: () => Promise<{ ok: boolean; error?: string }>;
+  onPostMerge?: (report: PostMergeReport) => void;
 }
 
 export function createRepoAndPrHandlers(deps: RepoAndPrHandlerDeps): CommandHandler<CommandName, never>[] {
@@ -204,7 +213,7 @@ export function createRepoAndPrHandlers(deps: RepoAndPrHandlerDeps): CommandHand
 
   interface MergePrepared {
     method: MergeMethod;
-    cleanup?: string[];
+    report?: PostMergeReport;
     overview?: RepoOverview;
     pr?: GhPrDetail;
   }
@@ -220,19 +229,36 @@ export function createRepoAndPrHandlers(deps: RepoAndPrHandlerDeps): CommandHand
       const method = args.method ?? settings?.merge_method ?? (await gh.defaultMergeMethod(repo.id));
       await gh.mergePr(repo.id, args.number, method);
       const shouldDelete = args.delete_branch ?? settings?.delete_branch !== false;
-      const cleanup = shouldDelete ? await cleanupBranch(gh, repo, detail.branch) : undefined;
+      const report = shouldDelete
+        ? await postMergeCleanup({
+            repo,
+            prNumber: args.number,
+            branch: detail.branch,
+            ...(detail.headSha ? { headSha: detail.headSha } : {}),
+            gh,
+            deleteRemote: true,
+            ...(deps.isSkillsRepo ? { isSkillsRepo: deps.isSkillsRepo(repo) } : {}),
+            ...(deps.skillsSync ? { skillsSync: deps.skillsSync } : {}),
+            clock,
+          })
+        : undefined;
       const overview = await refreshOverview(ws.id, repo.id);
       const pr = repos ? await repos.view({ workspace: ws.id, repo: repo.id, number: args.number, fresh: true }).catch(() => undefined) : undefined;
-      return { method, ...(cleanup ? { cleanup } : {}), ...(overview ? { overview } : {}), ...(pr ? { pr } : {}) };
+      return { method, ...(report ? { report } : {}), ...(overview ? { overview } : {}), ...(pr ? { pr } : {}) };
     },
     apply(tx, args, p, ctx) {
       if (p.overview) emitState(tx, ctx, "repo_overview", `${args.workspace}|${args.repo}`, p.overview);
       if (p.pr) emitState(tx, ctx, "gh_pr", `${args.workspace}|${args.repo}|${args.number}`, p.pr);
+      if (p.report) {
+        deps.onPostMerge?.(p.report);
+        emitState(tx, ctx, "post_merge", p.report.id, p.report);
+      }
+      const keptItems = p.report?.kept.map((k) => k.item);
       return {
         merged: true,
         number: args.number,
         method: p.method,
-        ...(p.cleanup ? { branch_deleted: p.cleanup.length === 0, kept: p.cleanup } : {}),
+        ...(p.report ? { branch_deleted: p.report.kept.length === 0, kept: keptItems } : {}),
       };
     },
   };
@@ -245,7 +271,7 @@ export function createRepoAndPrHandlers(deps: RepoAndPrHandlerDeps): CommandHand
       const detail = await gh.prDetail(repo.id, args.number);
       if (detail.state !== "open") throw new Error(`PR #${args.number} is ${detail.state}, not open`);
       await gh.closePr(repo.id, args.number);
-      const cleanup = args.delete_branch ? await cleanupBranch(gh, repo, detail.branch) : undefined;
+      const cleanup = args.delete_branch ? await cleanupClosedBranch(gh, repo, detail.branch) : undefined;
       const overview = await refreshOverview(ws.id, repo.id);
       const pr = repos ? await repos.view({ workspace: ws.id, repo: repo.id, number: args.number, fresh: true }).catch(() => undefined) : undefined;
       return { ...(cleanup ? { cleanup } : {}), ...(overview ? { overview } : {}), ...(pr ? { pr } : {}) };
@@ -261,5 +287,14 @@ export function createRepoAndPrHandlers(deps: RepoAndPrHandlerDeps): CommandHand
     },
   };
 
-  return [fetchRepo, pullRepo, checkoutBranch, runCheck, mergePr, closePr] as unknown as CommandHandler<CommandName, never>[];
+  const ackReview: CommandHandler<"pr.review_ack", undefined> = {
+    cmd: "pr.review_ack",
+    apply(tx, args: CommandArgs<"pr.review_ack">, _p, ctx) {
+      tx.remove("pr_reviews", args.id);
+      emitState(tx, ctx, "pr_review", args.id, null);
+      return { ok: true, id: args.id };
+    },
+  };
+
+  return [fetchRepo, pullRepo, checkoutBranch, runCheck, mergePr, closePr, ackReview] as unknown as CommandHandler<CommandName, never>[];
 }

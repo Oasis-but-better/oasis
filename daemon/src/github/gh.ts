@@ -1,8 +1,36 @@
 // GitHub through the `gh` CLI, as the user. The runner is injected: tests pass a fake.
 
 import type { FileChange, GhPrDetail, GhPrRow, GithubRepo, MergeMethod } from "../contract/index.ts";
-import type { Runner } from "./exec.ts";
+import { CommandError, type Runner } from "./exec.ts";
 import { git } from "./git.ts";
+
+export interface ConditionalGetResult {
+  status: number;
+  etag?: string;
+  body?: unknown;
+}
+
+export function parseHttpResponse(raw: string): ConditionalGetResult {
+  const sep = raw.indexOf("\r\n\r\n");
+  const sepLf = raw.indexOf("\n\n");
+  const idx = sep !== -1 && (sepLf === -1 || sep < sepLf) ? sep : sepLf;
+  const headerBlock = idx === -1 ? raw : raw.slice(0, idx);
+  const bodyText = idx === -1 ? "" : raw.slice(idx + (idx === sep ? 4 : 2)).trim();
+  const statusMatch = /^HTTP\/\S+\s+(\d{3})/im.exec(headerBlock);
+  const status = statusMatch ? Number(statusMatch[1]) : 200;
+  const etagMatch = /^etag:\s*(.+)$/im.exec(headerBlock);
+  const etag = etagMatch?.[1]?.trim();
+  if (status === 304) return { status: 304, ...(etag ? { etag } : {}) };
+  let body: unknown;
+  if (bodyText.length > 0) {
+    try {
+      body = JSON.parse(bodyText);
+    } catch {
+      body = bodyText;
+    }
+  }
+  return { status, ...(etag ? { etag } : {}), ...(body !== undefined ? { body } : {}) };
+}
 
 export interface OpenPrInput {
   /** Local checkout (or worktree) holding the branch. */
@@ -298,12 +326,32 @@ export class GitHub {
     return { open: r.open.totalCount, merged: r.merged.totalCount, closed: r.closed.totalCount };
   }
 
+  /** Conditional GET via `gh api -i` with `If-None-Match`. 304 responses are free against the rate limit. */
+  async conditionalGet(path: string, etag?: string): Promise<ConditionalGetResult> {
+    const args = ["api", "-i", ...(etag ? ["-H", `If-None-Match: ${etag}`] : []), path];
+    try {
+      const { stdout } = await this.gh(args);
+      const res = parseHttpResponse(stdout);
+      if (res.status === 304 && !res.etag && etag) res.etag = etag;
+      return res;
+    } catch (e) {
+      if (e instanceof CommandError && e.stdout) {
+        const res = parseHttpResponse(e.stdout);
+        if (res.status === 304) {
+          if (!res.etag && etag) res.etag = etag;
+          return res;
+        }
+      }
+      throw e;
+    }
+  }
+
   /** Any PR on the repo, read-only: body, files, check runs and reviews. */
-  async prDetail(repo: string, number: number): Promise<Omit<GhPrDetail, "workspace" | "repo" | "read_at">> {
-    const fields = `${PR_ROW_FIELDS},baseRefName,body,createdAt,additions,deletions,files,reviews`;
+  async prDetail(repo: string, number: number): Promise<Omit<GhPrDetail, "workspace" | "repo" | "read_at"> & { headSha?: string }> {
+    const fields = `${PR_ROW_FIELDS},baseRefName,headRefOid,body,createdAt,additions,deletions,files,reviews`;
     const { stdout } = await this.gh(["pr", "view", String(number), "--repo", repo, "--json", fields]);
     const j = JSON.parse(stdout) as RawPrRow & {
-      baseRefName: string; body?: string; createdAt: string; additions?: number; deletions?: number;
+      baseRefName: string; headRefOid?: string; body?: string; createdAt: string; additions?: number; deletions?: number;
       files?: { path: string; additions: number; deletions: number }[];
       reviews?: { author?: { login?: string } | null; state: string; submittedAt?: string }[];
     };
@@ -314,7 +362,7 @@ export class GitHub {
       return { name: x.name || x.context || "check", result, ...(url ? { url } : {}) };
     });
     return {
-      ...toPrRow(j), base: j.baseRefName, body: j.body ?? "", created_at: j.createdAt, additions: j.additions ?? 0, deletions: j.deletions ?? 0,
+      ...toPrRow(j), base: j.baseRefName, ...(j.headRefOid ? { headSha: j.headRefOid } : {}), body: j.body ?? "", created_at: j.createdAt, additions: j.additions ?? 0, deletions: j.deletions ?? 0,
       files: (j.files ?? []).map((f) => ({ path: f.path, added: f.additions, removed: f.deletions })),
       check_runs: runs,
       reviews: (j.reviews ?? []).map((r) => ({
