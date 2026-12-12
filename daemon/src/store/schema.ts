@@ -209,4 +209,12 @@ SET agent = (SELECT t.agent FROM threads t WHERE t.id = messages.thread)
 WHERE sender = 'agent' AND agent IS NULL;
 `,
   },
+  {
+    id: 10,
+    name: "pr_reviews",
+    sql: `
+CREATE TABLE pr_reviews (id TEXT PRIMARY KEY, workspace TEXT, json TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX pr_reviews_workspace ON pr_reviews (workspace);
+`,
+  },
 ];

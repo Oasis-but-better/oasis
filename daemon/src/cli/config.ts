@@ -14,6 +14,8 @@ export interface Config {
   claudePermissionMode?: string;
   /** The skills repo. Default `~/skills`. */
   skillsRepo?: string;
+  /** Optional shell command run when a human PR review or comment arrives. Off when unset. */
+  reviewHook?: string;
 }
 
 export const DEFAULT_PERMISSION_MODE = "acceptEdits";

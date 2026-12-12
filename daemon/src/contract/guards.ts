@@ -72,6 +72,7 @@ const commandArgs: Record<Command["cmd"], V> = {
   }),
   "pr.merge": shape({ workspace: str, repo: str, number: num, method: opt(oneOf("squash", "merge", "rebase")), delete_branch: opt(bool) }),
   "pr.close": shape({ workspace: str, repo: str, number: num, delete_branch: opt(bool) }),
+  "pr.review_ack": shape({ id: str }),
   "repo.fetch": shape({ workspace: str, repo: str }),
   "repo.pull": shape({ workspace: str, repo: str }),
   "repo.checkout": shape({ workspace: str, repo: str, branch: str }),
