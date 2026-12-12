@@ -1,5 +1,5 @@
-// Agents: Claude Code and Antigravity on this Mac: sign-in and version, the machine-wide agy host,
-// the Claude host of each workspace, and the defaults new workspaces get.
+// Agents: Claude Code and Antigravity on this Mac: sign-in and version, machine-level serving switches,
+// and live host status across active workspaces.
 
 import { Box, Text } from "ink";
 import { agentInfo, useLoad } from "../data.ts";
@@ -13,12 +13,12 @@ export function Agents() {
   const a = load.data;
   const toggle = (which: "claude" | "agy") => {
     if (!a) return;
-    const on = !a.config.hosts[which];
-    void runCommand(svc, `Default ${which === "claude" ? "Claude" : "Antigravity"} host ${on ? "on" : "off"}`, ["hosts", on ? "enable" : "disable", which]);
+    const on = !a.serving[which];
+    void runCommand(svc, `Serve ${which === "claude" ? "Claude Code" : "Antigravity"} ${on ? "on" : "off"}`, ["hosts", on ? "enable" : "disable", which]);
   };
   const actions: Action[] = [
-    { label: `Claude default host ${a?.config.hosts.claude ? "off" : "on"}`, run: () => toggle("claude") },
-    { label: `Antigravity default host ${a?.config.hosts.agy ? "off" : "on"}`, run: () => toggle("agy") },
+    { label: `Serve Claude Code ${a?.serving.claude ? "off" : "on"}`, run: () => toggle("claude") },
+    { label: `Serve Antigravity ${a?.serving.agy ? "off" : "on"}`, run: () => toggle("agy") },
     { label: "Refresh", run: load.reload },
   ];
   useKeys((input) => {
@@ -49,18 +49,23 @@ export function Agents() {
         <ActionList actions={actions} />
       </Box>
       <Box marginTop={1} flexDirection="column">
-        <Text bold>Antigravity host (one per Mac)</Text>
-        <Text>{a.agyHost}</Text>
+        <Text bold>Remote-control serving (this Mac)</Text>
         <Text>
-          <Dim>{"Default for new workspaces  "}</Dim>
-          <Switch on={a.config.hosts.agy} />
+          {"Serve Claude Code  "}
+          <Switch on={a.serving.claude} />
+          <Dim>{a.serving.claude ? `  ${a.machineHostStatus.claude.running}/${a.machineHostStatus.claude.total} running` : ""}</Dim>
+        </Text>
+        <Text>
+          {"Serve Antigravity  "}
+          <Switch on={a.serving.agy} />
+          <Dim>{`  ${a.agyHost}`}</Dim>
         </Text>
       </Box>
       <Box marginTop={1} flexDirection="column">
-        <Text bold>Claude hosts (one per workspace)</Text>
-        {a.workspaces.length === 0 ? <Dim>No workspaces.</Dim> : null}
+        <Text bold>Claude hosts (active workspaces)</Text>
+        {a.workspaces.length === 0 ? <Dim>No active workspaces.</Dim> : null}
         {a.workspaces.map((w) => {
-          const h = hostWord(w.host_status?.claude, w.hosts?.claude);
+          const h = hostWord(w.host_status?.claude, w.host_status?.claude.on);
           return (
             <Box key={w.id} flexDirection="column">
               <Text>
@@ -71,13 +76,9 @@ export function Agents() {
             </Box>
           );
         })}
-        <Text>
-          <Dim>{"Default for new workspaces  "}</Dim>
-          <Switch on={a.config.hosts.claude} />
-        </Text>
-        <Dim>{a.source === "daemon" ? "Host state from the daemon." : "Host state read locally (daemon stopped)."} Switch a workspace's hosts on the Workspaces screen.</Dim>
+        <Dim>{a.source === "daemon" ? "Host state from the daemon." : "Host state read locally (daemon stopped)."} Open a session on the Workspaces screen.</Dim>
       </Box>
-      <Legend keys={[["c", "Claude default"], ["g", "Antigravity default"], ["u", "refresh"]]} />
+      <Legend keys={[["c", "Serve Claude"], ["g", "Serve Antigravity"], ["u", "refresh"]]} />
     </Box>
   );
 }

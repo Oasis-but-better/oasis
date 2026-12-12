@@ -26,7 +26,7 @@ export async function runTui(ctx: CliContext): Promise<number> {
   };
   let suspended = false;
 
-  const suspend = async (cmd: string, args: readonly string[]): Promise<Suspended> => {
+  const suspend = async (cmd: string, args: readonly string[], opts?: { cwd?: string }): Promise<Suspended> => {
     suspended = true;
     app?.unmount();
     await app?.waitUntilExit().catch(() => undefined);
@@ -38,7 +38,11 @@ export async function runTui(ctx: CliContext): Promise<number> {
     let interrupted = false;
     const onInt = () => void (interrupted = true);
     process.on("SIGINT", onInt);
-    const r = await ctx.runner.run("/bin/sh", ["-c", PAUSE, "sh", cmd, ...args], { inherit: true, timeoutMs: 60 * 60_000 });
+    const r = await ctx.runner.run("/bin/sh", ["-c", PAUSE, "sh", cmd, ...args], {
+      inherit: true,
+      timeoutMs: 60 * 60_000,
+      ...(opts?.cwd ? { cwd: opts.cwd } : {}),
+    });
     process.off("SIGINT", onInt);
     suspended = false;
     mount();

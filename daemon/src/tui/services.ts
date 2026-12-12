@@ -18,7 +18,7 @@ export interface Services {
   /** The screen on view (its name); jobs record it as their source. */
   screen: { current: string };
   /** Run a program in the plain terminal: the TUI steps aside and comes back after it exits. */
-  suspend(cmd: string, args: readonly string[]): Promise<Suspended>;
+  suspend(cmd: string, args: readonly string[], opts?: { cwd?: string }): Promise<Suspended>;
   exit(): void;
 }
 
@@ -28,7 +28,7 @@ export function jobContext(svc: Pick<Services, "ctx" | "suspend">, io: Io): CliC
   const runner: Runner = {
     async run(cmd, args, opts = {}) {
       if (!opts.inherit) return base.run(cmd, args, opts);
-      const r = await svc.suspend(cmd, args);
+      const r = await svc.suspend(cmd, args, opts.cwd ? { cwd: opts.cwd } : undefined);
       return { code: r.ok ? 0 : 1, stdout: "", stderr: r.ok ? "" : r.message };
     },
   };

@@ -13,8 +13,9 @@ import { autostartEnabled, jobLoaded } from "../cli/launchd.ts";
 import { UPDATE_LABEL } from "../cli/paths.ts";
 import { defaultProfile, PROFILES, profilePolicy, readPolicy, readState as readPowerState, type PowerPolicy, type Profile } from "../cli/power.ts";
 import { liveSlot, readState as readSlots, type AppState, type Slot } from "../cli/slots.ts";
-import { daemonSnapshot, listWorkspaces, workspaceCommand } from "../cli/wsStore.ts";
-import type { PostMergeReport, PrReviewSignal, WorkerCliStatus, Workspace, WorkspaceHostStatus } from "../contract/index.ts";
+import { daemonSnapshot, listWorkspaces, readHostSettings, workspaceCommand } from "../cli/wsStore.ts";
+import type { MachineHostStatus, PostMergeReport, PrReviewSignal, WorkerCliStatus, Workspace, WorkspaceHostStatus } from "../contract/index.ts";
+import type { HostServing } from "../workspace/hostsControl.ts";
 import { listDevices } from "../server/pairing.ts";
 import { Store } from "../store/index.ts";
 import { useJob } from "./services.ts";
@@ -92,25 +93,34 @@ export async function workspaceRows(ctx: CliContext): Promise<{
   workers?: WorkerCliStatus[];
   reviews: PrReviewSignal[];
   postMerges: PostMergeReport[];
+  serving: HostServing;
+  machineHostStatus: MachineHostStatus;
 }> {
   const snap = await daemonSnapshot(ctx);
   if (snap) {
+    const serving: HostServing = { claude: snap.settings.serve_claude === true, agy: snap.settings.serve_agy === true };
+    const activeCount = snap.workspaces.filter((w) => !w.archived).length;
     return {
       rows: snap.workspaces,
       source: "daemon",
       ...(snap.worker_clis ? { workers: snap.worker_clis } : {}),
       reviews: snap.pr_reviews ?? [],
       postMerges: snap.post_merges ?? [],
+      serving,
+      machineHostStatus: snap.host_status ?? { claude: { on: serving.claude, running: 0, total: activeCount }, agy: { on: serving.agy, running: false } },
     };
   }
   const rows = listWorkspaces(ctx);
-  const status = await createHostsControl(ctx).status(rows);
+  const serving = readHostSettings(ctx);
+  const status = await createHostsControl(ctx).status(rows, serving);
   const reviews = existsSync(join(ctx.paths.data, "oasis.db")) ? withStore(ctx, (s) => s.list<PrReviewSignal>("pr_reviews")) : [];
   return {
-    rows: rows.map((w) => ({ ...w, ...(status[w.id] ? { host_status: status[w.id] } : {}) })),
+    rows: rows.map((w) => ({ ...w, ...(status.workspaces[w.id] ? { host_status: status.workspaces[w.id] } : {}) })),
     source: "store",
     reviews,
     postMerges: [],
+    serving,
+    machineHostStatus: status.machine,
   };
 }
 
@@ -122,6 +132,8 @@ export async function dismissReviewSignal(ctx: CliContext, id: string): Promise<
 
 export interface AgentInfo {
   config: Config;
+  serving: HostServing;
+  machineHostStatus: MachineHostStatus;
   agyHost: string;
   workspaces: WorkspaceRow[];
   source: "daemon" | "store";
@@ -129,7 +141,7 @@ export interface AgentInfo {
 }
 
 export async function agentInfo(ctx: CliContext): Promise<AgentInfo> {
-  const { rows, source, workers } = await workspaceRows(ctx);
+  const { rows, source, workers, serving, machineHostStatus } = await workspaceRows(ctx);
   const agy = await runTool(ctx.runner, ctx.paths.userHome, "agy", ["remote-control", "status"], { timeoutMs: 20_000 });
   const agyHost = agy.notFound ? "agy not installed" : (agy.stdout.trim() || agy.stderr.trim() || `exit ${agy.code}`).split("\n")[0]!;
   const clis = await Promise.all(
@@ -141,7 +153,7 @@ export async function agentInfo(ctx: CliContext): Promise<AgentInfo> {
       return { id: c.id, label: c.label, installed: r.status !== "missing", signedIn: r.status === "ok", ...(v ? { version: v } : {}), hint: r.status === "ok" ? undefined : r.hint };
     }),
   );
-  return { config: readConfig(ctx.paths), agyHost, workspaces: rows.filter((w) => !w.archived), source, clis };
+  return { config: readConfig(ctx.paths), serving, machineHostStatus, agyHost, workspaces: rows.filter((w) => !w.archived), source, clis };
 }
 
 export interface UpdateInfo {
