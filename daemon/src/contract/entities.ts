@@ -507,6 +507,41 @@ export interface PostMergeReport {
   at: string;
 }
 
+export type FactorySandbox = "seatbelt" | "docker" | "no-sandbox";
+export type FactoryPhase = "queued" | "planning" | "implementing" | "reviewing" | "pr_open" | "merging" | "done" | "failed";
+
+export interface FactoryRun {
+  id: string;
+  workspace: string;
+  repo: string;
+  issue_number: number;
+  issue_title: string;
+  branch: string;
+  phase: FactoryPhase;
+  sandbox: FactorySandbox;
+  pr_number?: number;
+  pr_url?: string;
+  iterations: number;
+  last_log?: string;
+  error?: string;
+  started_at: string;
+  updated_at: string;
+}
+
+export interface FactoryLoopState {
+  id: string;
+  workspace: string;
+  repo: string;
+  running: boolean;
+  sandbox: FactorySandbox;
+  max_concurrency: number;
+  auto_merge: boolean;
+  iteration: number;
+  phase: "idle" | "planning" | "executing" | "merging";
+  last_error?: string;
+  updated_at: string;
+}
+
 /** Entities a `state` frame can upsert. */
 export interface EntityMap {
   workspace: Workspace;
@@ -535,6 +570,8 @@ export interface EntityMap {
   repo_env: RepoEnv;
   pr_review: PrReviewSignal;
   post_merge: PostMergeReport;
+  factory_run: FactoryRun;
+  factory_state: FactoryLoopState;
 }
 
 export type EntityName = keyof EntityMap;
@@ -543,5 +580,5 @@ export const ENTITY_NAMES = [
   "workspace", "host_status", "setting",
   "worker_cli", "tool", "readiness", "keep_awake", "machine_status", "github_login", "github_accounts", "github_repos",
   "repo_overview", "repo_prs", "gh_pr", "gh_asset", "repo_check", "fs_dir", "fs_file", "host_dir", "workspace_inspect", "workspace_status",
-  "repo_graph", "repo_commit", "repo_env", "pr_review", "post_merge",
+  "repo_graph", "repo_commit", "repo_env", "pr_review", "post_merge", "factory_run", "factory_state",
 ] as const satisfies readonly EntityName[];
