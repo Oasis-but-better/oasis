@@ -7,13 +7,13 @@ import { join } from "node:path";
 import type { MachineHostStatus, Workspace, WorkspaceHostStatus } from "../contract/index.ts";
 import type { HostServing, HostsControl, HostsStatusResult, OpenSessionResult } from "../workspace/hostsControl.ts";
 import type { Config } from "./config.ts";
-import { DEFAULT_PERMISSION_MODE, readConfig, skillsRepoPath } from "./config.ts";
+import { DEFAULT_PERMISSION_MODE, readConfig } from "./config.ts";
 import type { CliContext } from "./context.ts";
 import { installJob, jobEnv, removeJob } from "./launchd.ts";
 import type { PlistSpec } from "./launchd.ts";
 import { claudeLabel } from "./paths.ts";
 import { runTool } from "./runner.ts";
-import { allowClaudeAdditionalDir, trustAgyWorkspace, trustClaudeWorkspace } from "./trust.ts";
+import { trustAgyWorkspace, trustClaudeWorkspace } from "./trust.ts";
 
 /** What a host needs to know about a workspace: its id (the job name), folder and repo folders. */
 export interface WorkspaceEntry {
@@ -47,31 +47,11 @@ export function claudeHostSpec(ctx: CliContext, ws: WorkspaceEntry, config: Conf
   };
 }
 
-/** Trust & allow the root skills repo across Claude and Antigravity so every session can use/edit it. */
-export function trustSkillsForHosts(ctx: Pick<CliContext, "paths">, config: Config = readConfig(ctx.paths)): string[] {
-  const skillsDir = skillsRepoPath(ctx.paths, config);
-  if (!existsSync(skillsDir)) return [];
-  const errors: string[] = [];
-  for (const fn of [
-    () => trustClaudeWorkspace(ctx.paths.claudeJson, skillsDir),
-    () => allowClaudeAdditionalDir(ctx.paths.claudeSettings, skillsDir),
-    () => trustAgyWorkspace(ctx.paths.agySettings, skillsDir),
-  ]) {
-    try { fn(); } catch (e) { errors.push((e as Error).message); }
-  }
-  return errors;
-}
-
 /** Mark the folder trusted, write the plist, load it. */
 export async function enableClaudeHost(ctx: CliContext, ws: WorkspaceEntry, config: Config): Promise<{ ok: boolean; message: string }> {
   try {
     const { dir } = claudePlacement(ws);
     for (const p of new Set([ws.path, dir])) trustClaudeWorkspace(ctx.paths.claudeJson, p);
-    const skillsDir = skillsRepoPath(ctx.paths, config);
-    if (existsSync(skillsDir)) {
-      trustClaudeWorkspace(ctx.paths.claudeJson, skillsDir);
-      allowClaudeAdditionalDir(ctx.paths.claudeSettings, skillsDir);
-    }
   } catch (e) {
     return { ok: false, message: `${ws.name}: ${(e as Error).message}` };
   }
@@ -96,8 +76,6 @@ const AGY_DOWN = /not running|stopped|inactive/i;
 
 /** Make sure the one agy daemon runs: start it when `status` says it does not. */
 export async function ensureAgyRunning(ctx: CliContext): Promise<{ ok: boolean; message: string }> {
-  const skillsDir = skillsRepoPath(ctx.paths, readConfig(ctx.paths));
-  if (existsSync(skillsDir)) trustForAgy(ctx, skillsDir);
   const st = await runTool(ctx.runner, ctx.paths.userHome, "agy", ["remote-control", "status"], { timeoutMs: 20_000 });
   if (st.notFound) return { ok: false, message: "agy is not installed" };
   if (st.code === 0 && !AGY_DOWN.test(st.stdout + st.stderr)) return { ok: true, message: "agy host running" };

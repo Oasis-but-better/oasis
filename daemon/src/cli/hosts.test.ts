@@ -5,9 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Workspace } from "../contract/index.ts";
-import { claudeHostUrl, claudePlacement, createHostsControl, enableClaudeHost, ensureAgyRunning, trustSkillsForHosts } from "./hosts.ts";
-import type { Config } from "./config.ts";
-import { allowClaudeAdditionalDir } from "./trust.ts";
+import { claudeHostUrl, claudePlacement, createHostsControl } from "./hosts.ts";
 import type { Runner } from "./runner.ts";
 import { bad, fakeRunner, makeCtx, ok, tmpRoot } from "./testkit.ts";
 import { claudeLabel, hostLabelPrefix, resolvePaths } from "./paths.ts";
@@ -224,52 +222,5 @@ describe("openSession", () => {
     });
     const agySettings = JSON.parse(readFileSync(ctx.paths.agySettings, "utf8")) as { trustedWorkspaces?: string[] };
     expect(agySettings.trustedWorkspaces).toContain("/w/a");
-  });
-});
-
-describe("skills folder trust and additional directory permissions", () => {
-  it("allowClaudeAdditionalDir writes additionalDirectories and Read/Edit/Write/Bash rules idempotently with backup", () => {
-    const dir = root.dir();
-    const settingsFile = join(dir, ".claude", "settings.json");
-    mkdirSync(join(dir, ".claude"), { recursive: true });
-    writeFileSync(settingsFile, JSON.stringify({ model: "opus", permissions: { allow: ["Bash(git status)"] } }));
-
-    const skillsDir = join(dir, "skills");
-    expect(allowClaudeAdditionalDir(settingsFile, skillsDir)).toBe(true);
-    const parsed = JSON.parse(readFileSync(settingsFile, "utf8")) as {
-      model?: string;
-      permissions?: { additionalDirectories?: string[]; allow?: string[] };
-    };
-    expect(parsed.model).toBe("opus");
-    expect(parsed.permissions?.additionalDirectories).toEqual([skillsDir]);
-    expect(parsed.permissions?.allow).toEqual([
-      "Bash(git status)",
-      `Read(${skillsDir}/**)`,
-      `Edit(${skillsDir}/**)`,
-      `Write(${skillsDir}/**)`,
-      "Bash(oasis skills*)",
-    ]);
-    expect(existsSync(`${settingsFile}.oasis-backup`)).toBe(true);
-    expect(allowClaudeAdditionalDir(settingsFile, skillsDir)).toBe(false);
-  });
-
-  it("enableClaudeHost and ensureAgyRunning trust and allow ~/skills when it exists", async () => {
-    const ctx = makeCtx(root.dir(), fakeRunner((cmd, args) => {
-      if (cmd === "agy" && args[1] === "status") return ok("Daemon status: running\n");
-      return ok();
-    }));
-    mkdirSync(ctx.paths.skillsRepo, { recursive: true });
-
-    const cfg: Config = { version: 1, hosts: { claude: false, agy: false } };
-    expect(await enableClaudeHost(ctx, { name: "app", path: "/w/app" }, cfg)).toMatchObject({ ok: true });
-    expect(await ensureAgyRunning(ctx)).toMatchObject({ ok: true });
-    expect(trustSkillsForHosts(ctx, cfg)).toEqual([]);
-
-    const claudeJson = JSON.parse(readFileSync(ctx.paths.claudeJson, "utf8")) as { projects?: Record<string, { hasTrustDialogAccepted?: boolean }> };
-    expect(claudeJson.projects?.[ctx.paths.skillsRepo]?.hasTrustDialogAccepted).toBe(true);
-    const claudeSettings = JSON.parse(readFileSync(ctx.paths.claudeSettings, "utf8")) as { permissions?: { additionalDirectories?: string[] } };
-    expect(claudeSettings.permissions?.additionalDirectories).toContain(ctx.paths.skillsRepo);
-    const agySettings = JSON.parse(readFileSync(ctx.paths.agySettings, "utf8")) as { trustedWorkspaces?: string[] };
-    expect(agySettings.trustedWorkspaces).toContain(ctx.paths.skillsRepo);
   });
 });

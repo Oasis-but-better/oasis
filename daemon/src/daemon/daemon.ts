@@ -13,9 +13,8 @@ import type { Runner as GhRunner } from "../github/exec.ts";
 import { SETTINGS_ID, createRepoAndPrHandlers, execRunner, GitHub, GithubWatcher, RepoReader } from "../github/index.ts";
 import { createServer, createTailnet, type MachineInfo, type OasisServer, type Tailnet } from "../server/index.ts";
 import { Store } from "../store/index.ts";
-import { FileReader, WorkspaceManager, createEnvService, createWorkspaceHandlers, ensureSkillsWorkspace, healMovedWorkspaces, migrateHostSettings, readHostServing, type HostsControl } from "../workspace/index.ts";
+import { FileReader, WorkspaceManager, createEnvService, createWorkspaceHandlers, healMovedWorkspaces, migrateHostSettings, readHostServing, type HostsControl } from "../workspace/index.ts";
 import { readConfig, skillsRepoPath } from "../cli/config.ts";
-import { allowClaudeAdditionalDir, trustAgyWorkspace, trustClaudeWorkspace } from "../cli/trust.ts";
 import { resolvePaths } from "../cli/paths.ts";
 import { holdsAwake, readPolicy } from "../cli/power.ts";
 import type { Runner } from "../cli/runner.ts";
@@ -234,21 +233,6 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     githubLoginRef = githubLogin;
 
     const paths = resolvePaths({ ...process.env, ...(opts.userHome ? { OASIS_USER_HOME: opts.userHome } : {}) });
-    const skillsDir = skillsRepoPath(paths, readConfig(paths));
-    const skillsReg = await ensureSkillsWorkspace(store, skillsDir).catch(() => undefined);
-    if (existsSync(skillsDir) && (opts.cliRunner || opts.hosts)) {
-      for (const fn of [
-        () => trustClaudeWorkspace(paths.claudeJson, skillsDir),
-        () => allowClaudeAdditionalDir(paths.claudeSettings, skillsDir),
-        () => trustAgyWorkspace(paths.agySettings, skillsDir),
-      ]) {
-        try { fn(); } catch { /* best-effort */ }
-      }
-      const serving = readHostServing(store);
-      if (skillsReg?.created && opts.hosts && (serving.claude || serving.agy)) {
-        await opts.hosts.syncWorkspace(skillsReg.workspace, serving).catch(() => undefined);
-      }
-    }
     const postMerges = new Map<string, PostMergeReport>();
     const onPostMerge = (report: PostMergeReport) => { postMerges.set(report.id, report); };
     const isSkillsRepo = (repo: Repo): boolean => {

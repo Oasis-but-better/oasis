@@ -6,8 +6,7 @@ import type { CheckResult } from "./checks.ts";
 import { blockingFailures, fixesFor, runChecks } from "./checks.ts";
 import { defaultConfig, readConfig, skillsRepoPath, workspacesRoot, writeConfig } from "./config.ts";
 import type { CliContext } from "./context.ts";
-import { trustSkillsForHosts } from "./hosts.ts";
-import { readHostSettings, registerSkillsWorkspace, workspaceCommand } from "./wsStore.ts";
+import { readHostSettings, workspaceCommand } from "./wsStore.ts";
 import { autostartOn } from "./launchd.ts";
 import { daemonRunning, startDaemon, stopDaemon } from "./daemonctl.ts";
 import { defaultProfile, PROFILES, profilePolicy, readState, writePolicy } from "./power.ts";
@@ -92,8 +91,6 @@ async function skillsStep(ctx: CliContext, run: SetupRun): Promise<boolean> {
   if (existsSync(repo)) {
     const r = await runSkills(ctx, { repo, quiet: true });
     io.say(r.code === 0 ? `     skills linked from ${repo}` : `     skills link failed: ${r.output.split("\n").slice(-1)[0]}`);
-    trustSkillsForHosts(ctx);
-    await registerSkillsWorkspace(ctx, repo).catch(() => undefined);
   } else {
     io.say(`     no skills repo at ${repo}; clone it there, then run: oasis skills`);
   }
