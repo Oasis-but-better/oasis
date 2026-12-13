@@ -1,8 +1,12 @@
 {
-  "name": "oasis-cli",
-  "version": "0.0.0",
-  "private": true,
+  "name": "@oasis-but-better/oasis",
+  "version": "0.1.0",
+  "description": "Oasis Mac control plane and AFK Sandcastle software factory",
   "type": "module",
+  "files": [
+    "dist",
+    "scripts"
+  ],
   "engines": {
     "node": ">=25"
   },
@@ -24,9 +28,16 @@
     "vitest": "5.1.1"
   },
   "dependencies": {
+    "@clack/prompts": "^1.9.0",
+    "@effect/platform": "^0.95.0",
+    "@effect/platform-node": "^0.105.0",
+    "@standard-schema/spec": "^1.1.0",
+    "effect": "^3.22.6",
     "ink": "8.0.0",
     "react": "19.3.1",
+    "smol-toml": "^1.9.1",
     "ws": "8.23.0",
-    "yaml": "2.9.1"
+    "yaml": "2.9.1",
+    "zod": "^4.6.7"
   }
 }

@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
 import type { RawData } from "ws";
 import type {
-  AckFrame, ClientFrame, CommandName, GithubAccount, HelloFrame, KeepAwakeState, MachineHostStatus, MachineStatus, PostMergeReport, ReadinessCheck, ServerFrame, StateFrame, ToolStatus, TypedCommandFrame, WorkerCliStatus,
+  AckFrame, ClientFrame, CommandName, FactoryLoopState, GithubAccount, HelloFrame, KeepAwakeState, MachineHostStatus, MachineStatus, PostMergeReport, ReadinessCheck, ServerFrame, StateFrame, ToolStatus, TypedCommandFrame, WorkerCliStatus,
 } from "../contract/index.ts";
 import type { Workspace } from "../contract/index.ts";
 import { parseClientFrame } from "../contract/index.ts";
@@ -95,6 +95,7 @@ export interface ServerOptions {
   githubLogin?: () => string | undefined;
   githubAccounts?: () => GithubAccount[] | undefined;
   postMerges?: () => PostMergeReport[];
+  factoryStates?: () => FactoryLoopState[];
   tailnet?: Tailnet;
   /** False reads the tailnet identity without binding a tailnet listener (the dev daemon). Default true. */
   tailnetListen?: boolean;
@@ -162,10 +163,12 @@ export function createServer(opts: ServerOptions): OasisServer {
     const oasis = new Set(peers.map((p) => p.dns));
     const accounts = opts.githubAccounts?.();
     const postMerges = opts.postMerges?.();
+    const factoryStates = opts.factoryStates?.();
     const hostSt = opts.hostStatus?.();
     const extras = {
       ...(accounts ? { githubAccounts: accounts } : {}),
       ...(postMerges && postMerges.length > 0 ? { postMerges } : {}),
+      ...(factoryStates && factoryStates.length > 0 ? { factoryStates } : {}),
       ...(hostSt ? { hostStatus: hostSt } : {}),
       ...(identity
       ? {

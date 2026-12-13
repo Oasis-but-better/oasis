@@ -217,4 +217,12 @@ CREATE TABLE pr_reviews (id TEXT PRIMARY KEY, workspace TEXT, json TEXT NOT NULL
 CREATE INDEX pr_reviews_workspace ON pr_reviews (workspace);
 `,
   },
+  {
+    id: 11,
+    name: "factory_runs",
+    sql: `
+CREATE TABLE factory_runs (id TEXT PRIMARY KEY, workspace TEXT, json TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX factory_runs_workspace ON factory_runs (workspace);
+`,
+  },
 ];

@@ -10,8 +10,8 @@ import type { Clock } from "../core/interfaces.ts";
 import { MIGRATIONS } from "./schema.ts";
 import { redact, redactDeep } from "./redact.ts";
 
-export type EntityTable = "workspaces" | "repos" | "tasks" | "prs" | "plans" | "limits" | "settings" | "pr_reviews";
-const ENTITY_TABLES: readonly EntityTable[] = ["workspaces", "repos", "tasks", "prs", "plans", "limits", "settings", "pr_reviews"];
+export type EntityTable = "workspaces" | "repos" | "tasks" | "prs" | "plans" | "limits" | "settings" | "pr_reviews" | "factory_runs";
+const ENTITY_TABLES: readonly EntityTable[] = ["workspaces", "repos", "tasks", "prs", "plans", "limits", "settings", "pr_reviews", "factory_runs"];
 
 export interface StoreOptions {
   /** Data dir. Default: $OASIS_HOME or ~/.oasis. */

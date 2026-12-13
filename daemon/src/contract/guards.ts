@@ -108,6 +108,18 @@ const commandArgs: Record<Command["cmd"], V> = {
   }),
   "machine.display_off": isObj,
   "github.switch": shape({ login: githubLogin }),
+  "factory.start": shape({
+    workspace: str,
+    repo: str,
+    sandbox: opt(oneOf("seatbelt", "docker", "no-sandbox")),
+    max_concurrency: opt(int(1, 8)),
+    max_iterations: opt(int(1, 50)),
+    auto_merge: opt(bool),
+    model: opt(str),
+  }),
+  "factory.stop": shape({ workspace: str, repo: str }),
+  "factory.retry": shape({ id: str }),
+  "factory.merge": shape({ id: str }),
   "refresh": shape({ what: opt(arr(oneOf(...REFRESH_KINDS))) }),
 };
 

@@ -13,6 +13,7 @@ Run `oasis` with no arguments in a terminal to open the TUI: nine screens (Overv
 | Command | Does |
 |---|---|
 | `oasis` | The TUI (a terminal only). |
+| `oasis init [--yes]` | Guided `@clack/prompts` onboarding: checks tools, Seatbelt/Docker sandboxes, and offers setup for missing dependencies. |
 | `oasis setup` | Install and check tools (brew, node, git, gh, Tailscale, claude, agy), link skills, write `~/.oasis/config.json`, offer autostart, a power profile and the agent hosts. Safe to rerun. |
 | `oasis doctor` | Check tools, sign-ins, skills links, daemon, power, launchd jobs and disk. Exit 1 on a problem. |
 | `oasis update` | Upgrade tools, claude and agy, pull and re-link `~/skills` (git never prompts; gh's token is used when signed in), repoint launchd jobs whose node path is gone or pinned to a Homebrew Cellar version, update Oasis (restarts the daemon; the new build finishes the update itself, see `daemon/README.md`). A brew link-step error with the new version in place is a warning (`brew link --overwrite node`). `--schedule on\|off` runs it daily. |

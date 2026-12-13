@@ -15,7 +15,9 @@ import { pairLink, pairList, pairRevoke } from "./pair.ts";
 import type { CliContext, Io } from "./context.ts";
 import { runDoctor } from "./doctor.ts";
 import { runEnv } from "./envCmd.ts";
+import { runFactory } from "./factoryCmd.ts";
 import { runHosts } from "./hostsCmd.ts";
+import { runInit } from "./initCmd.ts";
 import { resolvePaths } from "./paths.ts";
 import { runPower } from "./power.ts";
 import { COMMAND_HELP } from "./help.ts";
@@ -31,6 +33,7 @@ export const HELP = `oasis: one-time Mac setup, power policy, updates, skills an
 
   oasis                      in a terminal: the TUI (every command below, on screens)
 
+  oasis init [--yes]         guided onboarding: check dependencies, sandbox drivers, and config
   oasis setup                install and check tools, link skills, write config, offer power and hosts
   oasis start [--foreground] start the daemon the iPhone app connects to (detached by default)
   oasis stop | restart | status
@@ -48,6 +51,7 @@ export const HELP = `oasis: one-time Mac setup, power policy, updates, skills an
   oasis hosts [status|enable|disable] [claude|agy]
                              serve Claude Code or Antigravity for this Mac (both when agent omitted)
   oasis power [status|set <profile>|rule ...|install|uninstall]
+  oasis factory [status|start <ws> <repo>|stop <ws> <repo>|retry <id>|merge <id>]
 `;
 
 export async function runCli(argv: readonly string[], ctx: CliContext): Promise<number> {
@@ -67,6 +71,8 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
   }
 
   switch (cmd) {
+    case "init":
+      return runInit(ctx, { yes: args.flags.has("--yes") || args.flags.has("-y") });
     case "setup":
       return (await runSetup(ctx)) ? 0 : 1;
     case "start":
@@ -118,6 +124,8 @@ export async function runCli(argv: readonly string[], ctx: CliContext): Promise<
       return runHosts(ctx, sub, arg);
     case "power":
       return runPower(ctx, args.positional.slice(1));
+    case "factory":
+      return runFactory(ctx, args);
     default:
       io.say(`unknown command: ${cmd}`);
       io.say(HELP);

@@ -1,6 +1,6 @@
 // Commands from the app. Source: docs/protocol.md.
 
-import type { WorkspaceHosts } from "./entities.ts";
+import type { FactorySandbox, WorkspaceHosts } from "./entities.ts";
 import type { KeepAwakeMode, MergeMethod, WorkerProvider } from "./common.ts";
 
 export type WorkspaceSource =
@@ -71,6 +71,10 @@ export type Command =
   | { cmd: "machine.display_off"; args: Record<string, never> }
   | { cmd: "github.switch"; args: { login: string } }
   | { cmd: "device.revoke"; args: { device: string; token?: string } }
+  | { cmd: "factory.start"; args: { workspace: string; repo: string; sandbox?: FactorySandbox; max_concurrency?: number; max_iterations?: number; auto_merge?: boolean; model?: string } }
+  | { cmd: "factory.stop"; args: { workspace: string; repo: string } }
+  | { cmd: "factory.retry"; args: { id: string } }
+  | { cmd: "factory.merge"; args: { id: string } }
   | { cmd: "refresh"; args: { what?: RefreshKind[] } };
 
 export type CommandName = Command["cmd"];
@@ -88,5 +92,7 @@ export const COMMAND_NAMES = [
   "repo.graph", "repo.commit",
   "workspace.status",
   "env.status", "env.reveal", "env.set", "env.template",
-  "machine.display_off", "github.switch", "device.revoke", "refresh",
+  "machine.display_off", "github.switch", "device.revoke",
+  "factory.start", "factory.stop", "factory.retry", "factory.merge",
+  "refresh",
 ] as const satisfies readonly CommandName[];

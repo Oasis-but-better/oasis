@@ -99,7 +99,7 @@ describe("navigation", () => {
   it("number keys and Tab switch screens; the legend shows; q quits", async () => {
     const h = start("overview", (ctx) => seed(ctx, "pebble", join(root.dir(), "user", "Workspaces", "pebble")));
     await until(() => h.frame().includes("Doctor"));
-    expect(h.frame()).toContain("1-9 screen");
+    expect(h.frame()).toContain("1-9,0 screen");
     await until(() => h.frame().includes("s start"));
     await h.press("3");
     await until(() => h.frame().includes("pebble"));
@@ -857,5 +857,42 @@ describe("jobs and quitting", () => {
     const r = await run;
     expect(r.code).not.toBe(0);
     expect(stopChildren()).toBe(0);
+  });
+
+  it("Factory screen renders, cycles sandbox/concurrency/auto-merge, and loads open GitHub issues", async () => {
+    const folder = join(root.dir(), "user", "Workspaces", "pebble");
+    const h = start("factory", (ctx) => {
+      mkdirSync(folder, { recursive: true });
+      const store = new Store({ dataDir: ctx.paths.data, clock: ctx.clock });
+      try {
+        store.upsert("workspaces", "pebble", {
+          id: "pebble",
+          name: "pebble",
+          folder,
+          repos: [{ id: "me/pebble", workspace: "pebble", path: folder, check: null, default_branch: "main" }],
+          archived: false,
+          managed: false,
+        }, "pebble");
+      } finally {
+        store.close();
+      }
+    }, undefined, "screen", (cmd, args) => {
+      if (cmd === "gh" && args[0] === "issue" && args[1] === "list") {
+        return ok(JSON.stringify([{ number: 12, title: "Add dark mode" }]));
+      }
+      return undefined;
+    });
+    await until(() => h.frame().includes("pebble / me/pebble"));
+    expect(h.frame()).toContain("pebble / me/pebble");
+    expect(h.frame()).toContain("sandbox=seatbelt");
+    await h.press("b");
+    await until(() => h.frame().includes("sandbox=docker"));
+    await h.press("c");
+    await until(() => h.frame().includes("concurrency=3"));
+    await h.press("a");
+    await until(() => h.frame().includes("auto-merge=off"));
+    await h.press("r");
+    await until(() => h.frame().includes("#12  Add dark mode"));
+    h.ui.unmount();
   });
 });

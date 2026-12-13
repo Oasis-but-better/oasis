@@ -2,7 +2,7 @@
 
 import type { Command } from "./commands.ts";
 import type {
-  EntityName, GithubAccount, KeepAwakeState, Machine, MachineHostStatus, MachineStatus, PairedDevice, PostMergeReport, PrReviewSignal, ReadinessCheck, Settings, TailnetDevice, TailnetOwner, ToolStatus, WorkerCliStatus, Workspace,
+  EntityName, FactoryLoopState, FactoryRun, GithubAccount, KeepAwakeState, Machine, MachineHostStatus, MachineStatus, PairedDevice, PostMergeReport, PrReviewSignal, ReadinessCheck, Settings, TailnetDevice, TailnetOwner, ToolStatus, WorkerCliStatus, Workspace,
 } from "./entities.ts";
 
 // ---- From the app ----
@@ -54,6 +54,10 @@ export interface SnapshotFrame {
   pr_reviews?: PrReviewSignal[];
   /** Latest post-merge cleanup reports per repo. */
   post_merges?: PostMergeReport[];
+  /** AFK Sandcastle factory runs. */
+  factory_runs?: FactoryRun[];
+  /** Active AFK factory loop states per repo. */
+  factory_states?: FactoryLoopState[];
 }
 
 export interface TailnetPeerInfo {

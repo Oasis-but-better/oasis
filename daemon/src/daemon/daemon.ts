@@ -9,6 +9,7 @@ import type {
 import { ACTIVE_PROVIDERS } from "../contract/index.ts";
 import { createBus, systemClock, type BusTopics, type Clock } from "../core/index.ts";
 import type { Bus } from "../core/index.ts";
+import { FactoryRunner, createFactoryHandlers } from "../factory/index.ts";
 import type { Runner as GhRunner } from "../github/exec.ts";
 import { SETTINGS_ID, createRepoAndPrHandlers, execRunner, GitHub, GithubWatcher, RepoReader } from "../github/index.ts";
 import { createServer, createTailnet, type MachineInfo, type OasisServer, type Tailnet } from "../server/index.ts";
@@ -251,10 +252,23 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       return { ok: res.code === 0, ...(res.code !== 0 ? { error: res.output || `exit ${res.code}` } : {}) };
     };
 
+    const factory = new FactoryRunner({
+      store,
+      bus,
+      gh,
+      clock,
+      isSkillsRepo,
+      skillsSync,
+      onPostMerge,
+      ...(opts.log ? { log: opts.log } : {}),
+    });
+    closers.push(async () => factory.close());
+
     const all = wrapCreateReplies([
       ...createWorkspaceHandlers({ manager: workspaces, ...(hosts ? { hosts } : {}) }),
       ...createRepoAndPrHandlers({ gh, repos, clock, isSkillsRepo, skillsSync, onPostMerge }),
       ...createSettingsHandlers(hosts),
+      ...createFactoryHandlers(factory),
       ...(opts.cliRunner ? createMachineHandlers(opts.cliRunner) : []),
       ...(opts.cliRunner && githubLogin
         ? createGithubAuthHandlers(createGithubAuth({ runner: opts.cliRunner, github: githubLogin }))
@@ -355,6 +369,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       workerClis: () => workerClis,
       tools: () => tools,
       readiness: () => readiness,
+      factoryStates: () => factory.listStates(),
       keepAwake: () => awake?.state,
       machineStatus: () => machineStatus,
       hostStatus: () => machineHostStatus ?? (opts.hosts ? {
