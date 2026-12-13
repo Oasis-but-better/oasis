@@ -337,11 +337,7 @@ export function Workspaces() {
         ) : null}
       </Box>
       {mode.k === "list" ? (
-<<<<<<< HEAD
-        <Legend keys={[["Enter", "actions"], ["n", "new"], ...(wsReviews[0] ? [["d", "dismiss review"] as [string, string]] : []), ["c", "Claude host"], ["g", "Antigravity host"], ["v", "env"], ["e", "rename"], ["a", ws?.archived ? "restore" : "archive"], ["x", "remove"], ["u", "refresh"]]} />
-=======
-        <Legend keys={[["Enter", "actions"], ["o", "open"], ["c", "run CLI"], ["v", "env"], ["n", "new"], ["e", "rename"], ["a", ws?.archived ? "restore" : "archive"], ["x", "remove"], ["u", "refresh"]]} />
->>>>>>> fc7c115 (tui: machine-level host serving switches, open session, and local CLI)
+        <Legend keys={[["Enter", "actions"], ["o", "open"], ["c", "run CLI"], ...(wsReviews[0] ? [["d", "dismiss review"] as [string, string]] : []), ["v", "env"], ["n", "new"], ["e", "rename"], ["a", ws?.archived ? "restore" : "archive"], ["x", "remove"], ["u", "refresh"]]} />
       ) : null}
     </Box>
   );
