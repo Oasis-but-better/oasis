@@ -6,9 +6,33 @@ import { existsSync, mkdirSync } from "node:fs";
 import type { CheckResult } from "./checks.ts";
 import { fixesFor, runChecks } from "./checks.ts";
 import { defaultConfig, readConfig, workspacesRoot, writeConfig } from "./config.ts";
-import type { CliContext } from "./context.ts";
+import type { CliContext, Io } from "./context.ts";
 import type { Runner } from "./runner.ts";
-import { runSetup } from "./setup.ts";
+import { SETUP_STEPS, type SetupRun } from "./setup.ts";
+
+function clackIo(): Io {
+  return {
+    say: (text = "") => {
+      const trimmed = text.trim();
+      if (trimmed) clack.log.message(trimmed);
+    },
+    async ask(q) {
+      const res = await clack.text({ message: q.trim().replace(/:\s*$/, "") });
+      if (clack.isCancel(res)) return "";
+      return res;
+    },
+    async secret(q) {
+      const res = await clack.password({ message: q.trim().replace(/:\s*$/, "") });
+      if (clack.isCancel(res)) return "";
+      return res;
+    },
+    async confirm(q, defaultYes = true) {
+      const res = await clack.confirm({ message: q.trim(), initialValue: defaultYes });
+      if (clack.isCancel(res)) return false;
+      return res;
+    },
+  };
+}
 
 export interface InitDepCheck {
   id: string;
@@ -25,7 +49,7 @@ export async function checkInitDeps(runner: Runner, platform: NodeJS.Platform = 
 }> {
   const checks = await runChecks(runner);
   const sb = platform === "darwin"
-    ? await runner.run("sandbox-exec", ["-n", "no-network", "/usr/bin/true"], { timeoutMs: 5_000 })
+    ? await runner.run("sandbox-exec", ["-p", "(version 1)(allow default)", "/usr/bin/true"], { timeoutMs: 5_000 })
     : { code: 1, stdout: "", stderr: "Seatbelt is macOS only", notFound: true };
   const dk = await runner.run("docker", ["info"], { timeoutMs: 10_000 });
   return {
@@ -96,8 +120,18 @@ export async function runInit(ctx: CliContext, opts: { yes?: boolean } = {}): Pr
       initialValue: false,
     });
     if (!clack.isCancel(fullSetup) && fullSetup) {
-      const ok = await runSetup(ctx);
-      if (!ok) return 1;
+      const remaining = SETUP_STEPS.filter((step) => step.id !== "tools" && step.id !== "config");
+      const clackCtx: CliContext = { ...ctx, io: clackIo() };
+      const run: SetupRun = { results: checks };
+      for (const step of remaining) {
+        clack.log.step(step.title);
+        const ok = await step.run(clackCtx, run);
+        if (!ok) {
+          clack.cancel("Setup stopped.");
+          return 1;
+        }
+      }
+      clack.log.info("Pair your iPhone with: oasis pair. Check any time with: oasis doctor");
     }
   }
 
