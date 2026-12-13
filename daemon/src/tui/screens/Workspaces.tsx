@@ -1,8 +1,10 @@
 // Workspaces: the list with each one's Claude and Antigravity hosts; new, rename, archive, remove.
 // Every write is the CLI's own: `oasis workspace|hosts`, or `workspace.update|archive|restore` through the daemon when it runs.
 
+import { existsSync } from "node:fs";
 import { Box, Text } from "ink";
 import { useEffect, useState } from "react";
+import { readConfig, skillsRepoPath } from "../../cli/config.ts";
 import { runCli } from "../../cli/main.ts";
 import { listGithubRepos, workspaceCommand } from "../../cli/wsStore.ts";
 import type { GithubRepo, PostMergeReport, PrReviewSignal, WorkspaceHostStatus } from "../../contract/index.ts";
@@ -36,8 +38,8 @@ type Mode =
 export type Harness = "claude" | "agy";
 
 /** Command spec for running a harness CLI locally in a workspace folder (suspended TUI). */
-export function localCliCommand(harness: Harness, folder: string): { cmd: string; args: string[]; cwd: string } {
-  return { cmd: harness, args: [], cwd: folder };
+export function localCliCommand(harness: Harness, folder: string, extraDirs: string[] = []): { cmd: string; args: string[]; cwd: string } {
+  return { cmd: harness, args: extraDirs.flatMap((d) => ["--add-dir", d]), cwd: folder };
 }
 
 function harnessChoices(last: Harness): { id: Harness; label: string }[] {
@@ -136,8 +138,9 @@ export function Workspaces() {
   };
   const runLocalCli = (w: WorkspaceRow, harness: Harness) => {
     setLastHarness(harness);
-    const spec = localCliCommand(harness, w.folder);
     void runJob(svc, `Run ${harness} in ${w.name}`, async (ctx) => {
+      const skillsDir = skillsRepoPath(ctx.paths, readConfig(ctx.paths));
+      const spec = localCliCommand(harness, w.folder, existsSync(skillsDir) ? [skillsDir] : []);
       const r = await ctx.runner.run(spec.cmd, spec.args, { cwd: spec.cwd, inherit: true });
       if (r.code !== 0) ctx.io.say(r.stderr.trim() || `${spec.cmd} exited ${r.code}`);
       return r.code === 0;

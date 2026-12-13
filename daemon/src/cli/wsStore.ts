@@ -14,8 +14,8 @@ import { GitHub } from "../github/gh.ts";
 import { hashToken, issueToken } from "../server/pairing.ts";
 import { Store } from "../store/index.ts";
 import { createSettingsHandlers } from "../daemon/handlers.ts";
-import { createWorkspaceHandlers, migrateHostSettings, readHostServing, WorkspaceManager, type HostServing } from "../workspace/index.ts";
-import { readConfig, workspacesRoot } from "./config.ts";
+import { createWorkspaceHandlers, ensureSkillsWorkspace, migrateHostSettings, readHostServing, WorkspaceManager, type HostServing } from "../workspace/index.ts";
+import { readConfig, skillsRepoPath, workspacesRoot } from "./config.ts";
 import type { CliContext } from "./context.ts";
 import { daemonRunning, portOf } from "./daemonctl.ts";
 import { createHostsControl } from "./hosts.ts";
@@ -38,6 +38,17 @@ function withStore<T>(ctx: CliContext, fn: (s: Store) => T): T {
 /** Machine-level host serving flags, migrating from legacy per-workspace `hosts` once if needed. */
 export function readHostSettings(ctx: CliContext): HostServing {
   return withStore(ctx, (s) => migrateHostSettings(s));
+}
+
+/** Auto-register `~/skills` as its own Oasis workspace when present on disk. */
+export async function registerSkillsWorkspace(ctx: Pick<CliContext, "paths"> & Partial<Pick<CliContext, "clock">>, skillsDir?: string): Promise<Workspace | undefined> {
+  const dir = skillsDir ?? skillsRepoPath(ctx.paths, readConfig(ctx.paths));
+  const store = new Store({ dataDir: ctx.paths.data, ...(ctx.clock ? { clock: ctx.clock } : {}) });
+  try {
+    return (await ensureSkillsWorkspace(store, dir))?.workspace;
+  } finally {
+    store.close();
+  }
 }
 
 /** Workspaces with their repos, as the daemon stores them. */

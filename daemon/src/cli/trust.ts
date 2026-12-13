@@ -59,3 +59,31 @@ export function trustAgyWorkspace(settingsFile: string, folder: string): boolean
   return true;
 }
 
+/**
+ * `~/.claude/settings.json`: add `dir` to `permissions.additionalDirectories` and allow Read/Edit/Write
+ * inside `dir` (plus `Bash(oasis skills*)`) so any Claude session can work with `~/skills`.
+ */
+export function allowClaudeAdditionalDir(settingsFile: string, dir: string): boolean {
+  const j = readJson(settingsFile);
+  const perms = (typeof j.permissions === "object" && j.permissions !== null && !Array.isArray(j.permissions) ? j.permissions : {}) as Json;
+  const addDirs = Array.isArray(perms.additionalDirectories) ? [...(perms.additionalDirectories as unknown[])] : [];
+  const allow = Array.isArray(perms.allow) ? [...(perms.allow as unknown[])] : [];
+
+  let changed = false;
+  if (!addDirs.includes(dir)) {
+    addDirs.push(dir);
+    changed = true;
+  }
+  for (const rule of [`Read(${dir}/**)`, `Edit(${dir}/**)`, `Write(${dir}/**)`, "Bash(oasis skills*)"]) {
+    if (!allow.includes(rule)) {
+      allow.push(rule);
+      changed = true;
+    }
+  }
+  if (!changed) return false;
+  const before = slurp(settingsFile);
+  j.permissions = { ...perms, additionalDirectories: addDirs, allow };
+  writeJson(settingsFile, j, before);
+  return true;
+}
+
