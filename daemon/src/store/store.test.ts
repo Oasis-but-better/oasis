@@ -146,7 +146,7 @@ describe("migration 7: thread_handoff", () => {
     expect(db.prepare("SELECT handoff_from FROM threads").get()).toEqual({ handoff_from: '{"machine":"m","thread":"t"}' });
     db.close();
     store = new Store({ dataDir: dir, clock: fixedClock(), knownSecrets: () => [] });
-    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(9);
+    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(MIGRATIONS.at(-1)!.id);
   });
 });
 
@@ -170,7 +170,7 @@ describe("migration 9: messages_agent", () => {
     ]);
     db.close();
     store = new Store({ dataDir: dir, clock: fixedClock(), knownSecrets: () => [] });
-    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(9);
+    expect((store.db.prepare("SELECT MAX(id) AS m FROM migrations").get() as { m: number }).m).toBe(MIGRATIONS.at(-1)!.id);
   });
 });
 

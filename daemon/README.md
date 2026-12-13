@@ -31,7 +31,7 @@ npx vitest run         # or: ../scripts/verify.sh --full
 
 ## State
 
-- `~/.oasis/config.json`: machine defaults only: `hosts` defaults, `claudePermissionMode` (default `acceptEdits`), `workspacesRoot`, `skillsRepo`.
+- `~/.oasis/config.json`: machine defaults only: `hosts` defaults, `claudePermissionMode` (default `acceptEdits`), `workspacesRoot`, `skillsRepo`, `reviewHook` (optional shell command run on a new human PR review or comment; off when unset; receives `OASIS_PR_NUMBER`, `OASIS_PR_BRANCH`, `OASIS_REPO`, `OASIS_WORKSPACE`, `OASIS_PR_URL`, `OASIS_COMMENT_URL`, `OASIS_COMMENT_AUTHOR`, `OASIS_COMMENT_BODY`, `OASIS_AGENT_MARKER`).
 - Workspaces, and each one's host choice (`hosts`), live in the daemon's store. `oasis workspace` and `oasis hosts` write there through the daemon's connection (token in `~/.oasis/cli-token`) when it runs, else directly (`cli/wsStore.ts`).
 - `~/.oasis/power.json`: the power policy.
 - `~/.oasis/data/oasis.db`: the daemon's store. `~/.oasis/logs/`: daemon, host and job logs. `~/.oasis/app/`: update slots.

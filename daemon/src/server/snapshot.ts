@@ -1,7 +1,7 @@
 // Builds the `snapshot` frame from the store's state tables.
 
 import type {
-  GithubAccount, KeepAwakeState, MachineStatus, PairedDevice, ReadinessCheck, Repo, Settings, SnapshotFrame, TailnetDevice, TailnetOwner, TailnetPeerInfo, ToolStatus, WorkerCliStatus, Workspace,
+  GithubAccount, KeepAwakeState, MachineStatus, PairedDevice, PostMergeReport, PrReviewSignal, ReadinessCheck, Repo, Settings, SnapshotFrame, TailnetDevice, TailnetOwner, TailnetPeerInfo, ToolStatus, WorkerCliStatus, Workspace,
 } from "../contract/index.ts";
 import { WORKER_PROVIDERS } from "../contract/index.ts";
 import type { Store } from "../store/index.ts";
@@ -39,6 +39,7 @@ export interface SnapshotExtras {
   owner?: TailnetOwner;
   devices?: TailnetDevice[];
   githubAccounts?: GithubAccount[];
+  postMerges?: PostMergeReport[];
 }
 
 /** Non-revoked tokens by device name. Hashes are left out. */
@@ -65,6 +66,7 @@ export function buildSnapshot(
     const repos = store.list<Repo>("repos", w.id);
     return { ...w, repos: repos.length > 0 ? repos : (w.repos ?? []) };
   });
+  const prReviews = store.list<PrReviewSignal>("pr_reviews");
   return {
     type: "snapshot",
     machine: {
@@ -90,5 +92,7 @@ export function buildSnapshot(
     ...(extras.owner ? { owner: extras.owner } : {}),
     ...(extras.devices ? { devices: extras.devices } : {}),
     paired: pairedDevices(store),
+    ...(prReviews.length > 0 ? { pr_reviews: prReviews } : {}),
+    ...(extras.postMerges && extras.postMerges.length > 0 ? { post_merges: extras.postMerges } : {}),
   };
 }

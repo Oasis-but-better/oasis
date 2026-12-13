@@ -180,4 +180,23 @@ enum Mapper {
             readAt: j["read_at"]?.string.flatMap(Wire.date)
         )
     }
+
+    static func prReview(_ j: JSON) -> PrReviewSignalInfo? {
+        guard let id = j["id"]?.string,
+              let workspace = j["workspace"]?.string,
+              let repo = j["repo"]?.string,
+              let prNumber = j["pr_number"]?.int else { return nil }
+        return PrReviewSignalInfo(
+            id: id,
+            workspace: workspace,
+            repo: repo,
+            prNumber: prNumber,
+            branch: j["branch"]?.string ?? "",
+            path: j["path"]?.string ?? "",
+            author: j["author"]?.string ?? "reviewer",
+            url: j["url"]?.string.flatMap(URL.init(string:)),
+            excerpt: j["excerpt"]?.string ?? "",
+            createdAt: j["created_at"]?.string.flatMap(Wire.date)
+        )
+    }
 }

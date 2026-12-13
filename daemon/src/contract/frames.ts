@@ -2,7 +2,7 @@
 
 import type { Command } from "./commands.ts";
 import type {
-  EntityName, GithubAccount, KeepAwakeState, Machine, MachineStatus, PairedDevice, ReadinessCheck, Settings, TailnetDevice, TailnetOwner, ToolStatus, WorkerCliStatus, Workspace,
+  EntityName, GithubAccount, KeepAwakeState, Machine, MachineStatus, PairedDevice, PostMergeReport, PrReviewSignal, ReadinessCheck, Settings, TailnetDevice, TailnetOwner, ToolStatus, WorkerCliStatus, Workspace,
 } from "./entities.ts";
 
 // ---- From the app ----
@@ -49,6 +49,10 @@ export interface SnapshotFrame {
   devices?: TailnetDevice[];
   /** Paired devices that are not revoked, agent run tokens excluded. */
   paired?: PairedDevice[];
+  /** Pending human PR review/comment signals. */
+  pr_reviews?: PrReviewSignal[];
+  /** Latest post-merge cleanup reports per repo. */
+  post_merges?: PostMergeReport[];
 }
 
 export interface TailnetPeerInfo {

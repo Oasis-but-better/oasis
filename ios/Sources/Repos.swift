@@ -408,6 +408,8 @@ private struct RepoSummaryRow: View {
         Row(icon: "github", title: repo.repoName,
             detail: o.map { ["\($0.counts?.open ?? $0.prs.count) open PRs", repoStatusLine($0.status)].joined(separator: "\n") }, detailLines: nil) {
             HStack(spacing: 8) {
+                let revCount = store.prReviews(for: ws.ref, repo: repo).count
+                if revCount > 0 { Tag(text: "\(revCount) review", color: T.warning) }
                 if let env = ws.repoEnv[repo], env.set < env.total { Tag(text: "Env \(env.set)/\(env.total)", color: T.warning) }
                 if o == nil { ProgressView().controlSize(.small) } else { Chevron() }
             }
@@ -434,8 +436,29 @@ private struct RepoDetail: View {
 
     var body: some View {
         let o = store.repoOverview(ws.ref, repo)
+        let reviews = store.prReviews(for: ws.ref, repo: repo)
         VStack(alignment: .leading, spacing: 26) {
             header(o)
+            if !reviews.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionLabel(text: "Reviews")
+                    Card {
+                        ForEach(Array(reviews.enumerated()), id: \.element.id) { i, r in
+                            if i > 0 { Hairline() }
+                            Row(icon: "chat-bubble",
+                                title: "Review comment from @\(r.author) on #\(r.prNumber)",
+                                detail: r.excerpt.isEmpty ? nil : r.excerpt,
+                                detailLines: 2,
+                                iconColor: T.warning) {
+                                Button("Dismiss") { store.dismissPrReview(r, on: ws.machine) }
+                                    .font(.sans(13, .semibold))
+                                    .foregroundStyle(T.accent)
+                                    .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
             gitActions(o)
             localTests()
             if let o {

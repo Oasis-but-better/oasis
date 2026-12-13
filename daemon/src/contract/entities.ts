@@ -473,6 +473,33 @@ export interface RepoEnv {
   read_at: string;
 }
 
+export interface PrReviewSignal {
+  id: string;
+  workspace: string;
+  repo: string;
+  pr_number: number;
+  branch: string;
+  /** PR worktree path if any, else the repo path. */
+  path: string;
+  author: string;
+  url: string;
+  excerpt: string;
+  created_at: string;
+}
+
+export interface PostMergeReport {
+  id: string;
+  workspace: string;
+  repo: string;
+  pr_number: number;
+  branch: string;
+  removed: string[];
+  kept: { item: string; reason: string }[];
+  default_updated: boolean;
+  skills_synced?: boolean;
+  at: string;
+}
+
 /** Entities a `state` frame can upsert. */
 export interface EntityMap {
   workspace: Workspace;
@@ -498,6 +525,8 @@ export interface EntityMap {
   repo_graph: RepoGraphPage;
   repo_commit: RepoCommitDetail;
   repo_env: RepoEnv;
+  pr_review: PrReviewSignal;
+  post_merge: PostMergeReport;
 }
 
 export type EntityName = keyof EntityMap;
@@ -506,5 +535,5 @@ export const ENTITY_NAMES = [
   "workspace", "setting",
   "worker_cli", "tool", "readiness", "keep_awake", "machine_status", "github_login", "github_accounts", "github_repos",
   "repo_overview", "repo_prs", "gh_pr", "gh_asset", "repo_check", "fs_dir", "fs_file", "host_dir", "workspace_inspect", "workspace_status",
-  "repo_graph", "repo_commit", "repo_env",
+  "repo_graph", "repo_commit", "repo_env", "pr_review", "post_merge",
 ] as const satisfies readonly EntityName[];

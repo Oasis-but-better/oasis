@@ -28,7 +28,7 @@ Run `oasis` with no arguments in a terminal to open the TUI: nine screens (Overv
 | `oasis start [--foreground]`, `stop`, `restart`, `status`, `logs`, `autostart on\|off` | The daemon the iPhone app connects to. |
 | `oasis pair [--list] [--revoke <id>]` | Tailscale QR link for the iPhone app, paired devices. |
 
-The app renders PR descriptions and Markdown files with their images. Private GitHub images come through the daemon's `gh.asset` read, signed in as the Mac's `gh` account ([docs/protocol.md](docs/protocol.md)).
+The app renders PR descriptions and Markdown files with their images. Private GitHub images come through the daemon's `gh.asset` read, signed in as the Mac's `gh` account ([docs/protocol.md](docs/protocol.md)). The daemon watches tracked GitHub repos with conditional requests (`If-None-Match`) to surface human PR reviews/comments (`pr_review`, with optional `reviewHook` in `~/.oasis/config.json`, off by default) and safely clean up merged branches/worktrees and fast-forward default branches (plus re-link `~/skills` when it merges).
 
 Cloning a repo (`workspace new --repo`, the app, the TUI) copies each ignored `.env.example` (or `.env.sample`, `.env.template`) to `.env` with mode 600 when no `.env` exists. Values live only in that file on each Mac: never in the database, config, logs or the daemon's frames, except the answer to the app's own reveal request. In the TUI, key `v` on a workspace opens Environment.
 

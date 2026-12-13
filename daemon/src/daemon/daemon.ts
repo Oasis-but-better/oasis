@@ -1,22 +1,24 @@
 // Composition root for the Oasis daemon: the server the iPhone app connects to.
 
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type {
-  Workspace, WorkspaceHostStatus, KeepAwakeState, MachineStatus, ReadinessCheck, Settings, ToolStatus, WorkerCliStatus, WorkerProvider,
+  PostMergeReport, Repo, Workspace, WorkspaceHostStatus, KeepAwakeState, MachineStatus, ReadinessCheck, Settings, ToolStatus, WorkerCliStatus, WorkerProvider,
 } from "../contract/index.ts";
 import { ACTIVE_PROVIDERS } from "../contract/index.ts";
 import { createBus, systemClock, type BusTopics, type Clock } from "../core/index.ts";
 import type { Bus } from "../core/index.ts";
 import type { Runner as GhRunner } from "../github/exec.ts";
-import { SETTINGS_ID, createRepoAndPrHandlers, execRunner, GitHub, RepoReader } from "../github/index.ts";
+import { SETTINGS_ID, createRepoAndPrHandlers, execRunner, GitHub, GithubWatcher, RepoReader } from "../github/index.ts";
 import { createServer, createTailnet, type MachineInfo, type OasisServer, type Tailnet } from "../server/index.ts";
 import { Store } from "../store/index.ts";
 import { FileReader, WorkspaceManager, createEnvService, createWorkspaceHandlers, healMovedWorkspaces, type HostsControl } from "../workspace/index.ts";
+import { readConfig, skillsRepoPath } from "../cli/config.ts";
 import { resolvePaths } from "../cli/paths.ts";
 import { holdsAwake, readPolicy } from "../cli/power.ts";
 import type { Runner } from "../cli/runner.ts";
+import { runSkills } from "../cli/skillsCmd.ts";
 import type { AppFs } from "./desktopApps.ts";
 import { createEnvSummaries } from "./envSummaries.ts";
 import { createGithubAuth } from "./githubAuth.ts";
@@ -219,9 +221,28 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       : undefined;
     githubLoginRef = githubLogin;
 
+    const paths = resolvePaths({ ...process.env, ...(opts.userHome ? { OASIS_USER_HOME: opts.userHome } : {}) });
+    const postMerges = new Map<string, PostMergeReport>();
+    const onPostMerge = (report: PostMergeReport) => { postMerges.set(report.id, report); };
+    const isSkillsRepo = (repo: Repo): boolean => {
+      try {
+        const target = skillsRepoPath(paths, readConfig(paths));
+        const real = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
+        return real(repo.path) === real(target);
+      } catch {
+        return false;
+      }
+    };
+    const skillsSync = async (): Promise<{ ok: boolean; error?: string }> => {
+      if (!opts.cliRunner) return { ok: false, error: "no cliRunner" };
+      const noopIo = { say: () => {}, ask: async () => "", secret: async () => "", confirm: async () => false };
+      const res = await runSkills({ runner: opts.cliRunner, paths, env: process.env, io: noopIo }, { quiet: true });
+      return { ok: res.code === 0, ...(res.code !== 0 ? { error: res.output || `exit ${res.code}` } : {}) };
+    };
+
     const all = wrapCreateReplies([
       ...createWorkspaceHandlers({ manager: workspaces, ...(hosts ? { hosts } : {}) }),
-      ...createRepoAndPrHandlers({ gh, repos, clock }),
+      ...createRepoAndPrHandlers({ gh, repos, clock, isSkillsRepo, skillsSync, onPostMerge }),
       ...createSettingsHandlers(),
       ...(opts.cliRunner ? createMachineHandlers(opts.cliRunner) : []),
       ...(opts.cliRunner && githubLogin
@@ -326,8 +347,24 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       keepAwake: () => awake?.state,
       machineStatus: () => machineStatus,
       decorateWorkspace: decorate,
+      postMerges: () => [...postMerges.values()],
       ...(githubLogin ? { githubLogin: githubLogin.get, githubAccounts: githubLogin.accounts } : {}),
     });
+
+    const watcher = new GithubWatcher({
+      store,
+      bus,
+      gh,
+      repos,
+      clock,
+      isSkillsRepo,
+      skillsSync,
+      getReviewHook: () => { try { return readConfig(paths).reviewHook; } catch { return undefined; } },
+      onPostMerge,
+      ...(opts.log ? { log: opts.log } : {}),
+    });
+    void watcher.pollOnce().catch(() => undefined);
+    stops.push(watcher.start());
 
     if (opts.cliRunner) {
       void readStatus().catch(() => undefined);

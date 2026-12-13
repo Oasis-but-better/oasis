@@ -436,6 +436,40 @@ describe("workspaces", () => {
     expect(listWorkspaces(h.ctx).map((w) => w.folder)).toEqual([folder]);
     h.ui.unmount();
   });
+
+  it("shows pending PR review signal on Workspaces and dismisses it with d", async () => {
+    const h = start("workspaces", (ctx) => {
+      seed(ctx, "pebble", join(root.dir(), "user", "Workspaces", "pebble"));
+      const s = new Store({ dataDir: ctx.paths.data, clock: ctx.clock });
+      try {
+        s.upsert("pr_reviews", "pebble|you/pebble|42|ic-1", {
+          id: "pebble|you/pebble|42|ic-1",
+          workspace: "pebble",
+          repo: "you/pebble",
+          pr_number: 42,
+          branch: "feat/x",
+          path: join(root.dir(), "user", "Workspaces", "pebble"),
+          author: "alice",
+          url: "https://github.com/you/pebble/pull/42#issuecomment-1",
+          excerpt: "Fix typo",
+          created_at: "2026-12-12T10:00:00Z",
+        }, "pebble");
+      } finally {
+        s.close();
+      }
+    });
+    await until(() => h.frame().includes("[1 rev]") && h.frame().includes("Review #42 @alice: Fix typo"));
+    await h.press("d");
+    await until(() => h.svc.jobs.get().status === "ok");
+    await until(() => !h.frame().includes("[1 rev]"));
+    const s = new Store({ dataDir: h.ctx.paths.data, clock: h.ctx.clock });
+    try {
+      expect(s.list("pr_reviews")).toEqual([]);
+    } finally {
+      s.close();
+    }
+    h.ui.unmount();
+  });
 });
 
 describe("new workspace: repo picker", () => {

@@ -286,6 +286,10 @@ final class LiveSync {
         s.owner = snap["owner"] ?? s.owner
         s.githubAccounts = snap["github_accounts"] ?? s.githubAccounts
         s.devices = snap["devices"] ?? s.devices
+        s.prReviews = [:]
+        for r in snap["pr_reviews"]?.array ?? [] {
+            if let rid = r["id"]?.string { s.prReviews[rid] = r }
+        }
         states[m] = s
         cache.saveState(s, machine: m)
     }
@@ -321,6 +325,8 @@ final class LiveSync {
             s.githubAccounts = value
         case "devices":
             s.devices = value
+        case "pr_review":
+            if let value, value != .null { s.prReviews[id] = value } else { s.prReviews.removeValue(forKey: id) }
         default:
             return
         }
@@ -566,6 +572,7 @@ final class LiveSync {
         var versions: [String: String] = [:]
         var owner: TailnetOwner?
         var ghAccounts: [String: [GithubAccount]] = [:]
+        var prReviews: [String: [PrReviewSignalInfo]] = [:]
         var devices: [String: TailnetDevice] = [:]
 
         for pm in machines {
@@ -590,6 +597,7 @@ final class LiveSync {
             versions[pm.id] = s.machineVersion ?? pm.version
             if owner == nil, let o = s.owner.flatMap(Mapper.owner) { owner = o }
             if let a = s.githubAccounts?.array { ghAccounts[pm.id] = a.compactMap(Mapper.githubAccount) }
+            prReviews[pm.id] = s.prReviews.values.compactMap(Mapper.prReview).sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
             for d in (s.devices?.array ?? []).compactMap(Mapper.device) {
                 // Each Mac sees the same tailnet; keep what any Mac says is online or connected.
                 if var old = devices[d.id] {
@@ -631,6 +639,7 @@ final class LiveSync {
         store.machineVersion = versions
         store.tailnetOwner = owner
         store.machineGithubAccounts = ghAccounts
+        store.machinePrReviews = prReviews
         store.tailnetDevices = devices.values.sorted { a, b in
             if a.online != b.online { return a.online }
             return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending

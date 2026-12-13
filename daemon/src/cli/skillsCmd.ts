@@ -20,7 +20,7 @@ export interface SkillsOptions {
 }
 
 /** Run the linker. Returns its exit code; the output goes to `io` unless `quiet`. */
-export async function runSkills(ctx: CliContext, opts: SkillsOptions = {}): Promise<{ code: number; output: string }> {
+export async function runSkills(ctx: Pick<CliContext, "runner" | "paths" | "env" | "io">, opts: SkillsOptions = {}): Promise<{ code: number; output: string }> {
   const mode = MODES[opts.mode ?? "install"];
   if (!mode) {
     ctx.io.say("usage: oasis skills [install|--check|--uninstall] [--repo <path>]");

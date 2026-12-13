@@ -49,6 +49,7 @@ export type Command =
     }
   | { cmd: "pr.merge"; args: { workspace: string; repo: string; number: number; method?: MergeMethod; delete_branch?: boolean } }
   | { cmd: "pr.close"; args: { workspace: string; repo: string; number: number; delete_branch?: boolean } }
+  | { cmd: "pr.review_ack"; args: { id: string } }
   | { cmd: "repo.overview"; args: { workspace: string; repo: string; fresh?: boolean } }
   | { cmd: "repo.prs"; args: { workspace: string; repo: string; state: "open" | "merged" | "closed"; cursor?: string; fresh?: boolean } }
   | { cmd: "pr.view"; args: { workspace: string; repo: string; number: number; fresh?: boolean } }
@@ -78,7 +79,7 @@ export const COMMAND_NAMES = [
   "repo.add", "repo.attach_github", "repo.remove",
   "repo.fetch", "repo.pull", "repo.checkout", "repo.run_check",
   "settings.update",
-  "pr.merge", "pr.close",
+  "pr.merge", "pr.close", "pr.review_ack",
   "repo.overview", "repo.prs", "pr.view", "github.repos", "gh.asset",
   "fs.browse", "fs.list", "fs.read",
   "repo.graph", "repo.commit",
