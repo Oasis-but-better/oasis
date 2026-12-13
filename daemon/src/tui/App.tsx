@@ -8,6 +8,7 @@ import { Box, Text, measureElement, useInput, useStdout, type DOMElement } from 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { daemonRunning } from "../cli/daemonctl.ts";
 import { Agents } from "./screens/Agents.tsx";
+import { Factory } from "./screens/Factory.tsx";
 import { Logs } from "./screens/Logs.tsx";
 import { Overview } from "./screens/Overview.tsx";
 import { Pairing } from "./screens/Pairing.tsx";
@@ -29,11 +30,12 @@ export const SCREENS = [
   { id: "power", name: "Power", View: Power },
   { id: "pairing", name: "Pairing", View: Pairing },
   { id: "logs", name: "Logs", View: Logs },
+  { id: "factory", name: "Factory", View: Factory },
 ] as const;
 
 export type ScreenId = (typeof SCREENS)[number]["id"];
 
-const GLOBAL_KEYS: Keys = [["1-9", "screen"], ["Tab", "next"], ["q", "quit"]];
+const GLOBAL_KEYS: Keys = [["1-9,0", "screen"], ["Tab", "next"], ["q", "quit"]];
 const MENU_KEYS: Keys = [["↑↓", "move"], ["Enter", "open"]];
 const NAV_WIDTH = 16;
 
@@ -106,8 +108,9 @@ function Shell({ initial, onScreen, size: fixed, focus: start = "menu" }: { init
     (input, key) => {
       if (input === "q") return quit();
       const n = Number(input);
-      // A number or Tab picks a screen and goes into it.
-      if (Number.isInteger(n) && n >= 1 && n <= SCREENS.length) return (setIndex(n - 1), setFocus("screen"));
+      // 1-9 or 0 picks a screen (0 -> 10th screen Factory) and goes into it.
+      if (input === "0" && SCREENS.length >= 10) return (setIndex(9), setFocus("screen"));
+      if (Number.isInteger(n) && n >= 1 && n <= Math.min(9, SCREENS.length)) return (setIndex(n - 1), setFocus("screen"));
       if (key.tab) return (setIndex(index + (key.shift ? -1 : 1)), setFocus("screen"));
       const page = Math.max(1, Math.floor(body / 2));
       if (key.pageDown) return setOffset((o) => Math.min(maxOffset, o + page));

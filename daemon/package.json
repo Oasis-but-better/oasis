@@ -1,8 +1,12 @@
 {
-  "name": "oasis-cli",
-  "version": "0.0.0",
-  "private": true,
+  "name": "@oasis-but-better/oasis",
+  "version": "0.1.0",
+  "description": "Oasis Mac control plane and AFK Sandcastle software factory",
   "type": "module",
+  "files": [
+    "dist",
+    "scripts"
+  ],
   "engines": {
     "node": ">=25"
   },

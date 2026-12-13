@@ -14,7 +14,7 @@ import { UPDATE_LABEL } from "../cli/paths.ts";
 import { defaultProfile, PROFILES, profilePolicy, readPolicy, readState as readPowerState, type PowerPolicy, type Profile } from "../cli/power.ts";
 import { liveSlot, readState as readSlots, type AppState, type Slot } from "../cli/slots.ts";
 import { daemonSnapshot, listWorkspaces, readHostSettings, workspaceCommand } from "../cli/wsStore.ts";
-import type { MachineHostStatus, PostMergeReport, PrReviewSignal, WorkerCliStatus, Workspace, WorkspaceHostStatus } from "../contract/index.ts";
+import type { FactoryLoopState, FactoryRun, MachineHostStatus, PostMergeReport, PrReviewSignal, WorkerCliStatus, Workspace, WorkspaceHostStatus } from "../contract/index.ts";
 import type { HostServing } from "../workspace/hostsControl.ts";
 import { listDevices } from "../server/pairing.ts";
 import { Store } from "../store/index.ts";
@@ -189,4 +189,36 @@ export async function powerInfo(ctx: CliContext): Promise<PowerInfo> {
   const policy = saved ?? profilePolicy(defaultProfile(kind));
   const same = (p: Profile) => JSON.stringify(profilePolicy(p)) === JSON.stringify(policy);
   return { policy, saved: saved !== undefined, profile: PROFILES.find(same) ?? "custom", kind };
+}
+
+export interface FactoryInfo {
+  daemonUp: boolean;
+  workspaces: Workspace[];
+  states: FactoryLoopState[];
+  runs: FactoryRun[];
+}
+
+export async function factoryData(ctx: CliContext): Promise<FactoryInfo> {
+  const snap = await daemonSnapshot(ctx);
+  if (snap) {
+    return {
+      daemonUp: true,
+      workspaces: snap.workspaces.filter((w) => !w.archived),
+      states: snap.factory_states ?? [],
+      runs: snap.factory_runs ?? [],
+    };
+  }
+  const workspaces = listWorkspaces(ctx).filter((w) => !w.archived);
+  const runs = existsSync(join(ctx.paths.data, "oasis.db")) ? withStore(ctx, (s) => s.list<FactoryRun>("factory_runs")) : [];
+  return { daemonUp: false, workspaces, states: [], runs };
+}
+
+export async function repoOpenIssues(ctx: CliContext, repoId: string, cwd: string): Promise<{ number: number; title: string }[]> {
+  const r = await ctx.runner.run("gh", ["issue", "list", "-R", repoId, "--state", "open", "--limit", "15", "--json", "number,title"], { cwd, timeoutMs: 20_000 });
+  if (r.code !== 0) return [];
+  try {
+    return JSON.parse(r.stdout || "[]") as { number: number; title: string }[];
+  } catch {
+    return [];
+  }
 }
