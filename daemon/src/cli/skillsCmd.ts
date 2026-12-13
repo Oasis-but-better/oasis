@@ -5,8 +5,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readConfig, skillsRepoPath } from "./config.ts";
 import type { CliContext } from "./context.ts";
-import { trustSkillsForHosts } from "./hosts.ts";
-import { registerSkillsWorkspace } from "./wsStore.ts";
 
 /** `daemon/scripts/skills-link.sh`, from `daemon/{src,dist}/cli/`. */
 export const SKILLS_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "scripts", "skills-link.sh");
@@ -35,9 +33,5 @@ export async function runSkills(ctx: Pick<CliContext, "runner" | "paths" | "env"
   });
   const output = (r.stdout + r.stderr).trimEnd();
   if (!opts.quiet && output) for (const l of output.split("\n")) ctx.io.say(l);
-  if ((opts.mode ?? "install") === "install" && r.code === 0) {
-    trustSkillsForHosts(ctx);
-    await registerSkillsWorkspace(ctx, repo).catch(() => undefined);
-  }
   return { code: r.code, output };
 }

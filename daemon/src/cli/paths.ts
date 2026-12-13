@@ -46,7 +46,6 @@ export interface Paths {
   launchDaemons: string;
   binDir: string;
   claudeJson: string;
-  claudeSettings: string;
   agySettings: string;
   trash: string;
 }
@@ -92,7 +91,6 @@ export function resolvePaths(env: NodeJS.ProcessEnv = process.env): Paths {
     launchDaemons: env.OASIS_HOME ? join(env.OASIS_HOME, "LaunchDaemons") : "/Library/LaunchDaemons",
     binDir: join(userHome, ".local", "bin"),
     claudeJson: join(userHome, ".claude.json"),
-    claudeSettings: join(userHome, ".claude", "settings.json"),
     agySettings: join(userHome, ".gemini", "antigravity-cli", "settings.json"),
     trash: join(userHome, ".Trash"),
   };

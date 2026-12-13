@@ -16,7 +16,7 @@ Run `oasis` with no arguments in a terminal to open the TUI: nine screens (Overv
 | `oasis setup` | Install and check tools (brew, node, git, gh, Tailscale, claude, agy), link skills, write `~/.oasis/config.json`, offer autostart, a power profile and the agent hosts. Safe to rerun. |
 | `oasis doctor` | Check tools, sign-ins, skills links, daemon, power, launchd jobs and disk. Exit 1 on a problem. |
 | `oasis update` | Upgrade tools, claude and agy, pull and re-link `~/skills` (git never prompts; gh's token is used when signed in), repoint launchd jobs whose node path is gone or pinned to a Homebrew Cellar version, update Oasis (restarts the daemon; the new build finishes the update itself, see `daemon/README.md`). A brew link-step error with the new version in place is a warning (`brew link --overwrite node`). `--schedule on\|off` runs it daily. |
-| `oasis skills [install\|--check\|--uninstall] [--repo <path>]` | Link skills into Claude Code, Antigravity and Codex, register `~/skills` as an Oasis workspace, and grant Claude/Antigravity permission to read/edit it across all workspaces. Default repo `~/skills`. |
+| `oasis skills [install\|--check\|--uninstall] [--repo <path>]` | Link skills into Claude Code, Antigravity and Codex. Default repo `~/skills`. |
 | `oasis workspace new <name> [--repo owner/name ...] [--create owner/name]` | Create `~/Workspaces/<name>`, clone repos (fork those you do not own). |
 | `oasis workspace add <path>` / `list` / `remove <name> [--delete]` | Register, list, unregister a folder. `--delete` moves the folder to the Trash. |
 | `oasis env [<workspace> [<repo>]]` | Per repo: how many keys of its `.env` are set, and which are missing. With a repo, each key as `set`, `missing` or `template only`. |

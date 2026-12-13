@@ -430,8 +430,7 @@ describe("workspaces", () => {
 
   it("c runs CLI locally in ws.folder via suspend and constructs the right command", async () => {
     expect(localCliCommand("claude", "/w/pebble")).toEqual({ cmd: "claude", args: [], cwd: "/w/pebble" });
-    expect(localCliCommand("claude", "/w/pebble", ["/u/skills"])).toEqual({ cmd: "claude", args: ["--add-dir", "/u/skills"], cwd: "/w/pebble" });
-    expect(localCliCommand("agy", "/w/pebble", ["/u/skills"])).toEqual({ cmd: "agy", args: ["--add-dir", "/u/skills"], cwd: "/w/pebble" });
+    expect(localCliCommand("agy", "/w/pebble")).toEqual({ cmd: "agy", args: [], cwd: "/w/pebble" });
 
     const folder = join(root.dir(), "user", "Workspaces", "pebble");
     const h = start("workspaces", (ctx) => seed(ctx, "pebble", folder));
