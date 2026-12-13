@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
 import type { RawData } from "ws";
 import type {
-  AckFrame, ClientFrame, CommandName, GithubAccount, HelloFrame, KeepAwakeState, MachineStatus, PostMergeReport, ReadinessCheck, ServerFrame, StateFrame, ToolStatus, TypedCommandFrame, WorkerCliStatus,
+  AckFrame, ClientFrame, CommandName, GithubAccount, HelloFrame, KeepAwakeState, MachineHostStatus, MachineStatus, PostMergeReport, ReadinessCheck, ServerFrame, StateFrame, ToolStatus, TypedCommandFrame, WorkerCliStatus,
 } from "../contract/index.ts";
 import type { Workspace } from "../contract/index.ts";
 import { parseClientFrame } from "../contract/index.ts";
@@ -89,6 +89,7 @@ export interface ServerOptions {
   readiness?: () => ReadinessCheck[];
   keepAwake?: () => KeepAwakeState | undefined;
   machineStatus?: () => MachineStatus | undefined;
+  hostStatus?: () => MachineHostStatus | undefined;
   /** Adds `host_status` to a workspace on its way to the app (snapshot and `workspace` state). */
   decorateWorkspace?: (w: Workspace) => Workspace;
   githubLogin?: () => string | undefined;
@@ -161,9 +162,11 @@ export function createServer(opts: ServerOptions): OasisServer {
     const oasis = new Set(peers.map((p) => p.dns));
     const accounts = opts.githubAccounts?.();
     const postMerges = opts.postMerges?.();
+    const hostSt = opts.hostStatus?.();
     const extras = {
       ...(accounts ? { githubAccounts: accounts } : {}),
       ...(postMerges && postMerges.length > 0 ? { postMerges } : {}),
+      ...(hostSt ? { hostStatus: hostSt } : {}),
       ...(identity
       ? {
           owner: identity.owner,

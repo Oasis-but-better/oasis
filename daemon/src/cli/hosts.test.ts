@@ -1,6 +1,7 @@
-// Host mechanics: placement, status from one launchctl list, log links, agy status. Fake runner, temp HOME.
+// Host mechanics: placement, machine-level serving, status from one launchctl list, log links, agy status, open_session.
+// Fake runner, temp HOME.
 
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Workspace } from "../contract/index.ts";
@@ -50,7 +51,7 @@ describe("host labels", () => {
 });
 
 describe("hosts status", () => {
-  it("one launchctl list and one agy status for all workspaces; links and errors from logs", async () => {
+  it("one launchctl list and one agy status for all workspaces; links, errors, and machine summary", async () => {
     const r = fakeRunner((cmd, args) => {
       if (cmd === "launchctl" && args[0] === "list") return ok(`PID\tStatus\tLabel\n123\t0\t${label("up")}\n-\t1\t${label("down")}\n456\t0\tother.job\n`);
       if (cmd === "agy") return ok("Daemon status: running\nInstance name: MacBook-Pro-1 (find it at https://antigravity.google.com)\n");
@@ -60,16 +61,15 @@ describe("hosts status", () => {
     mkdirSync(ctx.paths.logs, { recursive: true });
     writeFileSync(join(ctx.paths.logs, "claude-up.log"), "\x1b[2mlink\x1b[0m https://claude.ai/code?environment=env_abc\n");
     writeFileSync(join(ctx.paths.logs, "claude-down.log"), "Error: Workspace not trusted\n");
-    const st = await createHostsControl(ctx).status([
-      ws("up", { hosts: { claude: true, agy: true } }),
-      ws("down", { hosts: { claude: true } }),
-      ws("gone", { hosts: { claude: true } }),
-      ws("off"),
-    ]);
-    expect(st.up).toEqual({ claude: { on: true, running: true, url: "https://claude.ai/code?environment=env_abc" }, agy: { on: true, running: true, instance: "MacBook-Pro-1" } });
-    expect(st.down!.claude).toEqual({ on: true, running: false, error: "Workspace not trusted" });
-    expect(st.gone!.claude).toEqual({ on: true, running: false, error: "Host not loaded" });
-    expect(st.off).toEqual({ claude: { on: false, running: false }, agy: { on: false, running: false } });
+    const st = await createHostsControl(ctx).status(
+      [ws("up"), ws("down"), ws("gone"), ws("arch", { archived: true })],
+      { claude: true, agy: true },
+    );
+    expect(st.workspaces.up).toEqual({ claude: { on: true, running: true, url: "https://claude.ai/code?environment=env_abc" }, agy: { on: true, running: true, instance: "MacBook-Pro-1" } });
+    expect(st.workspaces.down!.claude).toEqual({ on: true, running: false, error: "Workspace not trusted" });
+    expect(st.workspaces.gone!.claude).toEqual({ on: true, running: false, error: "Host not loaded" });
+    expect(st.workspaces.arch).toEqual({ claude: { on: false, running: false }, agy: { on: false, running: false } });
+    expect(st.machine).toEqual({ claude: { on: true, running: 1, total: 3 }, agy: { on: true, running: true, instance: "MacBook-Pro-1" } });
     expect(r.lines().filter((l) => l.startsWith("launchctl"))).toEqual(["launchctl list"]);
     expect(r.lines().filter((l) => l.startsWith("agy"))).toEqual(["agy remote-control status"]);
   });
@@ -79,70 +79,63 @@ describe("hosts status", () => {
     const ctx = makeCtx(root.dir(), r);
     mkdirSync(ctx.paths.logs, { recursive: true });
     writeFileSync(join(ctx.paths.logs, "claude-stale.log"), "https://claude.ai/code?environment=env_old\n");
-    const st = await createHostsControl(ctx).status([ws("stale", { hosts: { claude: true } })]);
-    expect(st.stale!.claude.url).toBeUndefined();
+    const st = await createHostsControl(ctx).status([ws("stale")], { claude: true, agy: false });
+    expect(st.workspaces.stale!.claude.url).toBeUndefined();
   });
 
-  it("makes no calls when no host is on", async () => {
+  it("makes no calls when both serving flags are off", async () => {
     const r = fakeRunner();
-    await createHostsControl(makeCtx(root.dir(), r)).status([ws("a")]);
+    const st = await createHostsControl(makeCtx(root.dir(), r)).status([ws("a")], { claude: false, agy: false });
     expect(r.calls).toEqual([]);
+    expect(st.machine).toEqual({ claude: { on: false, running: 0, total: 1 }, agy: { on: false, running: false } });
   });
 });
 
-describe("hosts apply and remove", () => {
-  it("claude on installs the job in the repo folder; off removes it", async () => {
+describe("machine-level setServing, syncWorkspace, removeWorkspace", () => {
+  it("serve_claude ON provisions all active workspaces and skips archived; OFF removes all", async () => {
     const r = fakeRunner((cmd, args) => (cmd === "launchctl" && args[0] === "print" ? bad("not loaded", 113) : undefined));
     const ctx = makeCtx(root.dir(), r);
     const c = createHostsControl(ctx);
-    const w = ws("w", { repos: [repo("/w/w/a")], hosts: { claude: true } });
-    await c.apply(w, { claude: true }, []);
-    expect(r.lines().some((l) => l.startsWith("launchctl bootstrap"))).toBe(true);
-    await c.apply({ ...w, hosts: { claude: false } }, { claude: false }, []);
-    expect(r.lines().some((l) => l.startsWith("launchctl bootout"))).toBe(true);
+    const list = [ws("a", { repos: [repo("/w/a/r")] }), ws("b"), ws("arch", { archived: true })];
+    await c.setServing("claude", true, list);
+    expect(existsSync(join(ctx.paths.launchAgents, `${claudeLabel(ctx.paths, "a")}.plist`))).toBe(true);
+    expect(existsSync(join(ctx.paths.launchAgents, `${claudeLabel(ctx.paths, "b")}.plist`))).toBe(true);
+    expect(existsSync(join(ctx.paths.launchAgents, `${claudeLabel(ctx.paths, "arch")}.plist`))).toBe(false);
+    expect(r.lines().filter((l) => l.startsWith("launchctl bootstrap"))).toHaveLength(2);
+
+    await c.setServing("claude", false, list);
+    expect(r.lines().filter((l) => l.startsWith("launchctl bootout"))).toHaveLength(3);
+    expect(existsSync(join(ctx.paths.launchAgents, `${claudeLabel(ctx.paths, "a")}.plist`))).toBe(false);
+    expect(existsSync(join(ctx.paths.launchAgents, `${claudeLabel(ctx.paths, "b")}.plist`))).toBe(false);
   });
 
-  it("agy off stops the daemon only when no other workspace wants it; a failed start throws", async () => {
-    const r = fakeRunner();
-    const c = createHostsControl(makeCtx(root.dir(), r));
-    await c.apply(ws("a"), { agy: false }, [ws("b", { hosts: { agy: true } })]);
-    expect(r.lines()).toEqual([]);
-    await c.apply(ws("a"), { agy: false }, [ws("b", { hosts: { agy: true }, archived: true })]);
-    expect(r.lines()).toEqual(["agy remote-control stop"]);
-    const down = fakeRunner((cmd, args) => (cmd === "agy" ? (args[1] === "status" ? ok("Daemon status: not running") : bad("boom")) : undefined));
-    await expect(createHostsControl(makeCtx(root.dir(), down)).apply(ws("a"), { agy: true }, [])).rejects.toThrow("agy host start failed: boom");
-  });
-
-  it("a failed agy step undoes the Claude step; a bootstrap failure leaves no plist", async () => {
-    const r = fakeRunner((cmd, args) => {
-      if (cmd === "launchctl" && args[0] === "print") return bad("not loaded", 113);
-      if (cmd === "agy") return { code: 127, stdout: "", stderr: "not found", notFound: true };
-      return undefined;
-    });
+  it("serve_agy ON trusts every active workspace folder and starts agy; OFF stops agy", async () => {
+    const r = fakeRunner((cmd, args) => (cmd === "agy" && args[1] === "status" ? ok("Daemon status: stopped") : undefined));
     const ctx = makeCtx(root.dir(), r);
-    const w = ws("w", { hosts: { claude: true, agy: true } });
-    await expect(createHostsControl(ctx).apply(w, { claude: true, agy: true }, [])).rejects.toThrow("agy is not installed");
-    expect(r.lines().some((l) => l.startsWith("launchctl bootout"))).toBe(true);
-    expect(existsSync(join(ctx.paths.launchAgents, `${label("w")}.plist`))).toBe(false);
+    const c = createHostsControl(ctx);
+    const list = [ws("a"), ws("b"), ws("arch", { archived: true })];
+    await c.setServing("agy", true, list);
+    const agySettings = JSON.parse(readFileSync(ctx.paths.agySettings, "utf8")) as { trustedWorkspaces?: string[] };
+    expect(agySettings.trustedWorkspaces).toContain("/w/a");
+    expect(agySettings.trustedWorkspaces).toContain("/w/b");
+    expect(agySettings.trustedWorkspaces).not.toContain("/w/arch");
+    expect(r.lines().some((l) => l.startsWith("agy remote-control start --name"))).toBe(true);
+
+    await c.setServing("agy", false, list);
+    expect(r.lines()).toContain("agy remote-control stop");
+  });
+
+  it("setServing throws when agy start fails or launchctl bootstrap fails", async () => {
+    const down = fakeRunner((cmd, args) => (cmd === "agy" ? (args[1] === "status" ? ok("Daemon status: not running") : bad("boom")) : undefined));
+    await expect(createHostsControl(makeCtx(root.dir(), down)).setServing("agy", true, [ws("a")])).rejects.toThrow("agy host start failed: boom");
 
     const boot = fakeRunner((cmd, args) => (cmd === "launchctl" && args[0] === "print" ? bad("not loaded", 113) : cmd === "launchctl" && args[0] === "bootstrap" ? bad("nope", 5) : undefined));
     const ctx2 = makeCtx(root.dir(), boot);
-    await expect(createHostsControl(ctx2).apply(w, { claude: true }, [])).rejects.toThrow("launchctl bootstrap");
-    expect(existsSync(join(ctx2.paths.launchAgents, `${label("w")}.plist`))).toBe(false);
+    await expect(createHostsControl(ctx2).setServing("claude", true, [ws("w")])).rejects.toThrow("launchctl bootstrap");
+    expect(existsSync(join(ctx2.paths.launchAgents, `${claudeLabel(ctx2.paths, "w")}.plist`))).toBe(false);
   });
 
-  it("rollback restores a Claude host that was on before", async () => {
-    const r = fakeRunner((cmd, args) => {
-      if (cmd === "launchctl" && args[0] === "print") return bad("not loaded", 113);
-      if (cmd === "agy") return { code: 127, stdout: "", stderr: "not found", notFound: true };
-      return undefined;
-    });
-    const w = ws("w", { hosts: { claude: false, agy: true } });
-    await expect(createHostsControl(makeCtx(root.dir(), r)).apply(w, { claude: false, agy: true }, [], { claude: true })).rejects.toThrow();
-    expect(r.lines().filter((l) => l.startsWith("launchctl bootstrap"))).toHaveLength(1);
-  });
-
-  it("applies run one at a time", async () => {
+  it("host changes run one at a time", async () => {
     let active = 0;
     let peak = 0;
     const r: Runner = {
@@ -157,7 +150,77 @@ describe("hosts apply and remove", () => {
       },
     };
     const c = createHostsControl(makeCtx(root.dir(), r));
-    await Promise.all([c.apply(ws("a"), { agy: false }, []), c.apply(ws("b"), { agy: false }, [])]);
+    await Promise.all([c.setServing("agy", false, []), c.setServing("agy", false, [])]);
     expect(peak).toBe(1);
+  });
+});
+
+describe("openSession", () => {
+  it("claude: errors with claude_not_served when serve_claude is off", async () => {
+    const ctx = makeCtx(root.dir(), fakeRunner());
+    await expect(createHostsControl(ctx).openSession(ws("a"), "claude", { claude: false, agy: false })).rejects.toThrow("claude_not_served");
+  });
+
+  it("claude: returns URL immediately when host is already warm", async () => {
+    const lbl = claudeLabel(makeCtx(root.dir(), fakeRunner()).paths, "a");
+    const r = fakeRunner((cmd, args) => (cmd === "launchctl" && args[0] === "list" ? ok(`PID\tStatus\tLabel\n42\t0\t${lbl}\n`) : undefined));
+    const ctx = makeCtx(root.dir(), r);
+    const c = createHostsControl(ctx);
+    mkdirSync(ctx.paths.launchAgents, { recursive: true });
+    writeFileSync(join(ctx.paths.launchAgents, `${claudeLabel(ctx.paths, "a")}.plist`), "<plist/>");
+    mkdirSync(ctx.paths.logs, { recursive: true });
+    writeFileSync(join(ctx.paths.logs, "claude-a.log"), "https://claude.ai/code?environment=env_warm\n");
+    const res = await c.openSession(ws("a"), "claude", { claude: true, agy: false }, { timeoutMs: 200, pollMs: 10 });
+    expect(res).toEqual({ url: "https://claude.ai/code?environment=env_warm", harness: "claude", folder: "/w/a" });
+  });
+
+  it("claude: installs if missing and warms within timeout", async () => {
+    let calls = 0;
+    const ctx = makeCtx(root.dir(), {
+      async run(cmd, args) {
+        if (cmd === "launchctl" && args[0] === "print") return bad("not loaded", 113);
+        if (cmd === "launchctl" && args[0] === "list") {
+          calls++;
+          if (calls >= 3) {
+            mkdirSync(ctx.paths.logs, { recursive: true });
+            writeFileSync(join(ctx.paths.logs, "claude-a.log"), "https://claude.ai/code?environment=env_polled\n");
+            return ok(`PID\tStatus\tLabel\n99\t0\t${claudeLabel(ctx.paths, "a")}\n`);
+          }
+          return ok("PID\tStatus\tLabel\n");
+        }
+        return ok();
+      },
+    });
+    const res = await createHostsControl(ctx).openSession(ws("a"), "claude", { claude: true, agy: false }, { timeoutMs: 500, pollMs: 10 });
+    expect(res).toEqual({ url: "https://claude.ai/code?environment=env_polled", harness: "claude", folder: "/w/a" });
+  });
+
+  it("claude: reports timeout error with log path, and Workspace not trusted", async () => {
+    const ctx = makeCtx(root.dir(), fakeRunner((cmd, args) => (cmd === "launchctl" && args[0] === "print" ? bad("not loaded", 113) : undefined)));
+    await expect(createHostsControl(ctx).openSession(ws("a"), "claude", { claude: true, agy: false }, { timeoutMs: 30, pollMs: 10 }))
+      .rejects.toThrow("Timed out waiting for Claude host URL");
+
+    mkdirSync(ctx.paths.logs, { recursive: true });
+    writeFileSync(join(ctx.paths.logs, "claude-a.log"), "Error: Workspace not trusted\n");
+    await expect(createHostsControl(ctx).openSession(ws("a"), "claude", { claude: true, agy: false }, { timeoutMs: 30, pollMs: 10 }))
+      .rejects.toThrow("Workspace not trusted");
+  });
+
+  it("agy: errors when off, else trusts folder, ensures running, and returns instance + folder note", async () => {
+    const ctxOff = makeCtx(root.dir(), fakeRunner());
+    await expect(createHostsControl(ctxOff).openSession(ws("a"), "agy", { claude: false, agy: false })).rejects.toThrow("agy_not_served");
+
+    const r = fakeRunner((cmd, args) => (cmd === "agy" && args[1] === "status" ? ok("Daemon status: running\nInstance name: Studio-Mac\n") : undefined));
+    const ctx = makeCtx(root.dir(), r);
+    const res = await createHostsControl(ctx).openSession(ws("a"), "agy", { claude: false, agy: true });
+    expect(res).toEqual({
+      url: "https://antigravity.google.com",
+      harness: "agy",
+      instance: "Studio-Mac",
+      folder: "/w/a",
+      note: "Pick instance Studio-Mac, folder /w/a",
+    });
+    const agySettings = JSON.parse(readFileSync(ctx.paths.agySettings, "utf8")) as { trustedWorkspaces?: string[] };
+    expect(agySettings.trustedWorkspaces).toContain("/w/a");
   });
 });

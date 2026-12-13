@@ -1,18 +1,35 @@
-// What the workspace handlers need from the agents' remote-control hosts. The CLI implements it (`cli/hosts.ts`);
-// the CLI and the daemon share that one implementation.
+// What the workspace and settings handlers need from the agents' remote-control hosts.
+// The CLI implements it (`cli/hosts.ts`); the CLI and the daemon share that one implementation.
 
-import type { Workspace, WorkspaceHosts, WorkspaceHostStatus } from "../contract/index.ts";
+import type { MachineHostStatus, Workspace, WorkspaceHostStatus } from "../contract/index.ts";
+
+export interface HostServing {
+  claude: boolean;
+  agy: boolean;
+}
+
+export interface HostsStatusResult {
+  workspaces: Record<string, WorkspaceHostStatus>;
+  machine: MachineHostStatus;
+}
+
+export interface OpenSessionResult {
+  url: string;
+  harness: "claude" | "agy";
+  instance?: string;
+  folder: string;
+  note?: string;
+}
 
 export interface HostsControl {
-  /**
-   * Apply the keys of `change` to `ws` (its `hosts` already merged). `others` are the other workspaces.
-   * claude on: trust the folder, install its LaunchAgent. off: remove it.
-   * agy on: trust the folder, make sure the agy daemon runs. off: stop it when no other workspace wants it.
-   * Throws when a host cannot be set up; the steps already done are undone first, back to `prev` (default: all off).
-   */
-  apply(ws: Workspace, change: WorkspaceHosts, others: Workspace[], prev?: WorkspaceHosts): Promise<void>;
-  /** Delete or archive: remove the Claude host, stop agy when nothing wants it. Best effort, never throws. */
-  remove(ws: Workspace, others: Workspace[]): Promise<void>;
-  /** Live status per workspace id: one `launchctl list`, one `agy remote-control status`, log tails. */
-  status(workspaces: Workspace[]): Promise<Record<string, WorkspaceHostStatus>>;
+  /** Machine-level switch: ON provisions/starts for all active workspaces; OFF removes/stops. */
+  setServing(which: "claude" | "agy", on: boolean, workspaces: Workspace[]): Promise<void>;
+  /** Ensure/re-place hosts for one active workspace according to current machine serving flags. */
+  syncWorkspace(ws: Workspace, serving: HostServing): Promise<void>;
+  /** Archive or delete: remove this workspace's Claude host. Best effort, never throws. */
+  removeWorkspace(ws: Workspace): Promise<void>;
+  /** Open a fresh remote-control session for a workspace. */
+  openSession(ws: Workspace, harness: "claude" | "agy", serving: HostServing, opts?: { timeoutMs?: number; pollMs?: number }): Promise<OpenSessionResult>;
+  /** Live status per workspace and machine-wide. */
+  status(workspaces: Workspace[], serving: HostServing): Promise<HostsStatusResult>;
 }

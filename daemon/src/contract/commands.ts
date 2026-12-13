@@ -27,6 +27,7 @@ export type Command =
   | { cmd: "workspace.restore"; args: { workspace: string } }
   | { cmd: "workspace.delete"; args: { workspace: string; force?: boolean; keep_files?: boolean } }
   | { cmd: "workspace.inspect"; args: { workspace: string } }
+  | { cmd: "workspace.open_session"; args: { workspace: string; harness: "claude" | "agy" } }
   | { cmd: "repo.add"; args: { workspace: string; repo: string; create?: boolean; private?: boolean } }
   | { cmd: "repo.attach_github"; args: { workspace: string; path?: string; repo: string; private?: boolean; create?: boolean } }
   | { cmd: "repo.remove"; args: { workspace: string; repo: string } }
@@ -45,6 +46,8 @@ export type Command =
         keep_awake_on_battery?: boolean;
         delete_branch?: boolean;
         worker_homes?: Partial<Record<WorkerProvider, string | null>>;
+        serve_claude?: boolean;
+        serve_agy?: boolean;
       };
     }
   | { cmd: "pr.merge"; args: { workspace: string; repo: string; number: number; method?: MergeMethod; delete_branch?: boolean } }
@@ -75,7 +78,7 @@ export type CommandName = Command["cmd"];
 export type CommandArgs<C extends CommandName> = Extract<Command, { cmd: C }>["args"];
 
 export const COMMAND_NAMES = [
-  "workspace.create", "workspace.update", "workspace.archive", "workspace.restore", "workspace.delete", "workspace.inspect",
+  "workspace.create", "workspace.update", "workspace.archive", "workspace.restore", "workspace.delete", "workspace.inspect", "workspace.open_session",
   "repo.add", "repo.attach_github", "repo.remove",
   "repo.fetch", "repo.pull", "repo.checkout", "repo.run_check",
   "settings.update",

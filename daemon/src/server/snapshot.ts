@@ -1,7 +1,7 @@
 // Builds the `snapshot` frame from the store's state tables.
 
 import type {
-  GithubAccount, KeepAwakeState, MachineStatus, PairedDevice, PostMergeReport, PrReviewSignal, ReadinessCheck, Repo, Settings, SnapshotFrame, TailnetDevice, TailnetOwner, TailnetPeerInfo, ToolStatus, WorkerCliStatus, Workspace,
+  GithubAccount, KeepAwakeState, MachineHostStatus, MachineStatus, PairedDevice, PostMergeReport, PrReviewSignal, ReadinessCheck, Repo, Settings, SnapshotFrame, TailnetDevice, TailnetOwner, TailnetPeerInfo, ToolStatus, WorkerCliStatus, Workspace,
 } from "../contract/index.ts";
 import { WORKER_PROVIDERS } from "../contract/index.ts";
 import type { Store } from "../store/index.ts";
@@ -40,6 +40,7 @@ export interface SnapshotExtras {
   devices?: TailnetDevice[];
   githubAccounts?: GithubAccount[];
   postMerges?: PostMergeReport[];
+  hostStatus?: MachineHostStatus;
 }
 
 /** Non-revoked tokens by device name. Hashes are left out. */
@@ -86,6 +87,7 @@ export function buildSnapshot(
     ...(readiness && readiness().length > 0 ? { readiness: readiness() } : {}),
     ...(keepAwake?.() ? { keep_awake: keepAwake() } : {}),
     ...(machineStatus?.() ? { machine_status: machineStatus() } : {}),
+    ...(extras.hostStatus ? { host_status: extras.hostStatus } : {}),
     ...(githubLogin ? { github_login: githubLogin } : {}),
     ...(extras.githubAccounts ? { github_accounts: extras.githubAccounts } : {}),
     peers,

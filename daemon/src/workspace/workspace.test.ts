@@ -312,74 +312,81 @@ describe("workspace.delete", () => {
 
 describe("hosts", () => {
   let calls: string[];
-  let fail: string | undefined;
   beforeEach(() => {
     calls = [];
-    fail = undefined;
     const hosts: HostsControl = {
-      apply: async (ws, change, others) => {
-        calls.push(`apply ${ws.id} ${JSON.stringify(change)} ${JSON.stringify(ws.hosts)} others=${others.map((o) => o.id).join(",")} repos=${ws.repos.length}`);
-        if (fail) throw new Error(fail);
+      setServing: async (which, on) => void calls.push(`serving ${which}=${on}`),
+      syncWorkspace: async (ws, serving) => {
+        calls.push(`sync ${ws.id} claude=${serving.claude} agy=${serving.agy} repos=${ws.repos.length}`);
       },
-      remove: async (ws) => void calls.push(`remove ${ws.id}`),
-      status: async () => ({}),
+      removeWorkspace: async (ws) => void calls.push(`remove ${ws.id}`),
+      openSession: async (ws, harness, serving) => {
+        calls.push(`open ${ws.id} ${harness} claude=${serving.claude} agy=${serving.agy}`);
+        return { url: "https://claude.ai/code?environment=env_1", harness, folder: ws.folder };
+      },
+      status: async () => ({ workspaces: {}, machine: { claude: { on: false, running: 0, total: 0 }, agy: { on: false, running: false } } }),
     };
     handlers = createWorkspaceHandlers({ manager: new WorkspaceManager(new GitHub(gh.run), root, base), hosts });
   });
 
-  it("create applies hosts with the cloned repos and stores them", async () => {
-    const ws = (await run("workspace.create", { name: "Pebble", source: { kind: "github", repos: ["you/pebble-api"] }, hosts: { claude: true, agy: false } })) as Workspace;
-    expect(calls).toEqual([`apply pebble {"claude":true,"agy":false} {"claude":true,"agy":false} others= repos=1`]);
-    expect(getWs("pebble")!.hosts).toEqual({ claude: true, agy: false });
-    expect(ws.hosts).toEqual({ claude: true, agy: false });
+  const setServingFlags = (claude: boolean, agy: boolean) => {
+    h.store.runCommand(`set-serving-${Math.random()}`, (tx) => {
+      tx.upsert("settings", "global", { serve_claude: claude, serve_agy: agy });
+    });
+  };
+
+  it("create syncs hosts when serving is on, and accepts-and-ignores deprecated hosts arg", async () => {
+    setServingFlags(true, true);
+    const ws = (await run("workspace.create", { name: "Pebble", source: { kind: "github", repos: ["you/pebble-api"] }, hosts: { claude: false, agy: false } })) as Workspace;
+    expect(calls).toEqual(["sync pebble claude=true agy=true repos=1"]);
+    expect(ws.hosts).toBeUndefined();
+    expect(getWs("pebble")!.hosts).toBeUndefined();
   });
 
-  it("create without hosts applies nothing; a host failure fails the command and removes the new folder", async () => {
-    await run("workspace.create", { name: "Plain", source: { kind: "empty" } });
+  it("create skips sync when serving is off", async () => {
+    setServingFlags(false, false);
+    await run("workspace.create", { name: "Plain", source: { kind: "empty" }, hosts: { claude: true } });
     expect(calls).toEqual([]);
-    fail = "agy is not installed";
-    await expect(run("workspace.create", { name: "Pebble", source: { kind: "empty" }, hosts: { agy: true } })).rejects.toThrow("agy is not installed");
-    expect(getWs("pebble")).toBeUndefined();
-    expect(existsSync(join(root, "pebble"))).toBe(false);
   });
 
-  it("update applies the changed keys before storing; a failure stores nothing", async () => {
+  it("update accepts-and-ignores hosts and still validates name and checks", async () => {
     await run("workspace.create", { name: "Pebble", source: { kind: "empty" } });
     await run("workspace.update", { workspace: "pebble", hosts: { claude: true } });
-    expect(calls).toEqual([`apply pebble {"claude":true} {"claude":true} others= repos=0`]);
-    expect(getWs("pebble")!.hosts).toEqual({ claude: true });
-    fail = "launchctl bootstrap failed";
-    await expect(run("workspace.update", { workspace: "pebble", hosts: { agy: true } })).rejects.toThrow("launchctl bootstrap failed");
-    expect(getWs("pebble")!.hosts).toEqual({ claude: true });
-    fail = undefined;
-    calls.length = 0;
-    await run("workspace.update", { workspace: "pebble", hosts: { agy: false } });
-    expect(calls).toEqual([]);
-  });
-
-  it("update checks the name and repos before it touches a host", async () => {
-    await run("workspace.create", { name: "Pebble", source: { kind: "empty" } });
+    expect(getWs("pebble")!.hosts).toBeUndefined();
     await expect(run("workspace.update", { workspace: "pebble", name: "  ", hosts: { claude: true } })).rejects.toThrow("cannot be empty");
-    await expect(run("workspace.update", { workspace: "pebble", checks: { nope: null }, hosts: { claude: true } })).rejects.toThrow("unknown repo");
-    expect(calls).toEqual([]);
+    await expect(run("workspace.update", { workspace: "pebble", checks: { nope: null } })).rejects.toThrow("unknown repo");
   });
 
-  it("archive and delete remove the hosts, restore brings them back", async () => {
-    await run("workspace.create", { name: "Pebble", source: { kind: "empty" }, hosts: { claude: true } });
+  it("archive and delete remove the workspace host, restore syncs it back", async () => {
+    setServingFlags(true, false);
+    await run("workspace.create", { name: "Pebble", source: { kind: "empty" } });
     calls.length = 0;
     await run("workspace.archive", { workspace: "pebble" });
     expect(calls).toEqual(["remove pebble"]);
     await run("workspace.restore", { workspace: "pebble" });
-    expect(calls[1]).toBe(`apply pebble {"claude":true} {"claude":true} others= repos=0`);
+    expect(calls).toEqual(["remove pebble", "sync pebble claude=true agy=false repos=0"]);
     calls.length = 0;
     await run("workspace.delete", { workspace: "pebble" });
     expect(calls).toEqual(["remove pebble"]);
   });
 
-  it("repo.add re-applies the Claude host so one repo means a worktree host", async () => {
-    await run("workspace.create", { name: "Pebble", source: { kind: "empty" }, hosts: { claude: true } });
+  it("repo.add and repo.remove re-sync the Claude host when serve_claude is on", async () => {
+    setServingFlags(true, false);
+    await run("workspace.create", { name: "Pebble", source: { kind: "empty" } });
     calls.length = 0;
     await run("repo.add", { workspace: "pebble", repo: "you/pebble-api" });
-    expect(calls).toEqual([`apply pebble {"claude":true} {"claude":true} others= repos=1`]);
+    expect(calls).toEqual(["sync pebble claude=true agy=false repos=1"]);
+    calls.length = 0;
+    await run("repo.remove", { workspace: "pebble", repo: "you/pebble-api" });
+    expect(calls).toEqual(["sync pebble claude=true agy=false repos=0"]);
+  });
+
+  it("workspace.open_session passes workspace and serving flags to hosts.openSession", async () => {
+    setServingFlags(true, false);
+    await run("workspace.create", { name: "Pebble", source: { kind: "empty" } });
+    calls.length = 0;
+    const res = await run("workspace.open_session", { workspace: "pebble", harness: "claude" });
+    expect(calls).toEqual(["open pebble claude claude=true agy=false"]);
+    expect(res).toMatchObject({ url: "https://claude.ai/code?environment=env_1", harness: "claude" });
   });
 });

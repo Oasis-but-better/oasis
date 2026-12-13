@@ -371,7 +371,7 @@ final class AppStore {
     /// `env.status` replies by `machine|workspace|repo`: key names and set flags, never values. Memory only.
     var repoEnvs: [String: RepoEnvInfo] = [:]
     var repoEnvErrors: [String: String] = [:]
-    let hostSwitches = HostSwitches()
+    let machineServingSwitches = MachineServingSwitches()
     let fileHub = FileHub()
     let assetHub = AssetHub()
     let graphHub = GraphHub()
@@ -386,6 +386,16 @@ final class AppStore {
     var machineTools: [String: [MacTool]] = [:]
     var machineReadiness: [String: [ReadinessCheck]] = [:]
     var machineKeepAwakeState: [String: KeepAwakeState] = [:]
+    var machineHostServing: [String: HostServing] = [:]
+    var machineHostStatus: [String: MachineHostStatus] = [:]
+    func hostServing(for m: String) -> HostServing { machineHostServing[m] ?? HostServing() }
+    func hostStatus(for m: String) -> MachineHostStatus { machineHostStatus[m] ?? MachineHostStatus() }
+    var lastOpenHarness: Agent = {
+        if let raw = UserDefaults.standard.string(forKey: "oasis.openHarness"), let a = Agent(rawValue: raw) { return a }
+        return .claude
+    }() {
+        didSet { UserDefaults.standard.set(lastOpenHarness.rawValue, forKey: "oasis.openHarness") }
+    }
     var machineStartedAt: [String: Date] = [:]
     var machineTailnet: [String: String] = [:]
     var tailnetOwner: TailnetOwner?
@@ -680,12 +690,25 @@ final class AppStore {
 
     // MARK: Workspace commands
 
-    func createWorkspace(name: String, source: JSON, machine: String, claude: Bool = false, agy: Bool = false) async throws -> String {
+    func createWorkspace(name: String, source: JSON, machine: String) async throws -> String {
         guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
         let m = liveMachine(machine)
-        let hosts: JSON? = (claude || agy) ? .obj(["claude": .bool(claude), "agy": .bool(agy)]) : nil
-        let result = try await live.commandAsync("workspace.create", .obj(["name": .string(name), "source": source, "hosts": hosts]), machine: m, timeoutSeconds: 180)
+        let result = try await live.commandAsync("workspace.create", .obj(["name": .string(name), "source": source]), machine: m, timeoutSeconds: 180)
         return result?["workspace"]?.string ?? name.lowercased().replacingOccurrences(of: " ", with: "-")
+    }
+
+    func openSession(workspace: String, machine: String, harness: Agent) async throws -> OpenSessionResult {
+        guard let live else { throw ConnectError.daemon("Not connected to a Mac") }
+        let result = try await live.commandAsync(
+            "workspace.open_session",
+            .obj(["workspace": .string(workspace), "harness": .string(harness.rawValue)]),
+            machine: machine,
+            timeoutSeconds: 35
+        )
+        guard let result, let parsed = Mapper.openSessionResult(result) else {
+            throw ConnectError.daemon("Mac did not return a session URL")
+        }
+        return parsed
     }
 
     func renameWorkspace(_ ref: WorkspaceRef, to name: String) {

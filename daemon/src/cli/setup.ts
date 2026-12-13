@@ -6,8 +6,7 @@ import type { CheckResult } from "./checks.ts";
 import { blockingFailures, fixesFor, runChecks } from "./checks.ts";
 import { defaultConfig, readConfig, skillsRepoPath, workspacesRoot, writeConfig } from "./config.ts";
 import type { CliContext } from "./context.ts";
-import { enableClaudeHost, ensureAgyRunning, entryOf, trustForAgy } from "./hosts.ts";
-import { listWorkspaces } from "./wsStore.ts";
+import { readHostSettings, workspaceCommand } from "./wsStore.ts";
 import { autostartOn } from "./launchd.ts";
 import { daemonRunning, startDaemon, stopDaemon } from "./daemonctl.ts";
 import { defaultProfile, PROFILES, profilePolicy, readState, writePolicy } from "./power.ts";
@@ -125,28 +124,26 @@ async function powerStep(ctx: CliContext): Promise<boolean> {
 }
 
 async function hostsStep(ctx: CliContext, run: SetupRun): Promise<boolean> {
-  const { io, paths } = ctx;
+  const { io } = ctx;
   const results = await checksOf(ctx, run);
   const status = (id: string) => results.find((r) => r.id === id)?.status;
-  const next = readConfig(paths);
+  const serving = readHostSettings(ctx);
   const hostStep = async (id: "claude" | "agy", name: string, loginCmd: string): Promise<void> => {
     const st = status(id);
     if (st === "missing" || st === undefined) return void io.say(`     ${name} is not installed; skipped. Later: oasis setup`);
     if (st !== "ok") io.say(`     ${name} is not signed in. Sign in yourself: ${loginCmd}`);
-    next.hosts[id] = await io.confirm(`     Turn on the ${name} remote-control host for new workspaces by default?`, next.hosts[id] || st === "ok");
-    if (st !== "ok") return void (next.hosts[id] && io.say(`     Saved as default. After signing in, run: oasis hosts enable ${id}`));
-    // The choice per workspace lives in the store; setup only brings back the hosts that workspaces already want.
-    if (id === "claude") {
-      for (const w of listWorkspaces(ctx).filter((x) => x.hosts?.claude)) io.say(`     ${(await enableClaudeHost(ctx, entryOf(w), next)).message}`);
-    } else {
-      const wanted = listWorkspaces(ctx).filter((x) => x.hosts?.agy);
-      for (const w of wanted) trustForAgy(ctx, w.folder);
-      if (wanted.length > 0) io.say(`     ${(await ensureAgyRunning(ctx)).message}`);
+    const current = id === "claude" ? serving.claude : serving.agy;
+    const on = await io.confirm(`     Serve ${name} remote-control hosts for all workspaces?`, current || st === "ok");
+    if (!on) {
+      if (current) await workspaceCommand(ctx, "settings.update", id === "claude" ? { serve_claude: false } : { serve_agy: false });
+      return;
     }
+    if (st !== "ok") return void io.say(`     After signing in, run: oasis hosts enable ${id}`);
+    const r = await workspaceCommand(ctx, "settings.update", id === "claude" ? { serve_claude: true } : { serve_agy: true });
+    io.say(`     ${r.ok ? `${name} serving on` : (r.error ?? `failed to enable ${name}`)}`);
   };
   await hostStep("claude", "Claude Code", "claude auth login");
   await hostStep("agy", "Antigravity", "agy");
-  writeConfig(paths, next);
   return true;
 }
 

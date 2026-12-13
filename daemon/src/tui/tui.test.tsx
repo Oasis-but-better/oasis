@@ -8,7 +8,8 @@ import { describe, expect, it } from "vitest";
 import type { CliContext } from "../cli/context.ts";
 import { runCli, wantsTui } from "../cli/main.ts";
 import { absent, bad, fakeRunner, healthyMac, ok, makeCtx, tmpRoot, type FakeRunner } from "../cli/testkit.ts";
-import { listWorkspaces } from "../cli/wsStore.ts";
+import { listWorkspaces, readHostSettings } from "../cli/wsStore.ts";
+import { localCliCommand } from "./screens/Workspaces.tsx";
 import { issueToken, listDevices } from "../server/pairing.ts";
 import { Store } from "../store/index.ts";
 import { App, type Focus, type ScreenId, type Size } from "./App.tsx";
@@ -55,8 +56,14 @@ interface Harness {
   press: (keys: string) => Promise<void>;
 }
 
-function start(screen: ScreenId = "overview", prepare: (ctx: CliContext) => void = () => undefined, size?: Size, focus: Focus = "screen"): Harness {
-  const runner = fakeRunner(healthyMac);
+function start(
+  screen: ScreenId = "overview",
+  prepare: (ctx: CliContext) => void = () => undefined,
+  size?: Size,
+  focus: Focus = "screen",
+  onRun?: (cmd: string, args: readonly string[]) => ReturnType<typeof ok> | undefined,
+): Harness {
+  const runner = fakeRunner((cmd, args) => onRun?.(cmd, args) ?? healthyMac(cmd, args, {}));
   const ctx = makeCtx(root.dir(), runner);
   prepare(ctx);
   const suspended: string[][] = [];
@@ -98,7 +105,7 @@ describe("navigation", () => {
     await until(() => h.frame().includes("pebble"));
     expect(h.frame()).toContain("From the store (daemon stopped)");
     await h.press(TAB);
-    await until(() => h.frame().includes("Claude hosts (one per workspace)"));
+    await until(() => h.frame().includes("Serve Claude Code"));
     await h.press("9");
     await until(() => h.frame().includes("following"));
     await h.press("q");
@@ -163,15 +170,17 @@ describe("arrows and Enter", () => {
     h.ui.unmount();
   });
 
-  it("Workspaces: Enter on a row opens its actions, Enter on one runs it", async () => {
+  it("Workspaces: Enter on a row opens its actions, Enter on one opens session picker", async () => {
     const h = start("workspaces", (ctx) => seed(ctx, "pebble", join(root.dir(), "user", "Workspaces", "pebble")));
     await until(() => h.frame().includes("pebble"));
     await h.press(ENTER);
-    await until(() => h.frame().includes("Claude host on"));
+    await until(() => h.frame().includes("Open remote session"));
+    expect(h.frame()).toContain("Run CLI locally");
     expect(h.frame()).toContain("Esc cancel");
     await h.press(ENTER);
-    await until(() => h.svc.jobs.get().status === "ok");
-    expect(listWorkspaces(h.ctx).find((w) => w.id === "pebble")?.hosts?.claude).toBe(true);
+    await until(() => h.frame().includes("Open session in pebble"));
+    expect(h.frame()).toContain("Claude Code");
+    expect(h.frame()).toContain("Antigravity");
     h.ui.unmount();
   });
 
@@ -390,14 +399,60 @@ describe("focus, scrolling and remounts", () => {
 });
 
 describe("workspaces", () => {
-  it("c turns the Claude host on through the same command as oasis hosts", async () => {
-    const h = start("workspaces", (ctx) => seed(ctx, "pebble", join(root.dir(), "user", "Workspaces", "pebble")));
+  it("o opens a remote session, remembers last harness, and runs open <url>", async () => {
+    const folder = join(root.dir(), "user", "Workspaces", "pebble");
+    const h = start("workspaces", (ctx) => {
+      seed(ctx, "pebble", folder);
+      const store = new Store({ dataDir: ctx.paths.data, clock: ctx.clock });
+      try {
+        store.runCommand("serve-both", (tx) => tx.upsert("settings", "global", { serve_claude: true, serve_agy: true }));
+      } finally {
+        store.close();
+      }
+    }, undefined, "screen", (cmd, args) => (cmd === "agy" && args[1] === "status" ? ok("Daemon status: running\nInstance name: Mac-Studio\n") : undefined));
+    await until(() => h.frame().includes("pebble"));
+    await h.press("o");
+    await until(() => h.frame().includes("Open session in pebble"));
+    // Pick Antigravity (second item) -> remembers it for next time
+    await h.press(DOWN);
+    await h.press(ENTER);
+    await until(() => h.svc.jobs.get().status === "ok");
+    expect(h.svc.jobs.get().lines.join("\n")).toContain("Pick instance Mac-Studio");
+    expect(h.svc.jobs.get().lines.join("\n")).toContain(folder);
+    expect(h.runner.lines()).toContain("open https://antigravity.google.com");
+
+    // Next press of o puts Antigravity first
+    await h.press("o");
+    await until(() => h.frame().includes("> Antigravity"));
+    await h.press("\x1b");
+    h.ui.unmount();
+  });
+
+  it("c runs CLI locally in ws.folder via suspend and constructs the right command", async () => {
+    expect(localCliCommand("claude", "/w/pebble")).toEqual({ cmd: "claude", args: [], cwd: "/w/pebble" });
+    expect(localCliCommand("agy", "/w/pebble")).toEqual({ cmd: "agy", args: [], cwd: "/w/pebble" });
+
+    const folder = join(root.dir(), "user", "Workspaces", "pebble");
+    const h = start("workspaces", (ctx) => seed(ctx, "pebble", folder));
     await until(() => h.frame().includes("pebble"));
     await h.press("c");
+    await until(() => h.frame().includes("Run CLI in pebble"));
+    await h.press(ENTER);
     await until(() => h.svc.jobs.get().status === "ok");
-    expect(listWorkspaces(h.ctx).find((w) => w.id === "pebble")?.hosts?.claude).toBe(true);
-    expect(h.runner.lines().some((l) => l.startsWith("launchctl bootstrap"))).toBe(true);
-    await until(() => h.frame().includes("pebble: claude host on"));
+    expect(h.suspended).toEqual([["claude"]]);
+    h.ui.unmount();
+  });
+
+  it("Agents screen shows machine-level Serve Claude Code and Serve Antigravity switches and toggles them", async () => {
+    const h = start("agents");
+    await until(() => h.frame().includes("Serve Claude Code"));
+    expect(h.frame()).toContain("Serve Antigravity");
+    await h.press("c");
+    await until(() => h.svc.jobs.get().status === "ok");
+    expect(readHostSettings(h.ctx).claude).toBe(true);
+    await h.press("g");
+    await until(() => h.svc.jobs.get().status === "ok");
+    expect(readHostSettings(h.ctx).agy).toBe(true);
     h.ui.unmount();
   });
 
@@ -416,7 +471,7 @@ describe("workspaces", () => {
     h.ui.unmount();
   });
 
-  it("n adds a folder, asking about each host", async () => {
+  it("n adds a folder without prompting for per-workspace hosts", async () => {
     const folder = join(root.dir(), "user", "proj");
     mkdirSync(folder, { recursive: true });
     const h = start("workspaces");
@@ -428,10 +483,6 @@ describe("workspaces", () => {
     await h.press(ENTER);
     await h.press(folder);
     await h.press(ENTER);
-    await until(() => h.frame().includes("Claude Code remote-control host"));
-    await h.press("n");
-    await until(() => h.frame().includes("Antigravity remote control"));
-    await h.press("n");
     await until(() => h.svc.jobs.get().status === "ok");
     expect(listWorkspaces(h.ctx).map((w) => w.folder)).toEqual([folder]);
     h.ui.unmount();
@@ -592,19 +643,14 @@ describe("new workspace: repo picker", () => {
     h.ui.unmount();
   });
 
-  it("a finished create with agy missing: the question is skipped, the warning shows, the job is ok", async () => {
+  it("a finished create with agy missing: workspace is created without prompting", async () => {
     const h = await open(world((cmd) => (cmd === "agy" ? absent : undefined)), { rows: 24, cols: 80 });
     await until(() => h.frame().includes("me/pebble-app"));
     await h.press(ENTER);
     await until(() => h.frame().includes("Name: pebble-app"));
     await h.press(ENTER);
-    await until(() => h.frame().includes("Claude Code remote-control host"));
-    await h.press("n");
     await until(() => h.svc.jobs.get().status === "ok");
-    await until(() => h.frame().includes("Antigravity host skipped"));
-    expect(h.frame()).not.toContain("Offer this workspace to Antigravity");
     expect(listWorkspaces(h.ctx).map((w) => w.id)).toEqual(["pebble-app"]);
-    save("create-agy-skipped.txt", h.frame());
     h.ui.unmount();
   });
 });

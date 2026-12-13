@@ -8,7 +8,7 @@ import { listGithubRepos, workspaceCommand } from "../../cli/wsStore.ts";
 import type { GithubRepo, PostMergeReport, PrReviewSignal, WorkspaceHostStatus } from "../../contract/index.ts";
 import { EnvView } from "./WorkspaceEnv.tsx";
 import { dismissReviewSignal, useLoad, workspaceRows, type WorkspaceRow } from "../data.ts";
-import { runCommand, runJob, useServices } from "../services.ts";
+import { runCommand, runJob, useServices, useSticky } from "../services.ts";
 import { Choose, Dim, FilterList, Legend, Rows, TextField, Title, useKeys, useScreenSize, useSelection } from "../ui.tsx";
 
 type Kind = "github" | "create" | "folder";
@@ -29,7 +29,24 @@ type Mode =
   | { k: "source"; kind: Kind; name: string }
   | { k: "env"; ws: WorkspaceRow }
   | { k: "rename"; ws: WorkspaceRow }
+  | { k: "open"; ws: WorkspaceRow }
+  | { k: "local"; ws: WorkspaceRow }
   | { k: "actions"; ws: WorkspaceRow };
+
+export type Harness = "claude" | "agy";
+
+/** Command spec for running a harness CLI locally in a workspace folder (suspended TUI). */
+export function localCliCommand(harness: Harness, folder: string): { cmd: string; args: string[]; cwd: string } {
+  return { cmd: harness, args: [], cwd: folder };
+}
+
+function harnessChoices(last: Harness): { id: Harness; label: string }[] {
+  const all: { id: Harness; label: string }[] = [
+    { id: "claude", label: "Claude Code" },
+    { id: "agy", label: "Antigravity" },
+  ];
+  return last === "agy" ? [all[1]!, all[0]!] : all;
+}
 
 /** The GitHub repo picker: loads the owner's repos, newest first, and filters as they type. */
 function RepoPick({ onPick, onType, onCancel }: { onPick: (repos: string[]) => void; onType: () => void; onCancel: () => void }) {
@@ -86,16 +103,45 @@ export function Workspaces() {
   // One row per workspace, then "New workspace" and "Refresh".
   const [at] = useSelection(rows.length + 2);
   const [mode, setMode] = useState<Mode>({ k: "list" });
+  const [lastHarness, setLastHarness] = useSticky<Harness>("open-harness", () => "claude");
   const ws = rows[at];
   const wsReviews = ws ? reviewsFor(ws) : [];
   const wsMerge = ws ? lastMergeFor(ws) : undefined;
   // The workspace a Choose is about, looked up live: a reload can rename or remove it while the Choose is open.
-  const acting = mode.k === "actions" ? rows.find((r) => r.id === mode.ws.id) : undefined;
+  const acting = mode.k === "actions" || mode.k === "open" || mode.k === "local" ? rows.find((r) => r.id === mode.ws.id) : undefined;
   const list = () => setMode({ k: "list" });
 
-  const toggleHost = (w: WorkspaceRow, which: "claude" | "agy") => {
-    const on = !w.hosts?.[which];
-    void runCommand(svc, `${w.name}: ${which === "claude" ? "Claude" : "Antigravity"} host ${on ? "on" : "off"}`, ["hosts", on ? "enable" : "disable", which, "--workspace", w.id]);
+  const openSession = (w: WorkspaceRow, harness: Harness) => {
+    setLastHarness(harness);
+    void runJob(svc, `Open ${harness === "claude" ? "Claude" : "Antigravity"} session (${w.name})`, async (ctx) => {
+      const r = await workspaceCommand(ctx, "workspace.open_session", { workspace: w.id, harness });
+      if (!r.ok) {
+        ctx.io.say(r.error ?? "open_session failed");
+        return false;
+      }
+      const res = r.result as { url?: string; note?: string; instance?: string; folder?: string } | undefined;
+      if (res?.note) ctx.io.say(res.note);
+      if (!res?.url) {
+        ctx.io.say("no URL returned");
+        return false;
+      }
+      const opened = await ctx.runner.run("open", [res.url], { timeoutMs: 10_000 });
+      if (opened.code !== 0) {
+        ctx.io.say(`open ${res.url} failed: ${opened.stderr.trim() || `exit ${opened.code}`}`);
+        return false;
+      }
+      ctx.io.say(`opened ${res.url}`);
+      return true;
+    });
+  };
+  const runLocalCli = (w: WorkspaceRow, harness: Harness) => {
+    setLastHarness(harness);
+    const spec = localCliCommand(harness, w.folder);
+    void runJob(svc, `Run ${harness} in ${w.name}`, async (ctx) => {
+      const r = await ctx.runner.run(spec.cmd, spec.args, { cwd: spec.cwd, inherit: true });
+      if (r.code !== 0) ctx.io.say(r.stderr.trim() || `${spec.cmd} exited ${r.code}`);
+      return r.code === 0;
+    });
   };
   const archive = (w: WorkspaceRow) => {
     const cmd = w.archived ? "workspace.restore" : "workspace.archive";
@@ -126,8 +172,8 @@ export function Workspaces() {
       ...(w.archived
         ? []
         : [
-            { label: `Claude host ${w.hosts?.claude ? "off" : "on"}`, run: () => toggleHost(w, "claude") },
-            { label: `Antigravity host ${w.hosts?.agy ? "off" : "on"}`, run: () => toggleHost(w, "agy") },
+            { label: "Open remote session", run: () => setMode({ k: "open", ws: w }) },
+            { label: "Run CLI locally", run: () => setMode({ k: "local", ws: w }) },
           ]),
       { label: "Environment", run: () => setMode({ k: "env", ws: w }) },
       { label: "Rename", run: () => setMode({ k: "rename", ws: w }) },
@@ -137,7 +183,7 @@ export function Workspaces() {
   };
 
   // A Choose whose workspace vanished is closed.
-  const stale = mode.k === "actions" && !acting;
+  const stale = (mode.k === "actions" || mode.k === "open" || mode.k === "local") && !acting;
   useEffect(() => {
     if (stale) list();
   }, [stale]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -147,7 +193,8 @@ export function Workspaces() {
     if (input === "u") return load.reload();
     if (key.return) return ws ? setMode({ k: "actions", ws }) : at === rows.length ? setMode({ k: "kind" }) : load.reload();
     if (!ws) return;
-    if ((input === "c" || input === "g") && !ws.archived) return toggleHost(ws, input === "c" ? "claude" : "agy");
+    if (input === "o" && !ws.archived) return setMode({ k: "open", ws });
+    if (input === "c" && !ws.archived) return setMode({ k: "local", ws });
     if (input === "v") return setMode({ k: "env", ws });
     if (input === "e") return setMode({ k: "rename", ws });
     if (input === "a") return archive(ws);
@@ -193,8 +240,8 @@ export function Workspaces() {
             ) : (
               <Text bold={sel} dimColor={w.archived} wrap="truncate">
                 {(w.name + (w.archived ? " (archived)" : "")).padEnd(NAME).slice(0, NAME - 1).padEnd(NAME)}
-                <HostCell s={w.host_status?.claude} on={w.hosts?.claude} />
-                <HostCell s={w.host_status?.agy} on={w.hosts?.agy} />
+                <HostCell s={w.host_status?.claude} on={w.host_status?.claude.on} />
+                <HostCell s={w.host_status?.agy} on={w.host_status?.agy.on} />
                 {w.repos.length}
                 {reviewsFor(w).length > 0 ? <Text color="yellow">{`  [${reviewsFor(w).length} rev]`}</Text> : null}
               </Text>
@@ -212,6 +259,30 @@ export function Workspaces() {
             onPick={(a) => {
               list();
               a.run();
+            }}
+            onCancel={list}
+          />
+        ) : null}
+        {mode.k === "open" && acting ? (
+          <Choose
+            title={`Open session in ${acting.name}`}
+            items={harnessChoices(lastHarness)}
+            label={(h) => h.label}
+            onPick={(h) => {
+              list();
+              openSession(acting, h.id);
+            }}
+            onCancel={list}
+          />
+        ) : null}
+        {mode.k === "local" && acting ? (
+          <Choose
+            title={`Run CLI in ${acting.name}`}
+            items={harnessChoices(lastHarness)}
+            label={(h) => h.label}
+            onPick={(h) => {
+              list();
+              runLocalCli(acting, h.id);
             }}
             onCancel={list}
           />
@@ -266,7 +337,7 @@ export function Workspaces() {
         ) : null}
       </Box>
       {mode.k === "list" ? (
-        <Legend keys={[["Enter", "actions"], ["n", "new"], ...(wsReviews[0] ? [["d", "dismiss review"] as [string, string]] : []), ["c", "Claude host"], ["g", "Antigravity host"], ["v", "env"], ["e", "rename"], ["a", ws?.archived ? "restore" : "archive"], ["x", "remove"], ["u", "refresh"]]} />
+        <Legend keys={[["Enter", "actions"], ["o", "open"], ["c", "run CLI"], ...(wsReviews[0] ? [["d", "dismiss review"] as [string, string]] : []), ["v", "env"], ["n", "new"], ["e", "rename"], ["a", ws?.archived ? "restore" : "archive"], ["x", "remove"], ["u", "refresh"]]} />
       ) : null}
     </Box>
   );

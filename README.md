@@ -23,7 +23,7 @@ Run `oasis` with no arguments in a terminal to open the TUI: nine screens (Overv
 | `oasis env set <workspace> <repo> KEY [--file <path>] [--exclude]` | Set one key in the repo's `.env`. The value is asked with no echo (or read from stdin when piped), never an argument; `KEY=value` is refused. `--file` is needed when the repo has several env files. `--exclude` adds the file to this clone's `.git/info/exclude` when git does not ignore it. |
 | `oasis env unset <workspace> <repo> KEY [--file <path>] [--template]` | Remove a key from the repo's `.env`. `--template` also removes it from the template next to it. |
 | `oasis env template <workspace> <repo> [--file <path>] [--remove KEY]...` | Add every key that is only in `.env` to the template (as `KEY=`, never a value); `--remove KEY` (repeatable) deletes keys from the template. `oasis env set ... --template` adds the key to the template too. Oasis never stages or commits the template. |
-| `oasis hosts [status\|enable\|disable] [claude\|agy] [--workspace <name>]` | Manage the agents' remote-control hosts as launchd jobs (the iPhone app does the same from a workspace's Agents section). Without `--workspace` it changes only the machine default in config. |
+| `oasis hosts [status\|enable\|disable] [claude\|agy]` | Manage machine-wide remote-control host serving (`serve_claude`, `serve_agy` in daemon settings). |
 | `oasis power [status\|set <profile>\|rule ...\|install\|uninstall]` | Power policy: `server`, `laptop` or `always`. |
 | `oasis start [--foreground]`, `stop`, `restart`, `status`, `logs`, `autostart on\|off` | The daemon the iPhone app connects to. |
 | `oasis pair [--list] [--revoke <id>]` | Tailscale QR link for the iPhone app, paired devices. |
@@ -32,7 +32,7 @@ The app renders PR descriptions and Markdown files with their images. Private Gi
 
 Cloning a repo (`workspace new --repo`, the app, the TUI) copies each ignored `.env.example` (or `.env.sample`, `.env.template`) to `.env` with mode 600 when no `.env` exists. Values live only in that file on each Mac: never in the database, config, logs or the daemon's frames, except the answer to the app's own reveal request. In the TUI, key `v` on a workspace opens Environment.
 
-`workspace new` and `add` ask per agent whether to run its host, or take `--claude`/`--no-claude` and `--agy`/`--no-agy`. The default answer comes from `hosts` in `~/.oasis/config.json`. A workspace with exactly one repo runs its Claude host in that repo with `--spawn worktree`; otherwise in the workspace folder with `--spawn same-dir`. An agent whose CLI is not installed is not asked about. Hosts are set up after the workspace exists; a host that fails is a warning line (`Antigravity host skipped: ...`) and never undoes the workspace. In the TUI, New workspace > Clone GitHub repos opens a picker of your GitHub repos (newest first, type to filter, Space marks several, `Type owner/name` for others).
+When `serve_claude` is on in machine settings, Oasis automatically maintains one `claude remote-control` LaunchAgent per active workspace (in the repo with `--spawn worktree` for single-repo workspaces, else in the workspace folder with `--spawn same-dir`). When `serve_agy` is on, Oasis trusts every active workspace folder in `~/.gemini/antigravity-cli/settings.json` and keeps `agy remote-control` running. In the TUI, New workspace > Clone GitHub repos opens a picker of your GitHub repos (newest first, type to filter, Space marks several, `Type owner/name` for others).
 
 ## Install
 

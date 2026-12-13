@@ -112,15 +112,14 @@ The .env files of cloned repos. Values live only in each repo's .env (mode 600) 
 
 example: oasis env set pebble you/pebble-api API_KEY`,
 
-  hosts: `usage: oasis hosts [status|enable|disable] [claude|agy] [--workspace <name>]
+  hosts: `usage: oasis hosts [status|enable|disable] [claude|agy]
 
-The agents' own remote-control hosts (Claude: one launchd job per workspace; Antigravity: one per machine).
-  status    default; show defaults and per-workspace state
-  enable    turn a host on
-  disable   turn a host off
-  --workspace <name>   change that workspace. Without it, only the machine default in config changes.
+Machine-wide remote-control serving (Claude: one launchd job per active workspace; Antigravity: one per Mac).
+  status    default; show serving state and active workspace hosts
+  enable    turn serving on
+  disable   turn serving off
 
-example: oasis hosts enable claude --workspace pebble`,
+example: oasis hosts enable claude`,
 
   power: `usage: oasis power [status]
        oasis power set server|laptop|always
