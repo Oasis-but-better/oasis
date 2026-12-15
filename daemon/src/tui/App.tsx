@@ -137,7 +137,7 @@ function Shell({ initial, onScreen, size: fixed, focus: start = "menu" }: { init
   const allKeys: Keys = [...zoneKeys, ...(maxOffset > 0 ? ([["PgUp/PgDn", "scroll"]] as const) : []), ...GLOBAL_KEYS];
   const legendRows = Math.max(1, Math.ceil((legendWidth(allKeys) + 4) / Math.max(20, size.cols)));
   // header 1 (+1 compact nav row when narrow), margin 1, legend margin 1, legend.
-  const navRows = narrow ? 2 : 0;
+  const navRows = narrow ? 3 : 0;
   const body = Math.max(4, size.rows - 3 - navRows - legendRows);
   const outputRows = job.status === "idle" ? 0 : Math.min(10, Math.max(5, Math.floor(body * 0.4)));
   const screenRows = Math.max(2, body - outputRows);
@@ -158,12 +158,12 @@ function Shell({ initial, onScreen, size: fixed, focus: start = "menu" }: { init
             <Text bold color={ACCENT}>oasis</Text>
             <Text dimColor>  {svc.ctx.version}  </Text>
             <Text {...(running ? { color: "green" } : { dimColor: true })}>{running ? "● daemon running" : "○ daemon stopped"}</Text>
-            {job.status === "running" ? <Text color={ACCENT}>  · {job.title}</Text> : null}
+            {job.status === "running" ? <Text color={ACCENT}>  running: {job.title}</Text> : null}
           </Text>
         </Box>
         {narrow ? (
-          <Box height={1} marginTop={1} flexShrink={0}>
-            <Text wrap="truncate">
+          <Box height={2} marginTop={1} flexShrink={0}>
+            <Text wrap="wrap">
               {SCREENS.map((s, i) => (
                 <Text key={s.id} {...(i === index ? { bold: true, color: ACCENT } : { dimColor: true })}>
                   {i > 0 ? " " : ""}{navKey(i)}:{s.name}
