@@ -3,20 +3,37 @@
 import { Box, Text } from "ink";
 import { useEffect, useState } from "react";
 import { workspaceCommand } from "../../cli/wsStore.ts";
-import type { FactoryRun, FactorySandbox } from "../../contract/index.ts";
+import type { FactoryPhase, FactoryRun, FactorySandbox } from "../../contract/index.ts";
 import { factoryData, repoOpenIssues, useLoad } from "../data.ts";
 import { runJob, useServices, useSticky } from "../services.ts";
-import { Choose, Dim, Legend, Title, useKeys, useSelection } from "../ui.tsx";
+import { ACCENT, Choose, Dim, Legend, Title, useKeys, useScreenSize, useSelection } from "../ui.tsx";
 
 const SANDBOXES: FactorySandbox[] = ["seatbelt", "docker", "no-sandbox"];
+
+const PHASE_COLOR: Record<FactoryPhase, string> = {
+  queued: "gray",
+  planning: ACCENT,
+  implementing: "yellow",
+  reviewing: "magenta",
+  pr_open: "blue",
+  merging: ACCENT,
+  done: "green",
+  failed: "red",
+};
 
 function nextOf<T>(list: readonly T[], cur: T): T {
   const i = list.indexOf(cur);
   return list[(i + 1) % list.length]!;
 }
 
+function fit(text: string, max: number): string {
+  if (max <= 1 || text.length <= max) return text;
+  return `${text.slice(0, max - 1)}…`;
+}
+
 export function Factory() {
   const svc = useServices();
+  const { cols } = useScreenSize();
   const load = useLoad(() => factoryData(svc.ctx));
   const data = load.data;
   const targets = (data?.workspaces ?? []).flatMap((w) =>
@@ -99,25 +116,30 @@ export function Factory() {
     : loopState?.running
       ? `RUNNING · ${loopState.phase} (iter ${loopState.iteration})`
       : "idle";
+  const split = cols >= 92 && issues.length > 0;
+  const runCols = split ? Math.floor(cols * 0.58) : cols;
+  const issueCols = split ? cols - runCols - 2 : cols;
 
   return (
     <Box flexDirection="column">
       <Title>Factory (AFK Sandcastle)</Title>
-      {load.error ? <Text color="red">{load.error}</Text> : null}
-      <Text>
-        <Text bold>Target: </Text>
-        <Text>{targetText}</Text>
-        {targets.length > 1 ? <Dim>  (Enter to switch)</Dim> : null}
-      </Text>
-      <Text>
-        <Text bold>Status: </Text>
-        <Text color={loopState?.running ? "green" : "gray"}>{statusText}</Text>
-        {loopState?.last_error ? <Text color="red">  {loopState.last_error}</Text> : null}
-      </Text>
-      <Text>
-        <Text bold>Config: </Text>
-        <Text>sandbox={sandbox}  concurrency={concurrency}  auto-merge={autoMerge ? "on" : "off"}</Text>
-      </Text>
+      {load.error ? <Text color="red" wrap="truncate">{load.error}</Text> : null}
+      <Box flexDirection="column" borderStyle="round" borderColor={loopState?.running ? ACCENT : "gray"} paddingX={1}>
+        <Text wrap="truncate">
+          <Text bold>Target: </Text>
+          <Text>{fit(targetText, Math.max(16, cols - 14))}</Text>
+          {targets.length > 1 ? <Dim>  (Enter switch)</Dim> : null}
+        </Text>
+        <Text wrap="truncate">
+          <Text bold>Status: </Text>
+          <Text color={loopState?.running ? "green" : "gray"}>{statusText}</Text>
+          {loopState?.last_error ? <Text color="red">  {fit(loopState.last_error, 40)}</Text> : null}
+        </Text>
+        <Text wrap="truncate">
+          <Text bold>Config: </Text>
+          <Text>sandbox={sandbox}  concurrency={concurrency}  auto-merge={autoMerge ? "on" : "off"}</Text>
+        </Text>
+      </Box>
 
       {picking ? (
         <Choose
@@ -132,32 +154,37 @@ export function Factory() {
         />
       ) : null}
 
-      <Box marginTop={1} flexDirection="column">
-        <Text bold>Runs ({runs.length})</Text>
-        {runs.length === 0 ? (
-          <Dim>No factory runs yet. Press s to start the AFK loop.</Dim>
-        ) : (
-          runs.map((r, i) => {
-            const cur = i === at;
-            const pr = r.pr_number ? ` PR #${r.pr_number}` : "";
-            const err = r.error ? ` — ${r.error}` : "";
-            return (
-              <Text key={r.id} inverse={cur}>
-                {cur ? "> " : "  "}#{r.issue_number} [{r.phase}] {r.branch}{pr} — {r.issue_title}{err}
-              </Text>
-            );
-          })
-        )}
-      </Box>
-
-      {issues.length > 0 ? (
-        <Box marginTop={1} flexDirection="column">
-          <Text bold>Open Issues ({issues.length})</Text>
-          {issues.slice(0, 8).map((iss) => (
-            <Text key={iss.number}>  #{iss.number}  {iss.title}</Text>
-          ))}
+      <Box marginTop={1} flexDirection={split ? "row" : "column"}>
+        <Box flexDirection="column" width={split ? runCols : undefined} marginRight={split ? 2 : 0}>
+          <Text bold>Runs ({runs.length})</Text>
+          {runs.length === 0 ? (
+            <Dim>No factory runs yet. Press s to start the AFK loop.</Dim>
+          ) : (
+            runs.map((r, i) => {
+              const cur = i === at;
+              const pr = r.pr_number ? ` PR #${r.pr_number}` : "";
+              const err = r.error ? ` — ${r.error}` : "";
+              const line = `#${r.issue_number} [${r.phase}] ${r.branch}${pr} — ${r.issue_title}${err}`;
+              return (
+                <Text key={r.id} inverse={cur} wrap="truncate" color={cur ? undefined : PHASE_COLOR[r.phase]}>
+                  {cur ? "> " : "  "}{fit(line, Math.max(20, runCols - 3))}
+                </Text>
+              );
+            })
+          )}
         </Box>
-      ) : null}
+
+        {issues.length > 0 ? (
+          <Box marginTop={split ? 0 : 1} flexDirection="column" width={split ? issueCols : undefined}>
+            <Text bold>Open Issues ({issues.length})</Text>
+            {issues.slice(0, 8).map((iss) => (
+              <Text key={iss.number} wrap="truncate">
+                {"  "}<Text color={ACCENT}>#{iss.number}</Text>  {fit(iss.title, Math.max(16, issueCols - 10))}
+              </Text>
+            ))}
+          </Box>
+        ) : null}
+      </Box>
 
       <Legend
         keys={[

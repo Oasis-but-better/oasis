@@ -895,4 +895,12 @@ describe("jobs and quitting", () => {
     await until(() => h.frame().includes("#12  Add dark mode"));
     h.ui.unmount();
   });
+
+  it("adapts shell layout to narrow viewports (< 72 cols) with compact top nav", async () => {
+    const h = start("overview", (ctx) => seed(ctx, "pebble", join(root.dir(), "user", "Workspaces", "pebble")), { rows: 24, cols: 60 });
+    await until(() => h.frame().includes("Doctor"));
+    expect(h.frame()).toContain("1:Overview");
+    expect(h.frame()).toContain("0:Factory");
+    h.ui.unmount();
+  });
 });

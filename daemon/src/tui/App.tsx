@@ -38,6 +38,9 @@ export type ScreenId = (typeof SCREENS)[number]["id"];
 const GLOBAL_KEYS: Keys = [["1-9,0", "screen"], ["Tab", "next"], ["q", "quit"]];
 const MENU_KEYS: Keys = [["↑↓", "move"], ["Enter", "open"]];
 const NAV_WIDTH = 16;
+const NARROW_COLS = 72;
+
+const navKey = (i: number) => (i === 9 ? "0" : String(i + 1));
 
 export interface Size {
   rows: number;
@@ -129,18 +132,21 @@ function Shell({ initial, onScreen, size: fixed, focus: start = "menu" }: { init
     if (key.ctrl && input === "c") (quitting ? svc.exit() : quit());
   });
 
+  const narrow = size.cols < NARROW_COLS;
   const zoneKeys: Keys = focus === "menu" ? MENU_KEYS : [...keys, ...(free ? ([["Esc", "back"]] as const) : [])];
   const allKeys: Keys = [...zoneKeys, ...(maxOffset > 0 ? ([["PgUp/PgDn", "scroll"]] as const) : []), ...GLOBAL_KEYS];
-  const legendRows = Math.max(1, Math.ceil(legendWidth(allKeys) / Math.max(20, size.cols)));
-  // header 1, its margin 1, the legend's margin 1, the legend.
-  const body = Math.max(4, size.rows - 3 - legendRows);
+  const legendRows = Math.max(1, Math.ceil((legendWidth(allKeys) + 4) / Math.max(20, size.cols)));
+  // header 1 (+1 compact nav row when narrow), margin 1, legend margin 1, legend.
+  const navRows = narrow ? 3 : 0;
+  const body = Math.max(4, size.rows - 3 - navRows - legendRows);
   const outputRows = job.status === "idle" ? 0 : Math.min(10, Math.max(5, Math.floor(body * 0.4)));
   const screenRows = Math.max(2, body - outputRows);
   const reveal = useCallback((y: number) => setOffset((o) => (y < o ? y : y + 1 > o + screenRows ? y + 1 - screenRows : o)), [screenRows]);
   const scroll = useCallback((by: number) => setOffset((o) => Math.max(0, Math.min(maxOffset, o + by))), [maxOffset]);
+  const contentCols = narrow ? Math.max(20, size.cols) : Math.max(20, size.cols - NAV_WIDTH - 3);
   const shell = useMemo<ShellState>(
-    () => ({ setKeys, rows: screenRows, cols: Math.max(20, size.cols - NAV_WIDTH - 2), screen: screen.id, content, reveal, scroll }),
-    [screenRows, size.cols, screen.id, reveal, scroll],
+    () => ({ setKeys, rows: screenRows, cols: contentCols, screen: screen.id, content, reveal, scroll }),
+    [screenRows, contentCols, screen.id, reveal, scroll],
   );
   const running = daemonRunning(svc.ctx);
 
@@ -149,21 +155,34 @@ function Shell({ initial, onScreen, size: fixed, focus: start = "menu" }: { init
       <Box flexDirection="column" width={size.cols} height={size.rows} overflow="hidden">
         <Box height={1} flexShrink={0}>
           <Text wrap="truncate">
-            <Text bold>oasis</Text>
+            <Text bold color={ACCENT}>oasis</Text>
             <Text dimColor>  {svc.ctx.version}  </Text>
-            <Text {...(running ? { color: "green" } : { dimColor: true })}>{running ? "daemon running" : "daemon stopped"}</Text>
+            <Text {...(running ? { color: "green" } : { dimColor: true })}>{running ? "● daemon running" : "○ daemon stopped"}</Text>
             {job.status === "running" ? <Text color={ACCENT}>  running: {job.title}</Text> : null}
           </Text>
         </Box>
-        <Box marginTop={1} height={body} flexShrink={0}>
-          <Box flexDirection="column" width={NAV_WIDTH} flexShrink={0} marginRight={2}>
-            {SCREENS.map((s, i) => (
-              <Text key={s.id} wrap="truncate" {...(i === index ? { bold: true, ...(focus === "menu" ? { color: ACCENT } : {}) } : {})}>
-                {i === index ? "> " : "  "}
-                <Text dimColor={i !== index}>{i + 1}</Text> {s.name}
-              </Text>
-            ))}
+        {narrow ? (
+          <Box height={2} marginTop={1} flexShrink={0}>
+            <Text wrap="wrap">
+              {SCREENS.map((s, i) => (
+                <Text key={s.id} {...(i === index ? { bold: true, color: ACCENT } : { dimColor: true })}>
+                  {i > 0 ? " " : ""}{navKey(i)}:{s.name}
+                </Text>
+              ))}
+            </Text>
           </Box>
+        ) : null}
+        <Box marginTop={1} height={body} flexShrink={0}>
+          {narrow ? null : (
+            <Box flexDirection="column" width={NAV_WIDTH + 1} flexShrink={0} marginRight={2} borderStyle="single" borderTop={false} borderBottom={false} borderLeft={false} borderColor="gray" paddingRight={1}>
+              {SCREENS.map((s, i) => (
+                <Text key={s.id} wrap="truncate" {...(i === index ? { bold: true, ...(focus === "menu" ? { color: ACCENT } : {}) } : {})}>
+                  {i === index ? "> " : "  "}
+                  <Text dimColor={i !== index}>{navKey(i)}</Text> {s.name}
+                </Text>
+              ))}
+            </Box>
+          )}
           <Box flexDirection="column" flexGrow={1} flexShrink={1}>
             {quitting ? (
               <QuitConfirm title={job.title} onAnswer={(yes) => (yes ? svc.exit() : setQuitting(false))} />
